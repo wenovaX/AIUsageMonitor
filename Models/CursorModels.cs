@@ -5,7 +5,7 @@ using AIUsageMonitor.Localization;
 
 namespace AIUsageMonitor.Models;
 
-public class CursorAccount : INotifyPropertyChanged
+public class CursorAccount : INotifyPropertyChanged, IRefreshableAccount
 {
     private string _name = string.Empty;
     private string _email = "";
@@ -128,6 +128,7 @@ public class CursorAccount : INotifyPropertyChanged
     }
 
     public DateTime? last_updated { get; set; }
+    public DateTime? monthly_reset_date { get; set; }
 
     public bool IsRefreshing
     {

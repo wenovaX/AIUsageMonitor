@@ -184,7 +184,10 @@ static void CheckCodexLoginInstructions(
     foreach (var (language, catalog) in new[] { ("en", english), ("ko", korean) })
     {
         string instructions = catalog["about.codex_steps"];
-        foreach (string optionKey in new[] { "login.openai_oauth", "login.openai_web_session" })
+        if (!instructions.Contains("Codex CLI", StringComparison.Ordinal))
+            errors.Add($"{language}.json: Codex login instructions must mention the CLI.");
+
+        foreach (string optionKey in new[] { "dashboard.account_menu", "app.add_account", "login.open_browser" })
         {
             if (!instructions.Contains(catalog[optionKey], StringComparison.Ordinal))
                 errors.Add($"{language}.json: Codex login instructions do not match '{optionKey}'.");

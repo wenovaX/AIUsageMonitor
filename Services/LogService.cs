@@ -8,6 +8,7 @@ public static class Log
     /// <summary>
     /// 일반 정보 로그를 남깁니다. 태그는 호출한 파일명이 자동으로 사용됩니다.
     /// </summary>
+    [Conditional("DEBUG")]
     public static void Info(string message, [CallerFilePath] string filePath = "")
     {
         string tag = Path.GetFileNameWithoutExtension(filePath);

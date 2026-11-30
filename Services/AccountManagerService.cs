@@ -35,22 +35,25 @@ public class AccountManagerService
                 using var doc = JsonDocument.Parse(json);
                 Accounts.Clear();
                 // Deduplicate by email just in case the file is corrupted
-                var uniqueList = list.GroupBy(a => a.email.ToLower()).Select(g => g.First());
+                var uniqueList = list.GroupBy(a => a.email, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.First()).ToArray();
+                bool needsRewrite = uniqueList.Length != list.Count;
+                var storedTokens = await _tokenStorage.LoadAccountTokensAsync(uniqueList.Select(account => account.id));
                 foreach (var acc in uniqueList)
                 {
                     var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
                     var oldAccess = legacyTokens.AccessToken;
                     var oldRefresh = legacyTokens.RefreshToken;
+                    needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
 
                     // Migration logic: If tokens exist in JSON, move them to local token storage.
-                    var (storedAccess, storedRefresh, _) = await _tokenStorage.LoadTokensAsync(acc.id);
+                    var (storedAccess, storedRefresh, _) = storedTokens.GetValueOrDefault(acc.id);
                     
                     System.Diagnostics.Debug.WriteLine($"[Migration:Google] Acc: {acc.email} | JSON(acc:{!string.IsNullOrEmpty(oldAccess)}, ref:{!string.IsNullOrEmpty(oldRefresh)}) | Local(acc:{!string.IsNullOrEmpty(storedAccess)}, ref:{!string.IsNullOrEmpty(storedRefresh)})");
 
                     if (string.IsNullOrEmpty(storedAccess) && (!string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh)))
                     {
                         System.Diagnostics.Debug.WriteLine($"[Migration:Google] -> MIGRATING old tokens to local token storage for {acc.email}");
-                        await _tokenStorage.SaveTokensAsync(acc.id, oldAccess ?? "", oldRefresh ?? "");
                         acc.access_token = oldAccess ?? "";
                         acc.refresh_token = oldRefresh;
                     }
@@ -64,7 +67,8 @@ public class AccountManagerService
                     Accounts.Add(acc);
                 }
 
-                await SaveAccountsAsync();
+                if (needsRewrite)
+                    await SaveAccountsAsync();
             }
         }
         catch (Exception ex)
@@ -82,10 +86,8 @@ public class AccountManagerService
         try
         {
             // Ensure all tokens are in local token storage before saving JSON.
-            foreach (var acc in Accounts)
-            {
-                await _tokenStorage.SaveTokensAsync(acc.id, acc.access_token, acc.refresh_token);
-            }
+            await _tokenStorage.SaveAccountTokensAsync(Accounts.Select(account =>
+                (account.id, (string?)account.access_token, account.refresh_token)).ToArray());
 
             await JsonFileUtility.WriteAsync(_filePath, Accounts.ToList());
         }
@@ -112,6 +114,8 @@ public class AccountManagerService
             existing.refresh_token = account.refresh_token;
             existing.name = account.name;
             existing.avatar_url = account.avatar_url;
+            if (!string.IsNullOrWhiteSpace(account.plan_type))
+                existing.plan_type = account.plan_type;
             existing.credits = account.credits;
             existing.quotas = account.quotas;
             existing.last_updated = DateTime.Now;
@@ -125,7 +129,6 @@ public class AccountManagerService
             Accounts.Add(account);
         }
         SortAccounts();
-        _ = SaveAccountsAsync();
     }
 
     /// <summary>
@@ -196,6 +199,7 @@ public class AccountManagerService
                         acc.refresh_token = legacyTokens.RefreshToken;
                     AddOrUpdateAccount(acc);
                 }
+                await SaveAccountsAsync();
             }
         }
         catch (Exception ex)

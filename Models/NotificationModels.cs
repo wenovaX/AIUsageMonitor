@@ -2,16 +2,20 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 
 namespace AIUsageMonitor.Models;
+
+internal enum NotificationTone { Neutral, Warning, Info, Success, Error }
 
 public class NotificationSettings : INotifyPropertyChanged
 {
     private string _languageCode = "system";
+    private string _themeCode = "dark";
     private bool _enableSlackNotifications = false;
     private string _slackWebhookUrl = string.Empty;
     private string _slackStatus = string.Empty;
-    private Color _slackStatusColor = Color.FromArgb("#64748b"); // Slate 500
+    private NotificationTone _slackStatusTone;
 
     private bool _enableBackgroundRefresh = false;
     private int _refreshIntervalMinutes = 30;
@@ -64,6 +68,19 @@ public class NotificationSettings : INotifyPropertyChanged
         set { _languageCode = value; OnPropertyChanged(); }
     }
 
+    public string ThemeCode
+    {
+        get => _themeCode;
+        set
+        {
+            var theme = value == "light" ? "light" : "dark";
+            if (_themeCode == theme)
+                return;
+            _themeCode = theme;
+            OnPropertyChanged();
+        }
+    }
+
     public bool EnableSlackNotifications
     {
         get => _enableSlackNotifications;
@@ -84,10 +101,12 @@ public class NotificationSettings : INotifyPropertyChanged
     }
 
     [JsonIgnore]
-    public Color SlackStatusColor
+    public Color SlackStatusColor => ToneColor(_slackStatusTone);
+
+    internal NotificationTone SlackStatusTone
     {
-        get => _slackStatusColor;
-        set { _slackStatusColor = value; OnPropertyChanged(); }
+        get => _slackStatusTone;
+        set { _slackStatusTone = value; OnPropertyChanged(nameof(SlackStatusColor)); }
     }
 
     // ── Scheduled Reset Alerts (Bot Token) ──
@@ -95,7 +114,7 @@ public class NotificationSettings : INotifyPropertyChanged
     private string _slackBotToken = string.Empty;
     private string _slackChannelId = string.Empty;
     private string _scheduledStatus = string.Empty;
-    private Color _scheduledStatusColor = Color.FromArgb("#64748b");
+    private NotificationTone _scheduledStatusTone;
 
     public bool EnableScheduledAlerts
     {
@@ -123,11 +142,28 @@ public class NotificationSettings : INotifyPropertyChanged
     }
 
     [JsonIgnore]
-    public Color ScheduledStatusColor
+    public Color ScheduledStatusColor => ToneColor(_scheduledStatusTone);
+
+    internal NotificationTone ScheduledStatusTone
     {
-        get => _scheduledStatusColor;
-        set { _scheduledStatusColor = value; OnPropertyChanged(); }
+        get => _scheduledStatusTone;
+        set { _scheduledStatusTone = value; OnPropertyChanged(nameof(ScheduledStatusColor)); }
     }
+
+    internal void RefreshStatusColors()
+    {
+        OnPropertyChanged(nameof(SlackStatusColor));
+        OnPropertyChanged(nameof(ScheduledStatusColor));
+    }
+
+    private static Color ToneColor(NotificationTone tone) => AppPalette.Get(tone switch
+    {
+        NotificationTone.Warning => "Warning",
+        NotificationTone.Info => "Info",
+        NotificationTone.Success => "Success",
+        NotificationTone.Error => "Danger",
+        _ => "TextMuted"
+    });
 
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? name = null) =>

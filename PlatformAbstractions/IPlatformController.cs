@@ -10,6 +10,7 @@ public interface IPlatformController
 
     event EventHandler? WindowVisibilityChanged;
     event EventHandler? WindowResizeCompleted;
+    event Func<Task>? Exiting;
 
     void Initialize(Window window);
     void ConfigureTrayIcon(object trayIcon, ICommand showCommand, ICommand exitCommand, ICommand activateCommand);

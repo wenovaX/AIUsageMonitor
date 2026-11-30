@@ -59,42 +59,70 @@ public class TokenStorageService
     /// </summary>
     public async Task<(string? AccessToken, string? RefreshToken, DateTime? ExpiresAt)> LoadTokensAsync(string accountId)
     {
+        var result = await LoadAccountTokensAsync([accountId]);
+        return result.GetValueOrDefault(accountId);
+    }
+
+    internal async Task<IReadOnlyDictionary<string, (string? AccessToken, string? RefreshToken, DateTime? ExpiresAt)>>
+        LoadAccountTokensAsync(IEnumerable<string> accountIds)
+    {
+        var result = new Dictionary<string, (string? AccessToken, string? RefreshToken, DateTime? ExpiresAt)>();
+        var ids = accountIds.Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0)
+            return result;
+
         await _fileSemaphore.WaitAsync();
         try
         {
             var tokens = await LoadStoreAsync();
-            if (tokens.TryGetValue(accountId, out var stored))
+            var migrated = new List<string>();
+            foreach (string id in ids)
             {
-                return (
-                    LocalDataProtector.Unprotect(stored.AccessToken, ProtectionPurpose),
-                    LocalDataProtector.Unprotect(stored.RefreshToken, ProtectionPurpose),
-                    stored.ExpiresAt);
-            }
-
-            var legacy = await LoadLegacySecureStorageTokensAsync(accountId);
-            if (!string.IsNullOrEmpty(legacy.AccessToken) || !string.IsNullOrEmpty(legacy.RefreshToken) || legacy.ExpiresAt.HasValue)
-            {
-                tokens[accountId] = new StoredTokenSet
+                try
                 {
-                    AccessToken = LocalDataProtector.Protect(legacy.AccessToken, ProtectionPurpose),
-                    RefreshToken = LocalDataProtector.Protect(legacy.RefreshToken, ProtectionPurpose),
-                    ExpiresAt = legacy.ExpiresAt
-                };
-                await SaveStoreAsync(tokens);
-                RemoveLegacySecureStorageTokens(accountId);
-            }
+                    if (tokens.TryGetValue(id, out var stored))
+                    {
+                        result[id] = (
+                            LocalDataProtector.Unprotect(stored.AccessToken, ProtectionPurpose),
+                            LocalDataProtector.Unprotect(stored.RefreshToken, ProtectionPurpose),
+                            stored.ExpiresAt);
+                        continue;
+                    }
 
-            return legacy;
+                    var legacy = await LoadLegacySecureStorageTokensAsync(id);
+                    result[id] = legacy;
+                    if (string.IsNullOrEmpty(legacy.AccessToken) && string.IsNullOrEmpty(legacy.RefreshToken) &&
+                        !legacy.ExpiresAt.HasValue)
+                        continue;
+                    tokens[id] = new StoredTokenSet
+                    {
+                        AccessToken = LocalDataProtector.Protect(legacy.AccessToken, ProtectionPurpose),
+                        RefreshToken = LocalDataProtector.Protect(legacy.RefreshToken, ProtectionPurpose),
+                        ExpiresAt = legacy.ExpiresAt
+                    };
+                    migrated.Add(id);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Failed to read an account's token record", ex);
+                }
+            }
+            if (migrated.Count > 0)
+            {
+                await SaveStoreAsync(tokens);
+                foreach (string id in migrated)
+                    RemoveLegacySecureStorageTokens(id);
+            }
         }
         catch (Exception ex)
         {
             Log.Error("Failed to load tokens", ex);
-            return (null, null, null);
         }
         finally
         {
             _fileSemaphore.Release();
         }
+        return result;
     }
 
     /// <summary>
@@ -130,6 +158,62 @@ public class TokenStorageService
 
         return await JsonFileUtility.ReadAsync<Dictionary<string, StoredTokenSet>>(_filePath)
             ?? new Dictionary<string, StoredTokenSet>();
+    }
+
+    internal async Task SaveAccountTokensAsync(
+        IReadOnlyList<(string AccountId, string? AccessToken, string? RefreshToken)> accounts)
+    {
+        if (accounts.Count == 0)
+            return;
+
+        await _fileSemaphore.WaitAsync();
+        try
+        {
+            var tokens = await LoadStoreAsync();
+            var changed = new List<string>();
+            foreach (var account in accounts)
+            {
+                tokens.TryGetValue(account.AccountId, out var stored);
+                if (stored is not null && TokenMatches(stored.AccessToken, account.AccessToken) &&
+                    TokenMatches(stored.RefreshToken, account.RefreshToken))
+                    continue;
+
+                tokens[account.AccountId] = new StoredTokenSet
+                {
+                    AccessToken = LocalDataProtector.Protect(account.AccessToken, ProtectionPurpose),
+                    RefreshToken = LocalDataProtector.Protect(account.RefreshToken, ProtectionPurpose),
+                    ExpiresAt = stored?.ExpiresAt
+                };
+                changed.Add(account.AccountId);
+            }
+
+            if (changed.Count == 0)
+                return;
+            await SaveStoreAsync(tokens);
+            foreach (var accountId in changed)
+                RemoveLegacySecureStorageTokens(accountId);
+        }
+        finally
+        {
+            _fileSemaphore.Release();
+        }
+    }
+
+    private static bool TokenMatches(string stored, string? current)
+    {
+        if (string.IsNullOrEmpty(stored))
+            return string.IsNullOrEmpty(current);
+        if (!stored.StartsWith("enc1:", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            return LocalDataProtector.Unprotect(stored, ProtectionPurpose) == current;
+        }
+        catch (Exception ex) when (ex is FormatException or System.Security.Cryptography.CryptographicException)
+        {
+            // Keep an unreadable record until a replacement credential is provided.
+            return string.IsNullOrEmpty(current);
+        }
     }
 
     private async Task SaveStoreAsync(Dictionary<string, StoredTokenSet> tokens)

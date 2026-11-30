@@ -1,97 +1,29 @@
 # AIUsageMonitor
 
-> A practical quota monitor for budget-conscious solo AI developers.
+See how much usage you have left and when limits reset for your **Antigravity, Codex, and Cursor** accounts in one Windows app. Search or group accounts by service, and click any card for details.
 
-Use several AI accounts,<br>
-without turning account switching into another job.
+[한국어](README.kr.md) · [Visual guide](USAGE_GUIDE.md) · [Release notes](RELEASE_NOTES.md) · [Developer notes](DEVELOPMENT.md)
 
-Sign in and work in each provider yourself.<br>
-AIUsageMonitor keeps quotas, reset windows,<br>
-and account status visible in one place.
+## What it looks like
 
-**This is a monitoring dashboard,<br>
-not an automatic account switcher.**
+The screenshots use sample accounts and usage values.
 
-Multi-account tools kept logging sessions out,<br>
-making manual sign-in unavoidable anyway.<br>
-That experience is why this project focuses on monitoring.
+![Workspace showing remaining usage across Antigravity, Codex, and Cursor](Preview/Workspace.png)
 
-[한국어 README](README.kr.md) · [Developer notes](DEVELOPMENT.md) · [Release notes](RELEASE_NOTES.md)
+![Account details showing remaining requests, reset time, and Cursor Composer context](Preview/Account-Details.png)
 
-## What It Shows
+## Get started on Windows
 
-- Antigravity account and model quotas
-- Codex usage limits and reset windows
-- Cursor usage and local Composer context state
-- Multiple accounts in one Windows dashboard
-- Responsive, virtualized account lists for larger account sets
-- Manual, queued, and background refresh
-- Tray and optional Slack notifications
-- Anonymous mode for screen sharing
+1. Download the ZIP from [GitHub Releases](https://github.com/wenovaX/AIUsageMonitor/releases), extract it, and open `AIUsageMonitor.exe`.
+2. In Workspace, choose **Manage accounts → Add Account**. For Antigravity, sign in with Google. For Codex, have **Codex CLI** available and confirm **Open browser** to sign in. For Cursor, sign in to the **Cursor desktop app** on the same PC first.
+3. Click a card to view its details, or right-click it to refresh that account. To update everything, choose **Manage accounts → Refresh all accounts**.
 
-## Screenshots
+## Good to know
 
-| Antigravity | Codex |
-| :---: | :---: |
-| ![Antigravity Preview](Preview/Preview-Antigravity.png) | ![Codex Preview](Preview/Preview-Codex.png) |
+- **Antigravity** shows separate limits for Gemini and other models. For each group, the gauge shows the lowest remaining quota among the models the service reports.
+- Use **Sort → Plan tier** to put higher tiers first, or **Filter → Paid plans** to show accounts with a known paid plan. Exhausted accounts stay at the end.
+- Switch between **Dark** and **Light** at the top of **Settings**. The app remembers your choice.
+- For screen sharing, turn on **Anonymous** in the sidebar. Optional Slack alerts are under **Settings → Notifications** and send usage updates to the channel you configure.
+- The app keeps local data, settings, and Codex sign-in profiles in `userdata` next to the executable. Keep that folder with the app when moving or backing it up.
 
-## Basic Workflow
-
-1. Add the accounts you want to monitor.
-2. Keep using Google, ChatGPT/Codex, and Cursor normally.
-3. Refresh AIUsageMonitor when you want a single view of remaining quota and reset timing.
-
-The app does not automate provider-side account switching.<br>
-It does not replace the providers' login screens.
-
-## Local Data
-
-Account metadata, encrypted monitoring tokens,<br>
-settings, and WebView data are kept under `userdata` beside the executable.
-
-This is intentional.<br>
-Common system profile paths are convenient,<br>
-but they are also obvious places to scrape after a compromise.<br>
-Keeping the app's data beside the executable makes the trust boundary visible,<br>
-portable, and directly manageable by the user.
-
-```text
-AIUsageMonitor.exe
-userdata/
-  data/
-  webview/
-```
-
-`userdata` is intentionally excluded from Git.
-
-## Download And Build
-
-Download a build from the Releases page,<br>
-or build the Windows target with .NET 10 and the .NET MAUI workload.
-
-```powershell
-dotnet build AIUsageMonitor.csproj -f net10.0-windows10.0.19041.0 -c Release
-```
-
-Run `build-as-binary.bat` to create a compressed,<br>
-self-contained single executable and a versioned release zip:
-
-```text
-build/Release_yyyyMMdd_HHmmss/
-  AIUsageMonitor.exe
-  AIUsageMonitor-v1.1.0-win-x64-single-file-yyyyMMdd_HHmmss.zip
-```
-
-The zip contains only `AIUsageMonitor.exe`.
-
-## Privacy
-
-- Local app data stays under the executable's `userdata` directory.
-- `build`, `userdata`, `.git`, and `.vs` are excluded from publish inputs.
-- Provider requests are made directly to the relevant provider endpoints.
-- Raw Codex response logging is opt-in and intended only for Debug diagnostics.
-- Review the source before using sensitive accounts.
-
-## License
-
-MIT License. See [LICENSE](LICENSE).
+[MIT License](LICENSE)

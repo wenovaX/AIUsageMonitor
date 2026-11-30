@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<views:MainPageTabView xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+                      xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+                      xmlns:loc="clr-namespace:AIUsageMonitor.Localization"
+                      xmlns:views="clr-namespace:AIUsageMonitor.Views"
+                      x:Class="AIUsageMonitor.Views.WorkspaceHomeView">
+    <Grid Padding="18,12,18,16" RowDefinitions="Auto,*">
+        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,10" ColumnSpacing="12" MinimumHeightRequest="38">
+            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="9" VerticalOptions="Center">
+                <Label Text="{loc:Loc Key=workspace.title}" FontSize="30" FontAttributes="Bold"
+                       TextColor="{DynamicResource TextPrimary}" VerticalOptions="Center" />
+                <BoxView Grid.Column="1" WidthRequest="3" HeightRequest="3" CornerRadius="2"
+                         Color="{DynamicResource OutlineStrong}" VerticalOptions="Center" />
+                <Label x:Name="ResultCount" Grid.Column="2" FontSize="11" TextColor="{DynamicResource TextMuted}"
+                       VerticalOptions="Center" LineBreakMode="TailTruncation" MaxLines="1" />
+            </Grid>
+            <HorizontalStackLayout x:Name="ToolbarButtons" Grid.Column="1" Spacing="3" VerticalOptions="Center">
+                <Button x:Name="FilterMenuButton" Text="{loc:Loc Key=workspace.filter_menu}" Clicked="OnFilterMenuClicked"
+                        WidthRequest="92" Style="{StaticResource WorkspaceToolbarButtonStyle}" />
+                <Button x:Name="SortMenuButton" Text="{loc:Loc Key=workspace.sort_menu}" Clicked="OnSortMenuClicked"
+                        WidthRequest="63" Style="{StaticResource WorkspaceToolbarButtonStyle}" />
+                <Button x:Name="GroupLayoutButton" Text="{loc:Loc Key=workspace.group_toolbar}"
+                        Clicked="OnGroupLayoutClicked" WidthRequest="70" Style="{StaticResource WorkspaceToolbarButtonStyle}"
+                        ToolTipProperties.Text="{loc:Loc Key=workspace.group_providers}" />
+                <Button x:Name="SearchMenuButton" Text="{loc:Loc Key=workspace.search_menu}" Clicked="OnSearchMenuClicked"
+                        WidthRequest="59" Style="{StaticResource WorkspaceToolbarButtonStyle}"
+                        ToolTipProperties.Text="{loc:Loc Key=workspace.search}" />
+                <Button Text="{loc:Loc Key=dashboard.account_menu}" Clicked="OnAccountMenuClicked"
+                        Margin="6,0,0,0" Style="{StaticResource WorkspaceAccountButtonStyle}" />
+            </HorizontalStackLayout>
+        </Grid>
+
+        <Grid x:Name="WorkspaceViewport" Grid.Row="1" IsClippedToBounds="True">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="ServiceJumpGutter" Width="0" />
+            </Grid.ColumnDefinitions>
+            <Grid>
+                <ScrollView x:Name="AccountScroll" SizeChanged="OnAccountViewportChanged"
+                            PropertyChanged="OnAccountScrollPropertyChanged">
+                    <VerticalStackLayout>
+                        <VerticalStackLayout x:Name="AccountSections" Padding="0,3,2,5" Spacing="12" />
+                        <BoxView x:Name="DetailScrollSpacer" HeightRequest="0" Color="Transparent" InputTransparent="True" />
+                    </VerticalStackLayout>
+                </ScrollView>
+                <Label x:Name="EmptyAccounts" Text="{loc:Loc Key=workspace.accounts_empty}"
+                       FontSize="13" TextColor="{DynamicResource TextSecondary}" VerticalOptions="Center"
+                       HorizontalTextAlignment="Center" IsVisible="False" />
+            </Grid>
+            <Border x:Name="ServiceJumpRail" Grid.Column="1" WidthRequest="34"
+                    Padding="2" VerticalOptions="Center" HorizontalOptions="Center"
+                    BackgroundColor="{DynamicResource Surface}" StrokeThickness="0"
+                    StrokeShape="RoundRectangle 10" IsVisible="False">
+                <VerticalStackLayout x:Name="ServiceJumpButtons" Spacing="2" />
+            </Border>
+            <Grid x:Name="DetailDock" VerticalOptions="End" IsVisible="False" IsClippedToBounds="True">
+                <Image x:Name="PreviousDetailFace" Aspect="Fill" Opacity="0" InputTransparent="True"
+                       AutomationProperties.IsInAccessibleTree="False" />
+                <Grid x:Name="LiveDetailFace">
+                <views:WorkspaceDrawer x:Name="DetailPanel" Stroke="{DynamicResource Outline}" StrokeShape="RoundRectangle 13" StrokeThickness="1"
+                                       Padding="15,11" HeightRequest="146">
+                    <Grid RowDefinitions="36,*" RowSpacing="4">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <Grid IsClippedToBounds="True">
+                                <Grid x:Name="AliasDisplay" VerticalOptions="Center" HeightRequest="34">
+                                    <views:WorkspaceMenuButton x:Name="EditAlias" Clicked="OnAliasEditClicked"
+                                            Style="{StaticResource QuietButtonStyle}" Padding="6,0" CornerRadius="6"
+                                            HorizontalOptions="Start" FontSize="19" LineBreakMode="TailTruncation"
+                                            TextColor="{DynamicResource TextPrimary}"
+                                            MinimumWidthRequest="0" MinimumHeightRequest="0" IsVisible="False"
+                                            SemanticProperties.Description="{loc:Loc Key=workspace.alias_edit}"
+                                            ToolTipProperties.Text="{loc:Loc Key=workspace.alias_edit}" />
+                                    <Label x:Name="DetailName" Text="{loc:Loc Key=workspace.quota_details}" FontSize="19"
+                                           FontAttributes="Bold" MaxLines="1" LineBreakMode="TailTruncation"
+                                           Margin="6,0,0,0" TextColor="{DynamicResource TextPrimary}" VerticalOptions="Center"
+                                           IsVisible="False" />
+                                </Grid>
+                                <Grid x:Name="AliasEditor" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="3" IsVisible="False">
+                                    <Entry x:Name="AliasInput" MaxLength="30" FontSize="14" Style="{StaticResource WorkspaceAliasEntryStyle}"
+                                           SemanticProperties.Description="{loc:Loc Key=workspace.alias}"
+                                           ToolTipProperties.Text="{loc:Loc Key=workspace.alias_placeholder}"
+                                           Placeholder="{loc:Loc Key=workspace.alias_placeholder}" Completed="OnAliasSaveClicked" />
+                                    <Button Grid.Column="1" Text="✓" Clicked="OnAliasSaveClicked"
+                                            Style="{StaticResource WorkspaceDrawerActionStyle}" TextColor="{DynamicResource Accent}"
+                                            SemanticProperties.Description="{loc:Loc Key=account.rename.save}"
+                                            ToolTipProperties.Text="{loc:Loc Key=account.rename.save}" />
+                                    <Button Grid.Column="2" Text="×" Clicked="OnAliasCancelClicked"
+                                            Style="{StaticResource WorkspaceDrawerActionStyle}"
+                                            SemanticProperties.Description="{loc:Loc Key=common.cancel}"
+                                            ToolTipProperties.Text="{loc:Loc Key=common.cancel}" />
+                                </Grid>
+                            </Grid>
+                            <HorizontalStackLayout Grid.Column="1" Spacing="2" VerticalOptions="Center">
+                                <Button x:Name="DetailNotice" Text="!" Clicked="OnDetailNoticeClicked"
+                                        Style="{StaticResource WorkspaceDrawerActionStyle}" TextColor="{DynamicResource Warning}"
+                                        IsVisible="False" />
+                                <Button x:Name="RefreshSelectedAccount" Text="↻" Clicked="OnRefreshSelectedAccountClicked"
+                                        Style="{StaticResource WorkspaceDrawerActionStyle}"
+                                        SemanticProperties.Description="{loc:Loc Key=workspace.refresh_account}"
+                                        ToolTipProperties.Text="{loc:Loc Key=workspace.refresh_account}" />
+                                <Button x:Name="DeleteSelectedAccount" Text="⌫" Clicked="OnDeleteSelectedAccountClicked"
+                                        Style="{StaticResource WorkspaceDrawerActionStyle}" TextColor="{DynamicResource Danger}"
+                                        SemanticProperties.Description="{loc:Loc Key=common.remove_account}"
+                                        ToolTipProperties.Text="{loc:Loc Key=common.remove_account}" />
+                                <Button Text="×" Clicked="OnCloseDetailsClicked" Style="{StaticResource WorkspaceDrawerActionStyle}"
+                                        SemanticProperties.Description="{loc:Loc Key=workspace.close_details}"
+                                        ToolTipProperties.Text="{loc:Loc Key=workspace.close_details}" />
+                            </HorizontalStackLayout>
+                        </Grid>
+                        <Grid x:Name="DetailContent" Grid.Row="1" ColumnDefinitions="1.05*,1,2*" ColumnSpacing="13">
+                            <Grid x:Name="DetailSummary" RowDefinitions="16,18,18" VerticalOptions="Center">
+                                <Label x:Name="DetailEmail" FontSize="11" TextColor="{DynamicResource TextSecondary}"
+                                       MaxLines="1" LineBreakMode="TailTruncation" IsVisible="False" VerticalOptions="Center" />
+                                <HorizontalStackLayout x:Name="DetailCredits" Grid.Row="1" IsVisible="False" Spacing="6" VerticalOptions="Center">
+                                    <Label Text="{loc:Loc Key=workspace.credits}" FontSize="10" TextColor="{DynamicResource TextMuted}" VerticalOptions="Center" />
+                                    <Label x:Name="DetailCreditsValue" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
+                                </HorizontalStackLayout>
+                                <Label x:Name="DetailStatus" Grid.Row="2" FontSize="11" TextColor="{DynamicResource Warning}"
+                                       MaxLines="1" LineBreakMode="TailTruncation" VerticalOptions="Center" />
+                            </Grid>
+                            <BoxView x:Name="DetailDivider" Grid.Column="1" Color="{DynamicResource Outline}" Margin="0,6" />
+                            <Grid x:Name="DetailQuotaPanel" Grid.Column="2" VerticalOptions="Center">
+                                <Grid x:Name="DetailQuotas" />
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </views:WorkspaceDrawer>
+                </Grid>
+            </Grid>
+            <Grid x:Name="CardMenuOverlay" Grid.ColumnSpan="2" IsVisible="False">
+                <BoxView Color="Transparent">
+                    <BoxView.GestureRecognizers>
+                        <TapGestureRecognizer Buttons="Primary,Secondary" Tapped="OnCardMenuBackdropTapped" />
+                    </BoxView.GestureRecognizers>
+                </BoxView>
+                <views:WorkspacePopup x:Name="CardMenu" Style="{StaticResource WorkspacePopupStyle}"
+                                      HorizontalOptions="Start" WidthRequest="150" HeightRequest="38"
+                                      Padding="3" StrokeShape="RoundRectangle 8">
+                    <views:WorkspaceMenuButton x:Name="CardMenuRefresh" Text="{loc:Loc Key=workspace.refresh_account}"
+                                               Clicked="OnCardMenuRefreshClicked" Style="{StaticResource QuietButtonStyle}"
+                                               FontSize="12" Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
+                </views:WorkspacePopup>
+            </Grid>
+        </Grid>
+        <Grid x:Name="ViewOptionsOverlay" Grid.Row="1" IsVisible="False" IsClippedToBounds="True">
+            <BoxView Color="Transparent">
+                <BoxView.GestureRecognizers>
+                    <TapGestureRecognizer Tapped="OnViewOptionsBackdropTapped" />
+                </BoxView.GestureRecognizers>
+            </BoxView>
+            <views:WorkspacePopup x:Name="ViewOptionsPopup" Style="{StaticResource WorkspacePopupStyle}">
+                <Grid>
+                    <VerticalStackLayout x:Name="ProviderFilters" Spacing="2" IsVisible="False" />
+                    <VerticalStackLayout x:Name="SortOptions" Spacing="2" IsVisible="False" />
+                    <Border x:Name="SearchOptions" BackgroundColor="{DynamicResource SurfaceInset}" StrokeThickness="0"
+                            StrokeShape="RoundRectangle 8" Padding="6,3" IsVisible="False">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
+                            <Entry x:Name="AccountSearch" Placeholder="{loc:Loc Key=workspace.search}"
+                                   BackgroundColor="Transparent" PlaceholderColor="{DynamicResource TextMuted}" TextColor="{DynamicResource TextPrimary}"
+                                   FontSize="13" MaxLength="80" HeightRequest="32" Margin="2,0"
+                                   HorizontalOptions="Fill" TextChanged="OnSearchChanged" Completed="OnSearchCompleted"
+                                   SemanticProperties.Description="{loc:Loc Key=workspace.search}" />
+                            <Button x:Name="ClearSearch" Grid.Column="1" Text="×" Clicked="OnClearSearchClicked"
+                                    WidthRequest="32" Style="{StaticResource WorkspaceToolbarButtonStyle}" IsVisible="False"
+                                    SemanticProperties.Description="{loc:Loc Key=workspace.clear_search}"
+                                    ToolTipProperties.Text="{loc:Loc Key=workspace.clear_search}" />
+                        </Grid>
+                    </Border>
+                </Grid>
+            </views:WorkspacePopup>
+        </Grid>
+    </Grid>
+</views:MainPageTabView>

@@ -45,6 +45,7 @@ public class CursorAccountManagerService
                     login_password = Unprotect(account.login_password),
                     monthly_used = account.monthly_used,
                     monthly_limit = account.monthly_limit,
+                    monthly_reset_date = account.monthly_reset_date,
                     context_usage_percent = account.context_usage_percent,
                     context_composer_name = account.context_composer_name,
                     context_reset_date = account.context_reset_date,
@@ -77,6 +78,7 @@ public class CursorAccountManagerService
                 login_password = Protect(a.login_password),
                 monthly_used = a.monthly_used,
                 monthly_limit = a.monthly_limit,
+                monthly_reset_date = a.monthly_reset_date,
                 context_usage_percent = a.context_usage_percent,
                 context_composer_name = a.context_composer_name,
                 context_reset_date = a.context_reset_date,
@@ -101,7 +103,7 @@ public class CursorAccountManagerService
     /// </summary>
     public void AddOrUpdateAccount(CursorAccount account)
     {
-        var existing = Accounts.FirstOrDefault(a => IsSameAccount(a, account));
+        var existing = FindMatchingAccount(account);
 
         if (existing is not null)
         {
@@ -112,6 +114,7 @@ public class CursorAccountManagerService
             existing.login_password = account.login_password;
             existing.monthly_used = account.monthly_used;
             existing.monthly_limit = account.monthly_limit;
+            existing.monthly_reset_date = account.monthly_reset_date;
             existing.context_usage_percent = account.context_usage_percent;
             existing.context_composer_name = account.context_composer_name;
             existing.context_reset_date = account.context_reset_date;
@@ -130,8 +133,10 @@ public class CursorAccountManagerService
         }
 
         SortAccounts();
-        _ = SaveAccountsAsync();
     }
+
+    internal CursorAccount? FindMatchingAccount(CursorAccount account) =>
+        Accounts.FirstOrDefault(existing => IsSameAccount(existing, account));
 
     private static bool IsSameAccount(CursorAccount existing, CursorAccount incoming)
     {
@@ -230,6 +235,7 @@ public class CursorAccountManagerService
         public string login_password { get; set; } = "";
         public int monthly_used { get; set; }
         public int monthly_limit { get; set; } = 500;
+        public DateTime? monthly_reset_date { get; set; }
         public double context_usage_percent { get; set; }
         public string context_composer_name { get; set; } = "";
         public DateTime? context_reset_date { get; set; }

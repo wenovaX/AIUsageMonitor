@@ -87,7 +87,7 @@ public class GoogleApiService
     /// <summary>
     /// Refreshes the Google access token using the stored refresh token.
     /// </summary>
-    public async Task<TokenResponse> RefreshTokenAsync(string refreshToken)
+    public async Task<TokenResponse> RefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default)
     {
         var content = new FormUrlEncodedContent(new[]
         {
@@ -97,9 +97,9 @@ public class GoogleApiService
             new KeyValuePair<string, string>("grant_type", "refresh_token")
         });
 
-        var response = await _httpClient.PostAsync(TokenUrl, content);
+        var response = await _httpClient.PostAsync(TokenUrl, content, cancellationToken);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<TokenResponse>() ?? throw new Exception("Failed to parse token response");
+        return await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken: cancellationToken) ?? throw new Exception("Failed to parse token response");
     }
 
     /// <summary>
@@ -115,7 +115,7 @@ public class GoogleApiService
         return await response.Content.ReadFromJsonAsync<UserInfo>() ?? throw new Exception("Failed to parse user info");
     }
 
-    private async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken)
+    private async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -123,10 +123,10 @@ public class GoogleApiService
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             request.Content = JsonContent.Create(new { metadata = new { ideType = "ANTIGRAVITY" } });
 
-            var response = await _httpClient.SendAsync(request);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) return (null, null);
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             using var doc = JsonDocument.Parse(json);
             
             string? projectId = doc.RootElement.TryGetProperty("cloudaicompanionProject", out var p) ? p.GetString() : null;
@@ -137,10 +137,14 @@ public class GoogleApiService
                 tier = paidTier.TryGetProperty("name", out var n) ? n.GetString() : 
                        paidTier.TryGetProperty("id", out var id) ? id.GetString() : null;
             }
+            else
+            {
+                tier = "FREE";
+            }
 
             return (projectId, tier);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             Log.Error("Project Context Error", ex);
             return (null, null);
@@ -150,7 +154,7 @@ public class GoogleApiService
     /// <summary>
     /// Fetches remaining Google Cloud Credits (if applicable) for the active account.
     /// </summary>
-    public async Task<double> FetchCreditsAsync(string accessToken)
+    public async Task<double> FetchCreditsAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -158,10 +162,10 @@ public class GoogleApiService
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             request.Content = JsonContent.Create(new { });
 
-            var response = await _httpClient.SendAsync(request);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
-                var json = await response.Content.ReadAsStringAsync();
+                var json = await response.Content.ReadAsStringAsync(cancellationToken);
                 using var doc = JsonDocument.Parse(json);
                 if (doc.RootElement.TryGetProperty("credits", out var creditsProp))
                 {
@@ -171,7 +175,7 @@ public class GoogleApiService
             }
             return 0;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             Log.Error("Credits Error", ex);
             return 0;
@@ -181,10 +185,10 @@ public class GoogleApiService
     /// <summary>
     /// Fetches Gemini and Google Cloud Code quota usage and limits for the available models.
     /// </summary>
-    public async Task<QuotaData> FetchQuotaAsync(string accessToken)
+    public async Task<QuotaData> FetchQuotaAsync(string accessToken, CancellationToken cancellationToken = default)
     {
-        var (projectId, tier) = await FetchProjectContextAsync(accessToken);
-        var result = new QuotaData();
+        var (projectId, tier) = await FetchProjectContextAsync(accessToken, cancellationToken);
+        var result = new QuotaData { PlanType = tier ?? "" };
 
         var payload = projectId != null ? new { project = projectId } : (object)new { };
         var successfulEndpointCount = 0;
@@ -197,11 +201,11 @@ public class GoogleApiService
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
                 request.Content = JsonContent.Create(payload);
 
-                var response = await _httpClient.SendAsync(request);
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
                 if (!response.IsSuccessStatusCode) continue;
                 successfulEndpointCount++;
 
-                var json = await response.Content.ReadAsStringAsync();
+                var json = await response.Content.ReadAsStringAsync(cancellationToken);
                 using var doc = JsonDocument.Parse(json);
                 
                 if (doc.RootElement.TryGetProperty("models", out var modelsProp))
@@ -223,6 +227,9 @@ public class GoogleApiService
                             {
                                 percentage = (int)(fraction * 100),
                                 resetTime = FormatResetTime(resetTimeRaw),
+                                ResetAt = DateTimeOffset.TryParse(resetTimeRaw, System.Globalization.CultureInfo.InvariantCulture,
+                                    System.Globalization.DateTimeStyles.AssumeUniversal, out var resetAt) ? resetAt : null,
+                                ModelId = modelName,
                                 display_name = resolvedDisplayName
                             };
 
@@ -236,6 +243,8 @@ public class GoogleApiService
                             {
                                 existing.percentage = quota.percentage;
                                 existing.resetTime = quota.resetTime;
+                                existing.ResetAt = quota.ResetAt;
+                                existing.ModelId = quota.ModelId;
                             }
                         }
                     }
@@ -246,7 +255,7 @@ public class GoogleApiService
                         break;
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 Log.Error($"Error with endpoint {endpoint}", ex);
             }
@@ -254,7 +263,7 @@ public class GoogleApiService
 
         Log.Info($"GoogleQuota: Successful endpoints={successfulEndpointCount}, models={result.models.Count}");
         
-        var sorted = new QuotaData();
+        var sorted = new QuotaData { PlanType = result.PlanType };
         foreach (var kv in result.models.OrderBy(kv => kv.Value.display_name, StringComparer.OrdinalIgnoreCase))
         {
             sorted.models[kv.Key] = kv.Value;

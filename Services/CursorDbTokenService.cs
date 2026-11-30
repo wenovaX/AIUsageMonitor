@@ -74,7 +74,7 @@ public class CursorDbTokenService
         }
     }
 
-    public async Task<(double Percent, string ComposerName)?> TryReadContextUsageAsync()
+    public async Task<(double Percent, string ComposerName)?> TryReadContextUsageAsync(CancellationToken cancellationToken = default)
     {
         var dbPath = FindCursorDbPath();
         if (string.IsNullOrWhiteSpace(dbPath))
@@ -83,11 +83,11 @@ public class CursorDbTokenService
         try
         {
             await using var conn = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly;");
-            await conn.OpenAsync();
+            await conn.OpenAsync(cancellationToken);
 
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders' LIMIT 1;";
-            var raw = (await cmd.ExecuteScalarAsync())?.ToString();
+            var raw = (await cmd.ExecuteScalarAsync(cancellationToken))?.ToString();
             if (string.IsNullOrWhiteSpace(raw))
             {
                 Log.Info("composer.composerHeaders missing.");
@@ -107,6 +107,7 @@ public class CursorDbTokenService
 
             foreach (var composer in allComposers.EnumerateArray())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!composer.TryGetProperty("contextUsagePercent", out var percentEl) ||
                     percentEl.ValueKind != JsonValueKind.Number)
                 {
@@ -137,7 +138,7 @@ public class CursorDbTokenService
             Log.Info($"Context usage selected: percent={bestPercent:F1}, composer={bestName}, ts={bestTimestamp}");
             return (bestPercent, bestName);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             Log.Error("Context usage read failed", ex);
             return null;
