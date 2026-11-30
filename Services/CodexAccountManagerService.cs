@@ -33,21 +33,29 @@ public class CodexAccountManagerService
             {
                 using var doc = JsonDocument.Parse(json);
                 Accounts.Clear();
+                bool needsRewrite = false;
+                var storedTokens = await _tokenStorage.LoadAccountTokensAsync(
+                    list.Where(account => !account.CliProfileId.HasValue).Select(account => account.id));
                 foreach (var acc in list)
                 {
                     var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
                     var oldAccess = legacyTokens.AccessToken;
                     var oldRefresh = legacyTokens.RefreshToken;
+                    needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
+                    if (acc.CliProfileId.HasValue)
+                    {
+                        Accounts.Add(acc);
+                        continue;
+                    }
 
                     // Migration logic
-                    var (storedAccess, storedRefresh, _) = await _tokenStorage.LoadTokensAsync(acc.id);
+                    var (storedAccess, storedRefresh, _) = storedTokens.GetValueOrDefault(acc.id);
                     
                     Log.Info($"Migration: Acc: {acc.email ?? acc.name} | JSON(acc:{!string.IsNullOrEmpty(oldAccess)}, ref:{!string.IsNullOrEmpty(oldRefresh)}) | Local(acc:{!string.IsNullOrEmpty(storedAccess)}, ref:{!string.IsNullOrEmpty(storedRefresh)})");
 
                     if (string.IsNullOrEmpty(storedAccess) && (!string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh)))
                     {
                         Log.Info($"Migration: -> MIGRATING old tokens to local token storage for {acc.email ?? acc.name}");
-                        await _tokenStorage.SaveTokensAsync(acc.id, oldAccess ?? "", oldRefresh ?? "");
                         acc.access_token = oldAccess ?? "";
                         acc.refresh_token = oldRefresh ?? "";
                     }
@@ -60,7 +68,8 @@ public class CodexAccountManagerService
                     Accounts.Add(acc);
                 }
 
-                await SaveAccountsAsync();
+                if (needsRewrite)
+                    await SaveAccountsAsync();
             }
         }
         catch (Exception ex)
@@ -78,20 +87,8 @@ public class CodexAccountManagerService
         try
         {
             // Ensure all tokens are in local token storage before saving JSON.
-            foreach (var acc in Accounts)
-            {
-                var (_, _, expiresAt) = await _tokenStorage.LoadTokensAsync(acc.id);
-                int? expiresInSeconds = null;
-                if (expiresAt.HasValue)
-                {
-                    var remaining = expiresAt.Value - DateTime.UtcNow;
-                    expiresInSeconds = remaining > TimeSpan.Zero
-                        ? (int)Math.Ceiling(remaining.TotalSeconds)
-                        : 0;
-                }
-
-                await _tokenStorage.SaveTokensAsync(acc.id, acc.access_token, acc.refresh_token, expiresInSeconds);
-            }
+            await _tokenStorage.SaveAccountTokensAsync(Accounts.Where(account => !account.CliProfileId.HasValue)
+                .Select(account => (account.id, (string?)account.access_token, (string?)account.refresh_token)).ToArray());
 
             await JsonFileUtility.WriteAsync(_filePath, Accounts.ToList());
         }
@@ -113,6 +110,9 @@ public class CodexAccountManagerService
         var existing = FindMatchingAccount(account);
         if (existing != null)
         {
+            if (existing.CliProfileId.HasValue)
+                return;
+
             existing.access_token = account.access_token;
             if (!string.IsNullOrWhiteSpace(account.refresh_token))
                 existing.refresh_token = account.refresh_token;
@@ -136,6 +136,9 @@ public class CodexAccountManagerService
             existing.LastErrorMessage = account.LastErrorMessage;
             existing.IsTrialExpired = account.IsTrialExpired;
             existing.PrimaryResetAt = account.PrimaryResetAt;
+            existing.SecondaryResetAt = account.SecondaryResetAt;
+            existing.PrimaryWindowSeconds = account.PrimaryWindowSeconds;
+            existing.SecondaryWindowSeconds = account.SecondaryWindowSeconds;
             existing.PromoMessage = account.PromoMessage;
             existing.last_updated = DateTime.Now;
             RemoveDuplicateAccounts(existing);
@@ -147,7 +150,6 @@ public class CodexAccountManagerService
             Accounts.Add(account);
         }
         SortAccounts();
-        _ = SaveAccountsAsync();
     }
 
     public CodexAccount? FindMatchingAccount(CodexAccount account) =>
@@ -155,9 +157,19 @@ public class CodexAccountManagerService
 
     private static bool IsSameAccount(CodexAccount existing, CodexAccount incoming)
     {
+        if (!string.IsNullOrWhiteSpace(existing.id) &&
+            existing.id.Equals(incoming.id, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (existing.CliProfileId.HasValue && incoming.CliProfileId.HasValue)
+            return existing.CliProfileId == incoming.CliProfileId ||
+                (!string.IsNullOrWhiteSpace(existing.email) &&
+                 string.Equals(existing.email, incoming.email, StringComparison.OrdinalIgnoreCase));
+
+        if (existing.CliProfileId.HasValue || incoming.CliProfileId.HasValue)
+            return false;
+
         return
-            (!string.IsNullOrWhiteSpace(existing.id) &&
-             existing.id.Equals(incoming.id, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrWhiteSpace(existing.account_id) &&
              existing.account_id.Equals(incoming.account_id, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrWhiteSpace(existing.email) &&
@@ -252,6 +264,13 @@ public class CodexAccountManagerService
                 using var doc = JsonDocument.Parse(json);
                 foreach (var acc in list)
                 {
+                    if (acc.CliProfileId.HasValue)
+                    {
+                        if (FindMatchingAccount(acc) is null)
+                            AddOrUpdateAccount(acc);
+                        continue;
+                    }
+
                     var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
                     if (!string.IsNullOrEmpty(legacyTokens.AccessToken))
                         acc.access_token = legacyTokens.AccessToken;
@@ -259,6 +278,7 @@ public class CodexAccountManagerService
                         acc.refresh_token = legacyTokens.RefreshToken;
                     AddOrUpdateAccount(acc);
                 }
+                await SaveAccountsAsync();
             }
         }
         catch (Exception ex)

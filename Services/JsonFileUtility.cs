@@ -26,7 +26,17 @@ public static class JsonFileUtility
     public static async Task WriteAsync<T>(string path, T value, JsonSerializerOptions? options = null)
     {
         var json = Serialize(value, options);
-        await File.WriteAllTextAsync(path, json, Utf8);
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllTextAsync(temporaryPath, json, Utf8);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
     }
 
     public static T? Read<T>(string path, JsonSerializerOptions? options = null) =>

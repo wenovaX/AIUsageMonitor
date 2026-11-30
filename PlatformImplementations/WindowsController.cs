@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows.Input;
 using AIUsageMonitor.PlatformAbstractions;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 using H.NotifyIcon;
 using H.NotifyIcon.Core;
 #if WINDOWS
@@ -10,6 +11,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Maui.Platform;
 using WinRT.Interop;
 #endif
 
@@ -18,6 +20,7 @@ namespace AIUsageMonitor.PlatformImplementations;
 public class WindowsController : BasePlatformController
 {
     private bool _isExiting;
+    private bool _canCloseWindow;
     private bool _isTrayIconInitialized;
     private bool _isResizeMoveActive;
 
@@ -54,18 +57,32 @@ public class WindowsController : BasePlatformController
         base.Initialize(window);
 
 #if WINDOWS
-        window.Width = Preferences.Default.Get("WindowWidth", 1130.0);
-        window.Height = Preferences.Default.Get("WindowHeight", 900.0);
+        window.Width = DocumentationPreview.Enabled ? 1120 : Preferences.Default.Get("WindowWidth", 1130.0);
+        window.Height = DocumentationPreview.Enabled ? 850 : Preferences.Default.Get("WindowHeight", 900.0);
         window.MinimumWidth = 850;
         window.MinimumHeight = 700;
         window.Title = "AIUsageMonitor";
 
+        // MAUI draws the title area, while AppWindow draws the caption buttons.
+        var titleBar = new Microsoft.Maui.Controls.TitleBar { Title = window.Title, HeightRequest = 32 };
+        titleBar.SetDynamicResource(VisualElement.BackgroundColorProperty, "WorkspaceRail");
+        titleBar.SetDynamicResource(Microsoft.Maui.Controls.TitleBar.ForegroundColorProperty, "TextPrimary");
+        window.TitleBar = titleBar;
+
+        var app = Microsoft.Maui.Controls.Application.Current;
+        if (app is not null)
+            app.RequestedThemeChanged += OnRequestedThemeChanged;
         window.Destroying += (_, _) =>
         {
+            if (app is not null)
+                app.RequestedThemeChanged -= OnRequestedThemeChanged;
             try
             {
-                Preferences.Default.Set("WindowWidth", window.Width);
-                Preferences.Default.Set("WindowHeight", window.Height);
+                if (!DocumentationPreview.Enabled)
+                {
+                    Preferences.Default.Set("WindowWidth", window.Width);
+                    Preferences.Default.Set("WindowHeight", window.Height);
+                }
                 PrepareForShutdown();
             }
             catch (Exception ex)
@@ -132,18 +149,23 @@ public class WindowsController : BasePlatformController
             return;
 
         _isExiting = true;
-        MainThread.BeginInvokeOnMainThread(() =>
+        MainThread.BeginInvokeOnMainThread(async () =>
         {
             try
             {
+                await RaiseExitingAsync();
 #if WINDOWS
                 PrepareForShutdown();
 #endif
-                Microsoft.Maui.Controls.Application.Current?.Quit();
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"Application quit failed: {ex.Message}");
+            }
+            finally
+            {
+                _canCloseWindow = true;
+                Microsoft.Maui.Controls.Application.Current?.Quit();
             }
         });
     }
@@ -173,11 +195,31 @@ public class WindowsController : BasePlatformController
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_windowHandle);
         var appWindow = AppWindow.GetFromWindowId(windowId);
         _appWindow = appWindow;
+        ApplyTitleBarTheme();
 
         appWindow.Closing -= OnAppWindowClosing;
         appWindow.Closing += OnAppWindowClosing;
 
         EnsureTrayIconInitialized();
+    }
+
+    private void OnRequestedThemeChanged(object? sender, AppThemeChangedEventArgs e) =>
+        _platformWindow?.DispatcherQueue.TryEnqueue(ApplyTitleBarTheme);
+
+    private void ApplyTitleBarTheme()
+    {
+        if (_appWindow is null || !AppWindowTitleBar.IsCustomizationSupported())
+            return;
+
+        var background = AppPalette.Get("WorkspaceRail").ToWindowsColor();
+        var foreground = AppPalette.Get("TextPrimary").ToWindowsColor();
+        var titleBar = _appWindow.TitleBar;
+        titleBar.ButtonBackgroundColor = titleBar.ButtonInactiveBackgroundColor = background;
+        titleBar.ButtonForegroundColor = foreground;
+        titleBar.ButtonInactiveForegroundColor = AppPalette.Get("TextMuted").ToWindowsColor();
+        titleBar.ButtonHoverBackgroundColor = AppPalette.Get("WorkspaceSelection").ToWindowsColor();
+        titleBar.ButtonPressedBackgroundColor = AppPalette.Get("Outline").ToWindowsColor();
+        titleBar.ButtonHoverForegroundColor = titleBar.ButtonPressedForegroundColor = foreground;
     }
 
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -189,6 +231,7 @@ public class WindowsController : BasePlatformController
 
             if (_isExiting)
             {
+                args.Cancel = !_canCloseWindow;
                 return;
             }
 
@@ -200,6 +243,11 @@ public class WindowsController : BasePlatformController
                     sender.Hide();
                     UpdateTrayMenuState(true);
                     RaiseWindowVisibilityChanged();
+                }
+                else
+                {
+                    args.Cancel = true;
+                    ExitApplication();
                 }
 
                 return;
@@ -363,11 +411,14 @@ public class WindowsController : BasePlatformController
     private ImageSource ResolveTrayIconSource()
     {
         const string trayIconFileName = "trayicon.ico";
-        var outputFilePath = Path.Combine(AppContext.BaseDirectory, trayIconFileName);
-
-        if (File.Exists(outputFilePath))
+        // The standalone EXE extracts the ICO alongside native runtime files.
+        var nativeDirectories = (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var directory in nativeDirectories.Prepend(AppContext.BaseDirectory))
         {
-            return ImageSource.FromFile(trayIconFileName);
+            var iconPath = Path.Combine(directory, trayIconFileName);
+            if (File.Exists(iconPath))
+                return ImageSource.FromFile(iconPath);
         }
 
         return new GeneratedIconSource

@@ -12,6 +12,7 @@ public abstract class BasePlatformController : IPlatformController
 
     public event EventHandler? WindowVisibilityChanged;
     public event EventHandler? WindowResizeCompleted;
+    public event Func<Task>? Exiting;
 
     public virtual void Initialize(Window window)
     {
@@ -28,8 +29,17 @@ public abstract class BasePlatformController : IPlatformController
 
     public virtual void ExitApplication()
     {
-        MainThread.BeginInvokeOnMainThread(() => Application.Current?.Quit());
+        MainThread.BeginInvokeOnMainThread(async () =>
+        {
+            await RaiseExitingAsync();
+            Application.Current?.Quit();
+        });
     }
+
+    protected Task RaiseExitingAsync() =>
+        Exiting is { } handlers
+            ? Task.WhenAll(handlers.GetInvocationList().Cast<Func<Task>>().Select(handler => handler()))
+            : Task.CompletedTask;
 
     public virtual bool GetMinimizeToTray() => true;
 

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Services/AiProvider.cs" Link="AiProvider.cs" />
+    <Compile Include="../../Services/RefreshCoordinator.cs" Link="RefreshCoordinator.cs" />
+    <Compile Include="../../Services/LogService.cs" Link="LogService.cs" />
+  </ItemGroup>
+</Project>

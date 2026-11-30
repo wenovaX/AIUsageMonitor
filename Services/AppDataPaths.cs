@@ -4,15 +4,18 @@ namespace AIUsageMonitor.Services;
 
 public static class AppDataPaths
 {
-    public static string UserDataDirectory { get; } = EnsureDirectory(Path.Combine(ExecutableDirectory, "userdata"));
+    public static string UserDataDirectory { get; } = EnsureDirectory(Path.Combine(ExecutableDirectory,
+        DocumentationPreview.Enabled ? "documentation-preview-data" : "userdata"));
     public static string DataDirectory { get; } = EnsureDirectory(Path.Combine(UserDataDirectory, "data"));
-    public static string WebViewDirectory { get; } = EnsureDirectory(Path.Combine(UserDataDirectory, "webview"));
 
     private static string ExecutableDirectory => GetExecutableDirectory();
 
     public static string GetDataFilePath(string fileName, string? legacyDirectory = null)
     {
         var path = Path.Combine(DataDirectory, fileName);
+        // Screenshot builds must never discover or migrate the user's actual accounts or settings.
+        if (DocumentationPreview.Enabled)
+            return path;
 
         foreach (var sourceDirectory in GetLegacyDataDirectories(legacyDirectory))
         {

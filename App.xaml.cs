@@ -16,8 +16,9 @@ namespace AIUsageMonitor
             string languageCode = LocalizationManager.NormalizePreference(notificationSettings.LanguageCode);
             if (notificationSettings.LanguageCode != languageCode)
                 notificationSettings.LanguageCode = languageCode;
-            LocalizationManager.Initialize(languageCode);
+            LocalizationManager.Initialize(DocumentationPreview.Enabled ? "en" : languageCode);
             InitializeComponent();
+            AppPalette.Apply(this, notificationSettings.ThemeCode);
         }
 
 

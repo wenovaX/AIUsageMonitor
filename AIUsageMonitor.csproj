@@ -18,7 +18,7 @@
 		<SingleProject>true</SingleProject>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<DefaultItemExcludes>$(DefaultItemExcludes);tempobj\**;tempbin\**;build\**;userdata\**;.git\**;.vs\**</DefaultItemExcludes>
+		<DefaultItemExcludes>$(DefaultItemExcludes);tempobj\**;tempbin\**;build\**;tests\**;Preview\**;userdata\**;.git\**;.vs\**</DefaultItemExcludes>
 
 		<!-- Enable XAML source generation for faster build times and improved performance.
 		     This generates C# code from XAML at compile time instead of runtime inflation.
@@ -35,8 +35,11 @@
 		<ApplicationId>com.companyname.aiusagemonitor</ApplicationId>
 
 		<!-- Versions -->
-		<ApplicationDisplayVersion>1.1.0</ApplicationDisplayVersion>
-		<ApplicationVersion>4</ApplicationVersion>
+		<ApplicationDisplayVersion>1.2.0</ApplicationDisplayVersion>
+		<ApplicationVersion>5</ApplicationVersion>
+		<ApplicationIcon Condition="$(TargetFramework.Contains('-windows'))">Resources\AppIcon\appicon.ico</ApplicationIcon>
+		<Version>$(ApplicationDisplayVersion)</Version>
+		<DefineConstants Condition="'$(DocumentationPreview)' == 'true'">$(DefineConstants);DOCUMENTATION_PREVIEW</DefineConstants>
 
 		<!-- To develop, package, and publish an app to the Microsoft Store, see: https://aka.ms/MauiTemplateUnpackaged -->
 		<WindowsPackageType>None</WindowsPackageType>
@@ -52,6 +55,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<AssemblyMetadata Include="ApplicationDisplayVersion" Value="$(ApplicationDisplayVersion)" />
 		<!-- App Icon: Ensure background is Transparent -->
 		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="Transparent" />
 
@@ -60,7 +64,6 @@
 
 		<!-- Images -->
 		<MauiImage Include="Resources\Images\*" />
-		<MauiImage Remove="Resources\Images\trayicon.png" />
 		<MauiImage Remove="Resources\Images\trayicon.ico" />
 		<MauiImage Remove="Resources\Images\app_logo.svg" />
 		<MauiImage Remove="Resources\Images\app_title.png" />
@@ -86,7 +89,7 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="$(TargetFramework.Contains('-windows'))">
-		<!-- Tray icon runtime asset: generated from Resources\Images\trayicon.png -->
+		<!-- Runtime ICO rendered from Resources/AppIcon/trayicon.svg. -->
 		<Content Include="Resources\Images\trayicon.ico">
 			<Link>trayicon.ico</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -94,11 +97,11 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<Compile Remove="tempobj\**;tempbin\**;tests\**" />
+		<Compile Remove="tempobj\**;tempbin\**" />
 		<EmbeddedResource Remove="tempobj\**;tempbin\**" />
 		<MauiXaml Remove="tempobj\**;tempbin\**" />
-		<None Remove="tempobj\**;tempbin\**;build\**;userdata\**;.git\**;.vs\**" />
-		<Content Remove="build\**;userdata\**;.git\**;.vs\**" />
+		<None Remove="tempobj\**;tempbin\**;build\**;Preview\**;userdata\**;.git\**;.vs\**" />
+		<Content Remove="build\**;tests\**;Preview\**;userdata\**;.git\**;.vs\**" />
 	</ItemGroup>
 
 </Project>

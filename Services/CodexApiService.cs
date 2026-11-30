@@ -7,7 +7,6 @@ namespace AIUsageMonitor.Services;
 public class CodexApiService
 {
 	private const string UsageEndpoint = "https://chatgpt.com/backend-api/wham/usage";
-	private const string UserInfoEndpoint = "https://chatgpt.com/backend-api/me";
 	private const string RawUsageLogEnvironmentVariable = "AIUSAGEMONITOR_CODEX_RAW_LOG";
 	private readonly HttpClient _httpClient = new();
 
@@ -85,22 +84,10 @@ public class CodexApiService
 		}
 	}
 
-	public class UserInfoResponse
-	{
-		[JsonPropertyName("email")]
-		public string Email { get; set; } = "";
-
-		[JsonPropertyName("name")]
-		public string Name { get; set; } = "";
-
-		[JsonPropertyName("picture")]
-		public string Picture { get; set; } = "";
-	}
-
 	/// <summary>
 	/// Fetches ChatGPT usage statistics from the OpenAI backend API.
 	/// </summary>
-	public async Task<CodexUsageResponse?> FetchUsageAsync(string accessToken, string? accountId = null)
+	public async Task<CodexUsageResponse?> FetchUsageAsync(string accessToken, string? accountId = null, CancellationToken cancellationToken = default)
 	{
 		var request = new HttpRequestMessage(HttpMethod.Get, UsageEndpoint);
 		request.Headers.Add("Authorization", $"Bearer {accessToken}");
@@ -113,14 +100,14 @@ public class CodexApiService
 		try
 		{
 			Log.Info("Fetching usage data from OpenAI...");
-			var response = await _httpClient.SendAsync(request);
-			var json = await response.Content.ReadAsStringAsync();
+			using var response = await _httpClient.SendAsync(request, cancellationToken);
+			var json = await response.Content.ReadAsStringAsync(cancellationToken);
 
 			Log.Info($"Usage response received. Status: {response.StatusCode} (Length: {json.Length})");
 
 			if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
 				response.StatusCode == System.Net.HttpStatusCode.Forbidden)
-				throw new Exception("Token expired or unauthorized. Please re-login.");
+				throw new HttpRequestException("Token expired or unauthorized. Please re-login.", null, response.StatusCode);
 
 			if (!response.IsSuccessStatusCode)
 				throw new Exception($"Usage API error ({response.StatusCode}): {json}");
@@ -132,7 +119,7 @@ public class CodexApiService
 
 			return JsonSerializer.Deserialize<CodexUsageResponse>(json);
 		}
-		catch (Exception ex)
+		catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
 		{
 			Log.Error("Network request failed in FetchUsageAsync", ex);
 			throw;
@@ -155,27 +142,6 @@ public class CodexApiService
 	}
 
 	/// <summary>
-	/// Fetches ChatGPT user profile information from the OpenAI backend API.
-	/// </summary>
-	public async Task<UserInfoResponse?> FetchUserInfoAsync(string accessToken)
-	{
-		var request = new HttpRequestMessage(HttpMethod.Get, UserInfoEndpoint);
-		request.Headers.Add("Authorization", $"Bearer {accessToken}");
-		request.Headers.Add("User-Agent", "AIUsageMonitor");
-		request.Headers.Add("Accept", "application/json");
-
-		var response = await _httpClient.SendAsync(request);
-		var json = await response.Content.ReadAsStringAsync();
-
-		Log.Info($"UserInfo status: {response.StatusCode}");
-
-		if (!response.IsSuccessStatusCode)
-			return null; // Non-critical: we just won't show user info
-
-		return JsonSerializer.Deserialize<UserInfoResponse>(json);
-	}
-
-	/// <summary>
 	/// Formats the remaining reset time into a human-readable duration string (e.g., "now", "45m", "2h 15m").
 	/// </summary>
 	public static string FormatResetTime(long unixTimestamp)
@@ -194,10 +160,12 @@ public class CodexApiService
 	/// </summary>
 	public static string FormatWindowName(int windowSeconds)
 	{
-		var hours = windowSeconds / 3600;
-		if (hours >= 168) return "Weekly"; // This value is also used by rate-limit classification.
-		if (hours >= 24) return $"{hours / 24}d";
-		return $"{hours}h";
+		if (windowSeconds <= 0) return LocalizationManager.Text("codex.usage_limit");
+		if (windowSeconds == 604800) return "Weekly";
+		if (windowSeconds % 86400 == 0) return LocalizationManager.Format("codex.window_days", windowSeconds / 86400);
+		if (windowSeconds % 3600 == 0) return $"{windowSeconds / 3600}h";
+		if (windowSeconds % 60 == 0) return $"{windowSeconds / 60}m";
+		return $"{windowSeconds}s";
 	}
 
 	/// <summary>
@@ -208,52 +176,6 @@ public class CodexApiService
 		if (unixTimestamp == 0) return "—";
 		var resetTime = DateTimeOffset.FromUnixTimeSeconds(unixTimestamp).LocalDateTime;
 		return resetTime.ToString("MM/dd HH:mm");
-	}
-
-	// Parse OpenAI JWT id_token to extract user info (name, email)
-	/// <summary>
-	/// Decodes and parses the payload of a JWT ID token to extract user profile details.
-	/// </summary>
-	public static UserInfoResponse? ParseIdToken(string idToken)
-	{
-		if (string.IsNullOrEmpty(idToken)) return null;
-
-		try
-		{
-			var parts = idToken.Split('.');
-			if (parts.Length < 2) return null;
-
-			// Base64Url decode the payload (2nd segment)
-			var payload = parts[1];
-			payload = payload.Replace('-', '+').Replace('_', '/');
-			switch (payload.Length % 4)
-			{
-				case 2: payload += "=="; break;
-				case 3: payload += "="; break;
-			}
-
-			var bytes = Convert.FromBase64String(payload);
-			var json = System.Text.Encoding.UTF8.GetString(bytes);
-
-			using var doc = JsonDocument.Parse(json);
-			var root = doc.RootElement;
-
-			var result = new UserInfoResponse();
-
-			if (root.TryGetProperty("name", out var nameEl))
-				result.Name = nameEl.GetString() ?? "";
-			if (root.TryGetProperty("email", out var emailEl))
-				result.Email = emailEl.GetString() ?? "";
-			if (root.TryGetProperty("picture", out var picEl))
-				result.Picture = picEl.GetString() ?? "";
-
-			return result;
-		}
-		catch (Exception ex)
-		{
-			Log.Error("Failed to parse id_token", ex);
-			return null;
-		}
 	}
 
 }

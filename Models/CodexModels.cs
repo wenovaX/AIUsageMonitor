@@ -5,7 +5,7 @@ using AIUsageMonitor.Localization;
 
 namespace AIUsageMonitor.Models;
 
-public class CodexAccount : INotifyPropertyChanged
+public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 {
 	private string _accessToken = string.Empty;
 	private string _name = string.Empty;
@@ -31,6 +31,9 @@ public class CodexAccount : INotifyPropertyChanged
 	private bool _isTrialExpired;
 
 	public long PrimaryResetAt { get; set; }
+	public long SecondaryResetAt { get; set; }
+	public int? PrimaryWindowSeconds { get; set; }
+	public int? SecondaryWindowSeconds { get; set; }
 	public bool IsTrialExpired
 	{
 		get => _isTrialExpired;
@@ -60,7 +63,8 @@ public class CodexAccount : INotifyPropertyChanged
 	[JsonIgnore]
 	public string refresh_token { get; set; } = string.Empty;
 	public string account_id { get; set; } = string.Empty;
-	public string login_method { get; set; } = "manual"; // "openai", "github", "manual"
+	public string login_method { get; set; } = "manual";
+	public Guid? CliProfileId { get; set; }
 
 	public DateTime? last_updated { get; set; }
 
@@ -110,6 +114,7 @@ public class CodexAccount : INotifyPropertyChanged
 		{
 			_primaryWindowLabel = value;
 			OnPropertyChanged();
+			OnPropertyChanged(nameof(PrimaryWindowDisplay));
 			OnPropertyChanged(nameof(UsageLimitBadgeText));
 			OnPropertyChanged(nameof(HasUsageLimitBadge));
 		}
@@ -257,6 +262,15 @@ public class CodexAccount : INotifyPropertyChanged
 		secondaryUsedPercent >= 100;
 
 	[JsonIgnore]
+	public string PrimaryWindowDisplay =>
+		string.Equals(primaryWindowLabel, "Weekly", StringComparison.OrdinalIgnoreCase)
+			? LocalizationManager.Text(PrimaryWindowSeconds.HasValue || !string.Equals(plan_type, "free", StringComparison.OrdinalIgnoreCase)
+				? "codex.weekly" : "codex.usage_limit")
+			: primaryWindowLabel;
+
+	private bool IsSecondaryWindowExhausted => HasSecondaryWindow && secondaryUsedPercent >= 100;
+
+	[JsonIgnore]
 	public string PrimaryStatusText => LocalizationManager.Format("codex.resets_format", primaryResetDescription);
 
 	[JsonIgnore]
@@ -282,8 +296,10 @@ public class CodexAccount : INotifyPropertyChanged
 				return LocalizationManager.Text("codex.weekly_and_short_blocked");
 			if (IsWeeklyBlocked)
 				return LocalizationManager.Text("codex.weekly_blocked");
+			if (IsSecondaryWindowExhausted)
+				return LocalizationManager.Format("codex.window_blocked", secondaryWindowLabel.ToUpperInvariant());
 			if (IsPrimaryWindowExhausted)
-				return LocalizationManager.Format("codex.window_blocked", primaryWindowLabel.ToUpperInvariant());
+				return LocalizationManager.Format("codex.window_blocked", PrimaryWindowDisplay.ToUpperInvariant());
 			return string.Empty;
 		}
 	}
@@ -292,7 +308,7 @@ public class CodexAccount : INotifyPropertyChanged
 	public bool HasUsageLimitBadge => !string.IsNullOrWhiteSpace(UsageLimitBadgeText);
 
 	[JsonIgnore]
-	public bool IsRateLimited => IsWeeklyBlocked || IsPrimaryWindowExhausted || IsTrialExpired;
+	public bool IsRateLimited => IsSecondaryWindowExhausted || IsPrimaryWindowExhausted || IsTrialExpired;
 
 	[JsonIgnore]
 	public string PlanDisplay => string.IsNullOrEmpty(plan_type) ? "—" : 

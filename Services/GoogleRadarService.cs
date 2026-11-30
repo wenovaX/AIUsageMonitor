@@ -28,19 +28,16 @@ public class GoogleRadarService
 
     public async Task<UserInfo> GetUserInfoAsync(string accessToken) => await _googleApi.GetUserInfoAsync(accessToken);
 
-    private bool _isFirstSuccessfulQuotaLoad = true;
-
-    public async Task UpdateAccountDataAsync(CloudAccount account)
+    public async Task UpdateAccountDataAsync(CloudAccount account, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrEmpty(account.refresh_token)) return;
-
         var stopwatch = Stopwatch.StartNew();
-
-        var tokens = await _googleApi.RefreshTokenAsync(account.refresh_token);
-        account.access_token = tokens.access_token;
-
-        var credits = await _googleApi.FetchCreditsAsync(account.access_token);
-        var quota = await _googleApi.FetchQuotaAsync(account.access_token);
+        var tokens = string.IsNullOrEmpty(account.refresh_token)
+            ? null : await _googleApi.RefreshTokenAsync(account.refresh_token, cancellationToken);
+        string accessToken = tokens?.access_token ?? account.access_token;
+        if (string.IsNullOrEmpty(accessToken))
+            throw new InvalidOperationException("Antigravity sign-in is required.");
+        var credits = await _googleApi.FetchCreditsAsync(accessToken, cancellationToken);
+        var quota = await _googleApi.FetchQuotaAsync(accessToken, cancellationToken);
 
         if (quota == null || quota.models.Count == 0)
         {
@@ -63,30 +60,20 @@ public class GoogleRadarService
             throw new Exception("Received suspiciously invalid or zeroed quota data (ignored).");
         }
 
-        var discoveredModels = quota.models.Values
-            .Select(model => model.display_name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (_isFirstSuccessfulQuotaLoad && discoveredModels.Count > 0)
+        await MainThread.InvokeOnMainThreadAsync(() =>
         {
-            _isFirstSuccessfulQuotaLoad = false;
-            var modelNames = string.Join(", ", discoveredModels);
-
-            Log.Info($"FirstSuccess: {account.email}: {modelNames}");
-        }
-
-        MainThread.BeginInvokeOnMainThread(() =>
-        {
+            cancellationToken.ThrowIfCancellationRequested();
+            account.access_token = accessToken;
+            if (!string.IsNullOrEmpty(tokens?.refresh_token))
+                account.refresh_token = tokens.refresh_token;
             account.credits = credits;
+            if (!string.IsNullOrWhiteSpace(quota.PlanType))
+                account.plan_type = quota.PlanType;
             account.UpdateQuotas(quota.models.Values);
             account.last_updated = DateTime.Now;
         });
 
         stopwatch.Stop();
-        var dumpSuccess = string.Join(", ", quota.models.Values.Select(m => $"{m.display_name}({m.percentage}%|{m.resetTime})"));
-        Log.Info($"RefreshCompleted: {account.email}: models={quota.models.Count}, elapsedMs={stopwatch.ElapsedMilliseconds}");
-        Log.Info($"QuotaDump: {account.email} -> {dumpSuccess}");
+        Log.Info($"Antigravity refresh completed: models={quota.models.Count}, elapsedMs={stopwatch.ElapsedMilliseconds}");
     }
 }

@@ -17,8 +17,12 @@ public class NotificationService
         _filePath = AppDataPaths.GetDataFilePath(FileName, FileSystem.AppDataDirectory);
         LoadSettings();
         
-        // Auto-save whenever settings change
-        Settings.PropertyChanged += (s, e) => SaveSettings();
+        Settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not (nameof(NotificationSettings.SlackStatus) or nameof(NotificationSettings.SlackStatusColor) or
+                nameof(NotificationSettings.ScheduledStatus) or nameof(NotificationSettings.ScheduledStatusColor)))
+                SaveSettings();
+        };
     }
 
     private void LoadSettings()
@@ -92,19 +96,19 @@ public class NotificationService
         if (string.IsNullOrWhiteSpace(Settings.SlackWebhookUrl))
         {
             Settings.SlackStatus = LocalizationManager.Text("notifications.webhook_empty");
-            Settings.SlackStatusColor = Color.FromArgb("#f59e0b"); // Amber 500
+            Settings.SlackStatusTone = NotificationTone.Warning;
             return;
         }
 
         if (!Settings.SlackWebhookUrl.StartsWith("https://hooks.slack.com/"))
         {
             Settings.SlackStatus = LocalizationManager.Text("notifications.webhook_invalid");
-            Settings.SlackStatusColor = Color.FromArgb("#f59e0b"); // Amber 500
+            Settings.SlackStatusTone = NotificationTone.Warning;
             return;
         }
 
         Settings.SlackStatus = LocalizationManager.Text("notifications.sending");
-        Settings.SlackStatusColor = Color.FromArgb("#60a5fa"); // Sky 400
+        Settings.SlackStatusTone = NotificationTone.Info;
         await SendSlackMessageAsync("AIUsageMonitor Test", "✅ Slack integration is working! You will receive alerts here.");
     }
 
@@ -123,20 +127,20 @@ public class NotificationService
             if (response.IsSuccessStatusCode)
             {
                 Settings.SlackStatus = LocalizationManager.Format("notifications.sent_at", DateTime.Now.ToString("HH:mm:ss"));
-                Settings.SlackStatusColor = Color.FromArgb("#10b981"); // Emerald 500
+                Settings.SlackStatusTone = NotificationTone.Success;
             }
             else
             {
                 var errorBody = await response.Content.ReadAsStringAsync();
                 Settings.SlackStatus = LocalizationManager.Format("notifications.send_error", response.StatusCode, errorBody);
-                Settings.SlackStatusColor = Color.FromArgb("#ef4444"); // Rose 500
+                Settings.SlackStatusTone = NotificationTone.Error;
                 Log.Error($"Slack Notification Failed: {response.StatusCode} - {errorBody}");
             }
         }
         catch (Exception ex)
         {
             Settings.SlackStatus = LocalizationManager.Format("notifications.send_exception", ex.Message);
-            Settings.SlackStatusColor = Color.FromArgb("#ef4444"); // Rose 500
+            Settings.SlackStatusTone = NotificationTone.Error;
             Log.Error($"Slack Error: {ex.Message}");
         }
     }
@@ -185,7 +189,7 @@ public class NotificationService
         if (scheduled > 0)
         {
             Settings.ScheduledStatus = LocalizationManager.Format("notifications.scheduled_count", scheduled, DateTime.Now.ToString("HH:mm:ss"));
-            Settings.ScheduledStatusColor = Color.FromArgb("#10b981");
+            Settings.ScheduledStatusTone = NotificationTone.Success;
         }
     }
 
@@ -197,21 +201,21 @@ public class NotificationService
         if (string.IsNullOrWhiteSpace(Settings.SlackBotToken))
         {
             Settings.ScheduledStatus = LocalizationManager.Text("notifications.bot_token_empty");
-            Settings.ScheduledStatusColor = Color.FromArgb("#f59e0b");
+            Settings.ScheduledStatusTone = NotificationTone.Warning;
             return;
         }
 
         if (string.IsNullOrWhiteSpace(Settings.SlackChannelId))
         {
             Settings.ScheduledStatus = LocalizationManager.Text("notifications.channel_empty");
-            Settings.ScheduledStatusColor = Color.FromArgb("#f59e0b");
+            Settings.ScheduledStatusTone = NotificationTone.Warning;
             return;
         }
 
         // Schedule test for 1 minute later
         long postAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 60;
         Settings.ScheduledStatus = LocalizationManager.Text("notifications.scheduling_test");
-        Settings.ScheduledStatusColor = Color.FromArgb("#60a5fa");
+        Settings.ScheduledStatusTone = NotificationTone.Info;
 
         bool success = await ScheduleSlackMessageAsync(
             "✅ *AIUsageMonitor* scheduled alert test!\nThis message was scheduled 1 minute ago.",
@@ -225,7 +229,7 @@ public class NotificationService
         else
         {
             Settings.ScheduledStatus = LocalizationManager.Format("notifications.scheduled_test", DateTime.Now.ToString("HH:mm:ss"));
-            Settings.ScheduledStatusColor = Color.FromArgb("#10b981");
+                Settings.ScheduledStatusTone = NotificationTone.Success;
         }
     }
 
@@ -261,7 +265,7 @@ public class NotificationService
             {
                 string error = doc.RootElement.TryGetProperty("error", out var errProp) ? errProp.GetString() ?? "unknown" : "unknown";
                 Settings.ScheduledStatus = LocalizationManager.Format("notifications.schedule_error", error);
-                Settings.ScheduledStatusColor = Color.FromArgb("#ef4444");
+                Settings.ScheduledStatusTone = NotificationTone.Error;
                 Log.Error($"Slack Schedule Failed: {error}");
                 return false;
             }
@@ -269,7 +273,7 @@ public class NotificationService
         catch (Exception ex)
         {
             Settings.ScheduledStatus = LocalizationManager.Format("notifications.schedule_exception", ex.Message);
-            Settings.ScheduledStatusColor = Color.FromArgb("#ef4444");
+            Settings.ScheduledStatusTone = NotificationTone.Error;
             Log.Error($"Slack Schedule Error: {ex.Message}");
             return false;
         }

@@ -15,7 +15,8 @@ public class CursorApiService
     {
         var handler = new HttpClientHandler
         {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            UseCookies = false
         };
         _httpClient = new HttpClient(handler);
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 AIUsageMonitor");
@@ -26,7 +27,7 @@ public class CursorApiService
     /// Fetches monthly usage and reset details for a Cursor account using a session token.
     /// Supports both standard next-auth tokens and WorkOS session tokens.
     /// </summary>
-    public async Task<(string? Email, int Used, int Limit, DateTime? ResetDate)> FetchMonthlyUsageAsync(string sessionToken)
+    public async Task<(string? Email, int Used, int Limit, DateTime? ResetDate)> FetchMonthlyUsageAsync(string sessionToken, CancellationToken cancellationToken = default)
     {
         var normalizedToken = NormalizeSessionToken(sessionToken);
         if (string.IsNullOrWhiteSpace(normalizedToken))
@@ -36,14 +37,14 @@ public class CursorApiService
         // Cursor local DB token format: userId%3A%3A<jwt>
         if (normalizedToken.Contains("%3A%3A", StringComparison.OrdinalIgnoreCase))
         {
-            var workosUsage = await TryFetchUsageWithWorkosAsync("https://cursor.com", normalizedToken)
-                ?? await TryFetchUsageWithWorkosAsync("https://cursor.sh", normalizedToken);
+            var workosUsage = await TryFetchUsageWithWorkosAsync("https://cursor.com", normalizedToken, cancellationToken)
+                ?? await TryFetchUsageWithWorkosAsync("https://cursor.sh", normalizedToken, cancellationToken);
             if (workosUsage is null)
                 throw new Exception("Failed to fetch Cursor usage with Workos session token.");
 
             var emailFromToken = TryExtractEmailFromWorkosToken(normalizedToken);
-            var emailFromApi = await TryFetchEmailWithWorkosAsync("https://cursor.com", normalizedToken)
-                ?? await TryFetchEmailWithWorkosAsync("https://cursor.sh", normalizedToken);
+            var emailFromApi = await TryFetchEmailWithWorkosAsync("https://cursor.com", normalizedToken, cancellationToken)
+                ?? await TryFetchEmailWithWorkosAsync("https://cursor.sh", normalizedToken, cancellationToken);
 
             return (emailFromApi ?? emailFromToken, workosUsage.Value.Used, workosUsage.Value.Limit, workosUsage.Value.ResetDate);
         }
@@ -59,9 +60,9 @@ public class CursorApiService
         (int Used, int Limit)? usage = null;
         foreach (var cookieName in cookieNames)
         {
-            usage = await TryFetchUsageAsync("https://cursor.sh", normalizedToken, cookieName);
+            usage = await TryFetchUsageAsync("https://cursor.sh", normalizedToken, cookieName, cancellationToken);
             if (usage is null)
-                usage = await TryFetchUsageAsync("https://cursor.com", normalizedToken, cookieName);
+                usage = await TryFetchUsageAsync("https://cursor.com", normalizedToken, cookieName, cancellationToken);
             if (usage is not null)
                 break;
         }
@@ -72,8 +73,8 @@ public class CursorApiService
         string? email = null;
         foreach (var cookieName in cookieNames)
         {
-            email = await TryFetchEmailAsync("https://cursor.sh", normalizedToken, cookieName)
-                ?? await TryFetchEmailAsync("https://cursor.com", normalizedToken, cookieName);
+            email = await TryFetchEmailAsync("https://cursor.sh", normalizedToken, cookieName, cancellationToken)
+                ?? await TryFetchEmailAsync("https://cursor.com", normalizedToken, cookieName, cancellationToken);
             if (!string.IsNullOrWhiteSpace(email))
                 break;
         }
@@ -81,7 +82,7 @@ public class CursorApiService
         return (email, usage.Value.Used, usage.Value.Limit, null);
     }
 
-    private async Task<(int Used, int Limit, DateTime? ResetDate)?> TryFetchUsageWithWorkosAsync(string baseUrl, string workosSessionToken)
+    private async Task<(int Used, int Limit, DateTime? ResetDate)?> TryFetchUsageWithWorkosAsync(string baseUrl, string workosSessionToken, CancellationToken cancellationToken)
     {
         var userId = ExtractWorkosUserId(workosSessionToken);
         if (string.IsNullOrWhiteSpace(userId))
@@ -90,12 +91,12 @@ public class CursorApiService
         var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/usage?user={Uri.EscapeDataString(userId)}");
         request.Headers.Add("Cookie", $"WorkosCursorSessionToken={workosSessionToken}");
 
-        var response = await _httpClient.SendAsync(request);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
         Trace.WriteLine($"[CursorAPI] GET {baseUrl}/api/usage user={userId} cookie=WorkosCursorSessionToken status={(int)response.StatusCode}");
         if (!response.IsSuccessStatusCode)
             return null;
 
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
@@ -137,17 +138,17 @@ public class CursorApiService
         return (totalUsed, resolvedLimit, resetDate);
     }
 
-    private async Task<string?> TryFetchEmailWithWorkosAsync(string baseUrl, string workosSessionToken)
+    private async Task<string?> TryFetchEmailWithWorkosAsync(string baseUrl, string workosSessionToken, CancellationToken cancellationToken)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/user/me");
         request.Headers.Add("Cookie", $"WorkosCursorSessionToken={workosSessionToken}");
 
-        var response = await _httpClient.SendAsync(request);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
         Trace.WriteLine($"[CursorAPI] GET {baseUrl}/api/user/me cookie=WorkosCursorSessionToken status={(int)response.StatusCode}");
         if (!response.IsSuccessStatusCode)
             return null;
 
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.TryGetProperty("email", out var emailEl) ? emailEl.GetString() : null;
     }
@@ -155,7 +156,7 @@ public class CursorApiService
     /// <summary>
     /// Fetches monthly usage and retrieves a session token using email/password login credentials.
     /// </summary>
-    public async Task<(string? Email, int Used, int Limit, DateTime? ResetDate, string? SessionToken)> FetchMonthlyUsageWithCredentialsAsync(string email, string password)
+    public async Task<(string? Email, int Used, int Limit, DateTime? ResetDate, string? SessionToken)> FetchMonthlyUsageWithCredentialsAsync(string email, string password, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password))
             throw new Exception("Cursor login email/password is empty.");
@@ -173,27 +174,27 @@ public class CursorApiService
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         var baseUrl = "https://cursor.com";
-        var csrf = await GetCsrfTokenAsync(client, baseUrl);
-        await LoginWithCredentialsAsync(client, baseUrl, csrf, email, password);
+        var csrf = await GetCsrfTokenAsync(client, baseUrl, cancellationToken);
+        await LoginWithCredentialsAsync(client, baseUrl, csrf, email, password, cancellationToken);
 
-        var usage = await TryFetchUsageWithCookieAsync(client, baseUrl)
-            ?? await TryFetchUsageWithCookieAsync(client, "https://cursor.sh");
+        var usage = await TryFetchUsageWithCookieAsync(client, baseUrl, cancellationToken)
+            ?? await TryFetchUsageWithCookieAsync(client, "https://cursor.sh", cancellationToken);
         if (usage is null)
             throw new Exception("Failed to fetch Cursor usage after login.");
 
-        var resolvedEmail = await TryFetchEmailWithCookieAsync(client, baseUrl)
-            ?? await TryFetchEmailWithCookieAsync(client, "https://cursor.sh")
+        var resolvedEmail = await TryFetchEmailWithCookieAsync(client, baseUrl, cancellationToken)
+            ?? await TryFetchEmailWithCookieAsync(client, "https://cursor.sh", cancellationToken)
             ?? email;
 
         var sessionToken = ExtractSessionToken(cookieContainer);
         return (resolvedEmail, usage.Value.Used, usage.Value.Limit, null, sessionToken);
     }
 
-    private static async Task<string> GetCsrfTokenAsync(HttpClient client, string baseUrl)
+    private static async Task<string> GetCsrfTokenAsync(HttpClient client, string baseUrl, CancellationToken cancellationToken)
     {
-        var response = await client.GetAsync($"{baseUrl}/api/csrf");
+        using var response = await client.GetAsync($"{baseUrl}/api/csrf", cancellationToken);
         response.EnsureSuccessStatusCode();
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         if (!doc.RootElement.TryGetProperty("csrfToken", out var tokenEl))
             throw new Exception("Cursor csrf token not found.");
@@ -203,7 +204,7 @@ public class CursorApiService
         return token;
     }
 
-    private static async Task LoginWithCredentialsAsync(HttpClient client, string baseUrl, string csrfToken, string email, string password)
+    private static async Task LoginWithCredentialsAsync(HttpClient client, string baseUrl, string csrfToken, string email, string password, CancellationToken cancellationToken)
     {
         var payload = new Dictionary<string, string>
         {
@@ -220,25 +221,25 @@ public class CursorApiService
         };
         request.Headers.Referrer = new Uri($"{baseUrl}/api/auth/login");
 
-        var response = await client.SendAsync(request);
+        using var response = await client.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            var body = await response.Content.ReadAsStringAsync();
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
             throw new Exception($"Cursor login failed ({(int)response.StatusCode}): {body}");
         }
     }
 
-    private async Task<(int Used, int Limit)?> TryFetchUsageAsync(string baseUrl, string sessionToken, string cookieName)
+    private async Task<(int Used, int Limit)?> TryFetchUsageAsync(string baseUrl, string sessionToken, string cookieName, CancellationToken cancellationToken)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/user/usage");
         request.Headers.Add("Cookie", $"{cookieName}={sessionToken}");
 
-        var response = await _httpClient.SendAsync(request);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
         Trace.WriteLine($"[CursorAPI] GET {baseUrl}/api/user/usage cookie={cookieName} status={(int)response.StatusCode}");
         if (!response.IsSuccessStatusCode)
             return null;
 
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         if (!root.TryGetProperty("premium_models", out var premium))
@@ -254,16 +255,16 @@ public class CursorApiService
         return (used, limit);
     }
 
-    private async Task<string?> TryFetchEmailAsync(string baseUrl, string sessionToken, string cookieName)
+    private async Task<string?> TryFetchEmailAsync(string baseUrl, string sessionToken, string cookieName, CancellationToken cancellationToken)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/user/me");
         request.Headers.Add("Cookie", $"{cookieName}={sessionToken}");
 
-        var response = await _httpClient.SendAsync(request);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
             return null;
 
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.TryGetProperty("email", out var emailEl) ? emailEl.GetString() : null;
     }
@@ -365,13 +366,13 @@ public class CursorApiService
         return null;
     }
 
-    private static async Task<(int Used, int Limit)?> TryFetchUsageWithCookieAsync(HttpClient client, string baseUrl)
+    private static async Task<(int Used, int Limit)?> TryFetchUsageWithCookieAsync(HttpClient client, string baseUrl, CancellationToken cancellationToken)
     {
-        var response = await client.GetAsync($"{baseUrl}/api/user/usage");
+        using var response = await client.GetAsync($"{baseUrl}/api/user/usage", cancellationToken);
         if (!response.IsSuccessStatusCode)
             return null;
 
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         if (!doc.RootElement.TryGetProperty("premium_models", out var premium))
             return null;
@@ -386,13 +387,13 @@ public class CursorApiService
         return (used, limit);
     }
 
-    private static async Task<string?> TryFetchEmailWithCookieAsync(HttpClient client, string baseUrl)
+    private static async Task<string?> TryFetchEmailWithCookieAsync(HttpClient client, string baseUrl, CancellationToken cancellationToken)
     {
-        var response = await client.GetAsync($"{baseUrl}/api/user/me");
+        using var response = await client.GetAsync($"{baseUrl}/api/user/me", cancellationToken);
         if (!response.IsSuccessStatusCode)
             return null;
 
-        var json = await response.Content.ReadAsStringAsync();
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.TryGetProperty("email", out var emailEl) ? emailEl.GetString() : null;
     }

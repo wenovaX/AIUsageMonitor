@@ -2,31 +2,22 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Collections.ObjectModel;
 using System.Text.Json.Serialization;
-using System.Diagnostics;
-using System.Net.Http;
-using AIUsageMonitor.Services;
-using Microsoft.Maui.ApplicationModel;
-using Microsoft.Maui.Controls;
+using AIUsageMonitor.Localization;
 
 namespace AIUsageMonitor.Models;
 
-public class CloudAccount : INotifyPropertyChanged
+public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 {
-    private static readonly HttpClient AvatarHttpClient = CreateAvatarHttpClient();
 
     private ObservableCollection<ModelQuotaInfo> _quotas = new();
     private double _credits;
     private string _access_token = "";
     private ObservableCollection<string> _hiddenModels = new();
     private string _avatarUrl = "";
-    private bool _isSettingsOpen;
     private bool _isAnonymous;
     private bool _isRefreshing;
     private bool _isRefreshQueued;
     private bool _hasError;
-    private bool _hasAvatarImage;
-    private ImageSource? _avatarImageSource;
-    private int _avatarLoadVersion;
 
     public string id { get; set; } = Guid.NewGuid().ToString();
     public string name { get; set; } = "";
@@ -41,10 +32,43 @@ public class CloudAccount : INotifyPropertyChanged
 
             _avatarUrl = value;
             OnPropertyChanged();
-            _ = LoadAvatarImageAsync(value);
         }
     }
     public string provider { get; set; } = "Google";
+    private string _planType = "";
+    public string plan_type
+    {
+        get => _planType;
+        set
+        {
+            if (_planType == value)
+                return;
+            _planType = value ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PlanDisplay));
+        }
+    }
+
+    [JsonIgnore]
+    public string PlanDisplay
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(plan_type))
+                return LocalizationManager.Text("workspace.plan_unknown");
+
+            var value = plan_type.Trim();
+            if (value.Contains("ultra", StringComparison.OrdinalIgnoreCase)) return "Google AI Ultra";
+            if (value.Contains("pro", StringComparison.OrdinalIgnoreCase) ||
+                value.Contains("premium", StringComparison.OrdinalIgnoreCase)) return "Google AI Pro";
+            if (value.Contains("free", StringComparison.OrdinalIgnoreCase))
+                return LocalizationManager.Text("workspace.plan_free");
+
+            value = System.Text.RegularExpressions.Regex.Replace(value, "([a-z])([A-Z])", "$1 $2")
+                .Replace('_', ' ').Replace('-', ' ').Trim();
+            return System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(value.ToLowerInvariant());
+        }
+    }
     
     [JsonIgnore]
     public string access_token 
@@ -61,13 +85,6 @@ public class CloudAccount : INotifyPropertyChanged
     { 
         get => _credits; 
         set { _credits = value; OnPropertyChanged(); } 
-    }
-
-    [JsonIgnore]
-    public bool IsSettingsOpen
-    {
-        get => _isSettingsOpen;
-        set { _isSettingsOpen = value; OnPropertyChanged(); }
     }
 
     [JsonIgnore]
@@ -118,32 +135,10 @@ public class CloudAccount : INotifyPropertyChanged
     [JsonIgnore]
     public string DisplayEmail => IsAnonymous ? provider : email;
 
-    [JsonIgnore]
-    public ImageSource? AvatarImageSource
-    {
-        get => _avatarImageSource;
-        private set
-        {
-            _avatarImageSource = value;
-            OnPropertyChanged();
-        }
-    }
-
-    [JsonIgnore]
-    public bool HasAvatarImage
-    {
-        get => _hasAvatarImage;
-        private set
-        {
-            _hasAvatarImage = value;
-            OnPropertyChanged();
-        }
-    }
-
     public ObservableCollection<string> HiddenModels
     {
         get => _hiddenModels;
-        set { _hiddenModels = value; OnPropertyChanged(); NotifyQuotaChanges(); }
+        set { _hiddenModels = value; OnPropertyChanged(); }
     }
 
     public ObservableCollection<ModelQuotaInfo> quotas 
@@ -152,8 +147,6 @@ public class CloudAccount : INotifyPropertyChanged
         set { 
             _quotas = value; 
             OnPropertyChanged(); 
-            NotifyQuotaChanges();
-            OnPropertyChanged(nameof(VisibilityItems));
         } 
     }
 
@@ -173,6 +166,8 @@ public class CloudAccount : INotifyPropertyChanged
                 
                 if (!string.IsNullOrWhiteSpace(newQ.resetTime) && oldQ.resetTime != newQ.resetTime)
                     oldQ.resetTime = newQ.resetTime;
+                    oldQ.ResetAt = newQ.ResetAt;
+                    oldQ.ModelId = newQ.ModelId;
             }
             else
             {
@@ -191,85 +186,8 @@ public class CloudAccount : INotifyPropertyChanged
         }
 
         if (structureChanged)
-        {
-            NotifyQuotaChanges();
-        }
+            OnPropertyChanged(nameof(quotas));
     }
-
-    public void NotifyQuotaChanges()
-    {
-        OnPropertyChanged(nameof(GeminiQuotas)); 
-        OnPropertyChanged(nameof(ClaudeQuotas)); 
-        OnPropertyChanged(nameof(OtherQuotas)); 
-        OnPropertyChanged(nameof(HasGeminiQuotas)); 
-        OnPropertyChanged(nameof(HasClaudeQuotas)); 
-        OnPropertyChanged(nameof(HasOtherQuotas));
-        OnPropertyChanged(nameof(VisibilityItems));
-    }
-
-    private IReadOnlyList<ModelQuotaInfo> GetSortedFilteredQuotas(string category)
-    {
-        var quotaSnapshot = quotas.ToList();
-        var hiddenModels = HiddenModels.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        IEnumerable<ModelQuotaInfo> filtered = quotaSnapshot.Where(q =>
-            !hiddenModels.Contains(q.display_name) &&
-            (ModelCatalogService.Instance?.IsEnabled(q.display_name) ?? true));
-        
-        if (category == "Gemini")
-            filtered = filtered.Where(q => q.display_name.Contains("Gemini"));
-        else if (category == "Claude")
-            filtered = filtered.Where(q => q.display_name.Contains("Claude") || q.display_name.Contains("Anthropic"));
-        else
-            filtered = filtered.Where(q => !q.display_name.Contains("Gemini"));
-
-        return filtered.OrderBy(q => {
-            var idx = ModelCatalogService.Instance?.GetSortOrder(q.display_name) ?? int.MaxValue;
-            return idx == int.MaxValue ? 999 : idx;
-        }).ToList();
-    }
-
-    [JsonIgnore]
-    public IReadOnlyList<ModelQuotaInfo> GeminiQuotas => GetSortedFilteredQuotas("Gemini");
-    
-    [JsonIgnore]
-    public IReadOnlyList<ModelQuotaInfo> ClaudeQuotas => GetSortedFilteredQuotas("Claude");
-    
-    [JsonIgnore]
-    public IReadOnlyList<ModelQuotaInfo> OtherQuotas => GetSortedFilteredQuotas("Other");
-
-    [JsonIgnore]
-    public IReadOnlyList<ModelVisibilityItem> VisibilityItems
-    {
-        get
-        {
-            var hiddenModels = HiddenModels.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            return quotas
-                .ToList()
-                .Where(q => ModelCatalogService.Instance?.IsEnabled(q.display_name) ?? true)
-                .Select(q => new ModelVisibilityItem
-                {
-                    DisplayName = q.display_name,
-                    IsVisible = !hiddenModels.Contains(q.display_name),
-                    ParentAccount = this
-                })
-                .OrderBy(v =>
-                {
-                    var idx = ModelCatalogService.Instance?.GetSortOrder(v.DisplayName) ?? int.MaxValue;
-                    return idx == int.MaxValue ? 999 : idx;
-                })
-                .ToList();
-        }
-    }
-
-    [JsonIgnore]
-    public bool HasGeminiQuotas => GeminiQuotas.Any();
-    
-    [JsonIgnore]
-    public bool HasClaudeQuotas => ClaudeQuotas.Any();
-    
-    [JsonIgnore]
-    public bool HasOtherQuotas => OtherQuotas.Any();
 
     [JsonIgnore]
     public int DisplayIndex 
@@ -282,88 +200,6 @@ public class CloudAccount : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-
-    private async Task LoadAvatarImageAsync(string? avatarUrl)
-    {
-        var version = Interlocked.Increment(ref _avatarLoadVersion);
-
-        if (string.IsNullOrWhiteSpace(avatarUrl))
-        {
-            await MainThread.InvokeOnMainThreadAsync(() =>
-            {
-                if (version != _avatarLoadVersion)
-                    return;
-
-                AvatarImageSource = null;
-                HasAvatarImage = false;
-            });
-            return;
-        }
-
-        try
-        {
-            var bytes = await AvatarHttpClient.GetByteArrayAsync(avatarUrl);
-            if (version != _avatarLoadVersion)
-                return;
-
-            await MainThread.InvokeOnMainThreadAsync(() =>
-            {
-                if (version != _avatarLoadVersion)
-                    return;
-
-                AvatarImageSource = ImageSource.FromStream(() => new MemoryStream(bytes));
-                HasAvatarImage = true;
-            });
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"[Avatar] Failed to load {avatarUrl}: {ex.Message}");
-
-            await MainThread.InvokeOnMainThreadAsync(() =>
-            {
-                if (version != _avatarLoadVersion)
-                    return;
-
-                AvatarImageSource = null;
-                HasAvatarImage = false;
-            });
-        }
-    }
-
-    private static HttpClient CreateAvatarHttpClient()
-    {
-        var client = new HttpClient();
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 AIUsageMonitor");
-        return client;
-    }
-}
-
-public class ModelVisibilityItem : INotifyPropertyChanged
-{
-    public string DisplayName { get; set; } = "";
-    private bool _isVisible;
-    public bool IsVisible 
-    { 
-        get => _isVisible; 
-        set 
-        { 
-            if (_isVisible == value) return;
-            _isVisible = value; 
-            OnPropertyChanged();
-            
-            if (_isVisible) ParentAccount?.HiddenModels.Remove(DisplayName);
-            else if (!(ParentAccount?.HiddenModels.Contains(DisplayName) ?? true)) ParentAccount?.HiddenModels.Add(DisplayName);
-            
-            ParentAccount?.NotifyQuotaChanges();
-        } 
-    }
-    
-    [JsonIgnore]
-    public CloudAccount? ParentAccount { get; set; }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-    protected void OnPropertyChanged([CallerMemberName] string? name = null) =>
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
 public class ModelQuotaInfo : INotifyPropertyChanged
@@ -372,6 +208,8 @@ public class ModelQuotaInfo : INotifyPropertyChanged
     private string _resetTime = "";
 
     public string display_name { get; set; } = "";
+    public string? ModelId { get; set; }
+    public DateTimeOffset? ResetAt { get; set; }
     
     public int percentage 
     { 
@@ -393,6 +231,7 @@ public class ModelQuotaInfo : INotifyPropertyChanged
 public class QuotaData
 {
     public Dictionary<string, ModelQuotaInfo> models { get; set; } = new();
+    public string PlanType { get; set; } = "";
 }
 
 public class TokenResponse
