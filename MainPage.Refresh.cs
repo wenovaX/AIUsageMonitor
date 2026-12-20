@@ -19,7 +19,8 @@ public partial class MainPage
             _loadAccountsTask = Task.WhenAll(
                 _accountManager.LoadAccountsAsync(),
                 _codexAccountManager.LoadAccountsAsync(),
-                _cursorAccountManager.LoadAccountsAsync());
+                _cursorAccountManager.LoadAccountsAsync(),
+                LoadApiProjectsAsync());
             await _loadAccountsTask;
             if (_isShuttingDown)
                 return;
@@ -91,20 +92,23 @@ public partial class MainPage
         var accounts = Accounts.Select(account => (Provider: AiProvider.Antigravity, Account: (IRefreshableAccount)account))
             .Concat(CodexAccounts.Select(account => (Provider: AiProvider.Codex, Account: (IRefreshableAccount)account)))
             .Concat(CursorAccounts.Select(account => (Provider: AiProvider.Cursor, Account: (IRefreshableAccount)account)))
+            .Concat(_apiProjects.Accounts.Select(account => (account.Provider, Account: (IRefreshableAccount)account)))
             .Where(item => priority == RefreshPriority.Manual ||
                 item.Account.last_updated is null || item.Account.last_updated <= staleBefore)
             .ToArray();
 
-        await Task.WhenAll(accounts.Select(item => RefreshStoredAccountAsync(item.Provider, item.Account, priority)));
+        var batchLogin = accounts.Any(item => item.Provider == AiProvider.Antigravity)
+            ? AntigravityCliStatus.ReadLoginStatusAsync() : null;
+        await Task.WhenAll(accounts.Select(item => RefreshStoredAccountAsync(item.Provider, item.Account, priority, batchLogin)));
     }
 
-    private async Task RefreshStoredAccountAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority)
+    private async Task RefreshStoredAccountAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority, Task<string?>? batchLogin = null)
     {
         if (_isShuttingDown)
             return;
         try
         {
-            await _refreshCoordinator.Enqueue(CreateRefreshRequest(provider, account, stored: true), priority);
+            await _refreshCoordinator.Enqueue(CreateRefreshRequest(provider, account, stored: true, batchLogin), priority);
         }
         catch (OperationCanceledException)
         {
@@ -127,7 +131,7 @@ public partial class MainPage
         await task;
     }
 
-    private RefreshRequest CreateRefreshRequest(AiProvider provider, IRefreshableAccount account, bool stored)
+    private RefreshRequest CreateRefreshRequest(AiProvider provider, IRefreshableAccount account, bool stored, Task<string?>? batchLogin = null)
     {
         var key = new RefreshKey(provider, account.id);
         void Update(RefreshPhase phase, Exception? error)
@@ -137,7 +141,8 @@ public partial class MainPage
             if (phase == RefreshPhase.Idle && error is not OperationCanceledException)
             {
                 account.HasError = error is not null;
-                account.LastErrorMessage = error?.Message ?? string.Empty;
+                account.LastErrorMessage = account is ApiProjectAccount && error is not null and not UnauthorizedAccessException
+                    ? Localization.LocalizationManager.Text("api_projects.refresh_error") : error?.Message ?? string.Empty;
             }
 
             if (!stored || !ReferenceEquals(FindWorkspaceAccount(provider, account.id), account))
@@ -158,13 +163,15 @@ public partial class MainPage
 
         return account switch
         {
-            CloudAccount cloud => new(key, token => _googleRadar.UpdateAccountDataAsync(cloud, token),
+            CloudAccount cloud => new(key, token => _googleRadar.UpdateAccountDataAsync(cloud, token, batchLogin),
                 3, TimeSpan.FromSeconds(15), Update),
             CodexAccount codex => new(key, token => UpdateCodexAccountData(codex, token),
                 3, TimeSpan.FromSeconds(15), Update, (error, token) => RecoverCodexAsync(codex, error, token),
                 error => error is not CodexCliAuthenticationException && !IsLegacyCodexAuthError(error)),
             CursorAccount cursor => new(key, token => UpdateCursorAccountData(cursor, token),
                 2, TimeSpan.FromSeconds(10), Update),
+            ApiProjectAccount project => new(key, token => _apiProjects.RefreshAsync(project, token),
+                2, TimeSpan.FromSeconds(30), Update, ShouldRetry: error => error is not UnauthorizedAccessException),
             _ => throw new ArgumentException("Unknown account provider.", nameof(account))
         };
     }
@@ -204,8 +211,19 @@ public partial class MainPage
             AiProvider.Antigravity => _accountManager.SaveAccountsAsync(),
             AiProvider.Codex => _codexAccountManager.SaveAccountsAsync(),
             AiProvider.Cursor => _cursorAccountManager.SaveAccountsAsync(),
+            AiProvider.OpenAiApi or AiProvider.GeminiApi => SaveApiProjectsAsync(),
             _ => Task.CompletedTask
         };
+    }
+
+    private async Task LoadApiProjectsAsync()
+    {
+        try
+        {
+            await _apiProjects.LoadAsync();
+            _apiProjectsLoaded = true;
+        }
+        catch (Exception ex) { Log.Error("Unable to load API projects", ex); }
     }
 
     private Task StopRefreshAsync() => _stopRefreshTask ??= StopRefreshCoreAsync();
@@ -218,9 +236,7 @@ public partial class MainPage
         _backgroundRefreshCts?.Cancel();
         _backgroundRefreshCts?.Dispose();
         _backgroundRefreshCts = null;
-        _digestDebounceCts?.Cancel();
-        _digestDebounceCts?.Dispose();
-        _digestDebounceCts = null;
+        await _accountDigestCoordinator.StopAsync();
 
         await _refreshCoordinator.StopAsync();
         if (_loadAccountsTask is not null)

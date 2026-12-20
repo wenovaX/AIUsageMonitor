@@ -7,14 +7,15 @@ namespace AIUsageMonitor.Services;
 internal enum QuotaUnit { Percent, Requests }
 internal sealed record ProviderQuota(
     string Scope, double Used, double Limit, QuotaUnit Unit, DateTimeOffset? ResetsAt,
-    string? ModelId = null, string? Label = null);
+    string? ModelId = null, string? Label = null, int? WindowDurationSeconds = null, bool? RequiresCredits = null);
 internal sealed record ProviderContext(string? Name, double UsedPercent, DateTimeOffset? ResetsAt, bool HitLimit);
 internal sealed record ProviderAccount(
     AiProvider Provider, string Id, string DisplayName, bool HasError, DateTime? LastUpdated,
     IReadOnlyList<ProviderQuota> Quotas, ProviderContext? Context = null,
     string? Email = null, string? CreditsDisplay = null,
     bool IsRefreshing = false, bool IsRefreshQueued = false, string? PlanDisplay = null,
-    bool RequiresSubscription = false, string? Notice = null, ProviderPlanTier Tier = ProviderPlanTier.Unknown);
+    bool RequiresSubscription = false, string? Notice = null, ProviderPlanTier Tier = ProviderPlanTier.Unknown,
+    ApiCardMetrics? ApiMetrics = null);
 
 internal static class ProviderAccountCatalog
 {
@@ -27,10 +28,11 @@ internal static class ProviderAccountCatalog
         accounts.AddRange(antigravity.Select(account => new ProviderAccount(
             AiProvider.Antigravity, account.id, account.DisplayName, account.HasError, account.last_updated,
             ProviderQuotaSummary.SummarizeAntigravity(account.quotas.Select(quota => new ProviderQuota(
-                quota.display_name, 100 - quota.percentage, 100, QuotaUnit.Percent, quota.ResetAt, quota.ModelId))),
+                quota.display_name, 100 - quota.RemainingPercent, 100, QuotaUnit.Percent, quota.ResetAt, quota.ModelId, WindowDurationSeconds: quota.WindowDurationSeconds,
+                RequiresCredits: quota.RequiresCredits))),
             Email: anonymous ? null : ReadEmail(account.email),
-            CreditsDisplay: account.last_updated.HasValue || account.credits != 0
-                ? "$" + account.credits.ToString("N2", culture)
+            CreditsDisplay: account.CreditsReported ?? (account.credits != 0)
+                ? account.credits.ToString("N2", culture) + (account.CreditsStale ? " · " + LocalizationManager.Text("workspace.credits_stale") : "")
                 : "—",
             IsRefreshing: account.IsRefreshing,
             IsRefreshQueued: account.IsRefreshQueued,

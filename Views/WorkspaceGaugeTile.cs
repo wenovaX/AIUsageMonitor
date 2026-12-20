@@ -8,7 +8,14 @@ internal sealed class WorkspaceGaugeTile : Grid
     private static readonly Style PlainButtonStyle = new(typeof(Button));
     private readonly WorkspaceGaugeDrawable _drawable = new();
     private readonly GraphicsView _gauge = new() { Margin = new Thickness(2, 5, 2, 4), InputTransparent = true };
+    private readonly Border _apiSurface = new()
+    {
+        Margin = new Thickness(2, 5, 2, 4), InputTransparent = true, IsVisible = false,
+        StrokeThickness = 1, StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 12 }
+    };
     private readonly Label _name = CreateLabel(12);
+    private readonly Label _apiValue = CreateLabel(16, bold: true);
+    private readonly Label _apiCaption = CreateLabel(9);
     private readonly WorkspaceArcLabel _upperCaption = new(237, true, false);
     private readonly WorkspaceArcLabel _upperValue = new(303, true, true);
     private readonly WorkspaceArcLabel _lowerValue = new(57, false, true);
@@ -88,6 +95,12 @@ internal sealed class WorkspaceGaugeTile : Grid
         Margin = new Thickness(3, 3);
         _gauge.Drawable = _drawable;
         _name.Margin = new Thickness(20, 0);
+        _apiValue.Margin = new Thickness(14, 0);
+        _apiValue.TranslationY = 18;
+        _apiValue.IsVisible = false;
+        _apiCaption.Margin = new Thickness(10, 0);
+        _apiCaption.TranslationY = 36;
+        _apiCaption.IsVisible = false;
         _refreshFeedback.Content = new Grid { Children = { _refreshSpinner, _refreshIcon } };
 
         var labels = new Grid
@@ -95,7 +108,7 @@ internal sealed class WorkspaceGaugeTile : Grid
             InputTransparent = true,
             Children =
             {
-                _upperCaption, _upperDivider, _upperValue, _name, _lowerCaption, _lowerDivider, _lowerValue
+                _upperCaption, _upperDivider, _upperValue, _name, _apiValue, _apiCaption, _lowerCaption, _lowerDivider, _lowerValue
             }
         };
         _tag = CreateTag(_tagText, AppPalette.Get("WorkspaceSelection"), LayoutOptions.Center, LayoutOptions.Center, Thickness.Zero);
@@ -113,6 +126,7 @@ internal sealed class WorkspaceGaugeTile : Grid
         var contextTap = new TapGestureRecognizer { Buttons = ButtonsMask.Secondary };
         contextTap.Tapped += (_, e) => openMenu(e);
         _hitArea.GestureRecognizers.Add(contextTap);
+        Children.Add(_apiSurface);
         Children.Add(_feedback);
         Children.Add(_gauge);
         Children.Add(labels);
@@ -126,6 +140,9 @@ internal sealed class WorkspaceGaugeTile : Grid
     internal void ApplyTheme()
     {
         _name.TextColor = AppPalette.Get("TextPrimary");
+        _apiCaption.TextColor = AppPalette.Get("TextMuted");
+        _apiSurface.BackgroundColor = AppPalette.Get("Surface");
+        _apiSurface.Stroke = new SolidColorBrush(AppPalette.Get("Outline"));
         _feedback.Color = AppPalette.Get("GaugeFeedback");
         _upperDivider.Color = _lowerDivider.Color = AppPalette.Get("TextMuted");
         _refreshFeedback.BackgroundColor = AppPalette.Get("RefreshOverlay");
@@ -160,16 +177,35 @@ internal sealed class WorkspaceGaugeTile : Grid
     private void ApplyGaugeColors(AiProvider provider)
     {
         var identity = WorkspaceProviderIdentity.For(provider);
-        _tagText.Text = $"{identity.Mark}  {provider}";
+        _tagText.Text = $"{identity.Mark}  {provider.Label()}";
         _tagText.TextColor = identity.ShortArc;
+        _apiValue.TextColor = identity.ShortArc;
         _tag.BackgroundColor = identity.Tag;
-        var first = _quotas.Count > 1 ? _quotas[0] : null;
-        var last = _quotas.Count > 0 ? _quotas[^1] : null;
-        SetQuota(_upperCaption, _upperValue, _upperDivider, first, identity.ShortArc, _error);
-        SetQuota(_lowerCaption, _lowerValue, _lowerDivider, last, identity.LongArc, _error);
-        _drawable.Update(_quotas, identity, _error);
+        if (_account?.ApiMetrics is not null)
+        {
+            _apiSurface.BackgroundColor = identity.DrawerTint;
+            _apiSurface.Stroke = new SolidColorBrush(identity.ShortArc.WithAlpha(0.45f));
+        }
+        bool antigravity = provider == AiProvider.Antigravity;
+        var first = _quotas.Count > 0 ? _quotas[0] : null;
+        bool hasUpper = antigravity
+            ? first?.WindowDurationSeconds == ProviderQuotaSummary.FiveHourWindow
+            : _quotas.Count > 1;
+        var upper = hasUpper ? first : null;
+        var lower = hasUpper && _quotas.Count == 1 ? null : _quotas.LastOrDefault();
+        SetQuota(_upperCaption, _upperValue, _upperDivider, upper, identity.ShortArc, _error, showWindow: antigravity);
+        SetQuota(_lowerCaption, _lowerValue, _lowerDivider, lower, identity.LongArc, _error, showWindow: antigravity);
+        _drawable.Update(upper, lower, identity, _error);
         _gauge.Invalidate();
     }
+
+    internal static string WindowLabel(ProviderQuota quota) => quota.WindowDurationSeconds switch
+    {
+        ProviderQuotaSummary.FiveHourWindow => "5h",
+        ProviderQuotaSummary.WeeklyWindow => LocalizationManager.Text("codex.weekly"),
+        int seconds => CodexApiService.FormatWindowName(seconds),
+        _ => ""
+    };
 
     private void ApplyStatusColor(ProviderAccount account)
     {
@@ -182,8 +218,9 @@ internal sealed class WorkspaceGaugeTile : Grid
         bool quotaChanged = _provider != account.Provider || _error != account.HasError || !_quotas.SequenceEqual(quotas);
         string planDisplay = ShortPlanLabel(account.PlanDisplay, account.Provider);
         bool planChanged = _planText.Text != planDisplay || _account?.Tier != account.Tier;
+        bool apiChanged = _account?.ApiMetrics != account.ApiMetrics;
         _account = account;
-        if (!quotaChanged && !planChanged && _name.Text == name)
+        if (!quotaChanged && !planChanged && !apiChanged && _name.Text == name)
         {
             SetSelected(isSelected);
             UpdateRefreshState(account.IsRefreshing, account.IsRefreshQueued, account.HasError);
@@ -192,6 +229,14 @@ internal sealed class WorkspaceGaugeTile : Grid
         }
 
         _name.Text = name;
+        bool api = account.ApiMetrics is not null;
+        _gauge.IsVisible = !api;
+        _apiSurface.IsVisible = api;
+        _apiCaption.IsVisible = _apiValue.IsVisible = api;
+        _feedback.CornerRadius = api ? 12 : 54;
+        _name.TranslationY = api ? -9 : 0;
+        _apiValue.Text = account.ApiMetrics?.Value;
+        _apiCaption.Text = account.ApiMetrics?.Label;
         _planText.Text = planDisplay;
         _planTag.IsVisible = !string.IsNullOrWhiteSpace(_planText.Text) && _planText.Text != "—";
         if (planChanged)
@@ -205,9 +250,11 @@ internal sealed class WorkspaceGaugeTile : Grid
         }
         SetSelected(isSelected);
         UpdateRefreshState(account.IsRefreshing, account.IsRefreshQueued, account.HasError);
-        var descriptions = quotas.Select(quota => $"{ScopeLabel(quota)} {RemainingLabel(quota, account.HasError)}");
-        _description = string.Join(", ", new[] { account.Provider.ToString(), name }
-            .Concat(descriptions).Append(account.PlanDisplay ?? "").Where(part => part.Length > 0));
+        var descriptions = quotas.Select(quota => $"{ScopeLabel(quota)} {WindowLabel(quota)} {RemainingLabel(quota, account.HasError)}");
+        _description = string.Join(", ", new[] { account.Provider.Label(), name }
+            .Concat(descriptions).Append(account.PlanDisplay ?? "")
+            .Append(account.ApiMetrics is { } metrics ? $"{metrics.Label} {metrics.Value}" : "")
+            .Where(part => part.Length > 0));
         if (!UpdateResetCue(now))
             UpdateDescription();
     }
@@ -368,6 +415,9 @@ internal sealed class WorkspaceGaugeTile : Grid
 
     public static string GetStatus(ProviderAccount account, IReadOnlyList<ProviderQuota> quotas, DateTimeOffset? now = null, bool compact = false)
     {
+        if (account.ApiMetrics is not null)
+            return account.HasError ? LocalizationManager.Text("api_projects.unavailable") : "";
+
         if (account.HasError)
             return LocalizationManager.Text("workspace.account_issue");
         if (account.RequiresSubscription)
@@ -377,6 +427,8 @@ internal sealed class WorkspaceGaugeTile : Grid
 
         var usable = quotas.Where(quota => quota.Limit > 0).ToArray();
         var exhausted = usable.Where(IsQuotaExhausted).ToArray();
+        if (account.Provider == AiProvider.Antigravity && usable.Any(q => q.WindowDurationSeconds == ProviderQuotaSummary.WeeklyWindow && IsQuotaExhausted(q)))
+            return LocalizationManager.Format("workspace.quota_windows_exhausted", string.Join(" · ", exhausted.Select(StatusScopeLabel)));
         if (account.Provider == AiProvider.Codex && usable.Any(quota => IsWeeklyQuota(quota) && IsQuotaExhausted(quota)))
             return LocalizationManager.Text("workspace.quota_exhausted");
         if (usable.Length > 0 && exhausted.Length == usable.Length)
@@ -388,6 +440,9 @@ internal sealed class WorkspaceGaugeTile : Grid
                 .FirstOrDefault();
             if (soonRefill.Remaining is { } refillIn)
                 return LocalizationManager.Format("workspace.quota_refill_soon", StatusScopeLabel(soonRefill.Quota), (int)Math.Ceiling(refillIn.TotalMinutes));
+            if (account.Provider == AiProvider.Antigravity)
+                return LocalizationManager.Format("workspace.quota_windows_exhausted",
+                    string.Join(" · ", exhausted.Select(StatusScopeLabel)));
             return LocalizationManager.Text("workspace.quota_exhausted");
         }
         if (exhausted.Length > 0)
@@ -409,7 +464,10 @@ internal sealed class WorkspaceGaugeTile : Grid
                 StatusScopeLabel(exhausted[0]), StatusScopeLabel(remaining));
         }
 
-        return HasLowQuota(quotas) ? LocalizationManager.Text("workspace.quota_low") : "";
+        if (HasLowQuota(quotas))
+            return LocalizationManager.Text("workspace.quota_low");
+
+        return "";
     }
 
     public static bool HasLowQuota(IReadOnlyList<ProviderQuota> quotas) =>
@@ -423,14 +481,15 @@ internal sealed class WorkspaceGaugeTile : Grid
 
     public static bool IsAccountExhausted(ProviderAccount account, IReadOnlyList<ProviderQuota> quotas) =>
         (account.Provider == AiProvider.Codex && quotas.Any(quota => IsWeeklyQuota(quota) && IsQuotaExhausted(quota))) ||
+        (account.Provider == AiProvider.Antigravity && quotas.Any(q => q.WindowDurationSeconds == ProviderQuotaSummary.WeeklyWindow && IsQuotaExhausted(q))) ||
         HasAllQuotasExhausted(quotas);
 
     private static bool IsQuotaExhausted(ProviderQuota quota) => quota.Limit > 0 && quota.Used >= quota.Limit;
 
     private static string StatusScopeLabel(ProviderQuota quota) =>
-        IsWeeklyQuota(quota)
-            ? LocalizationManager.Text("codex.weekly")
-            : ScopeLabel(quota);
+        quota.WindowDurationSeconds.HasValue ? WindowLabel(quota)
+        : IsWeeklyQuota(quota) ? LocalizationManager.Text("codex.weekly")
+        : ScopeLabel(quota);
 
     private static bool IsWeeklyQuota(ProviderQuota quota) =>
         string.Equals(quota.Label, "Weekly", StringComparison.OrdinalIgnoreCase) ||
@@ -458,21 +517,30 @@ internal sealed class WorkspaceGaugeTile : Grid
     };
 
     private static void SetQuota(WorkspaceArcLabel caption, WorkspaceArcLabel value, BoxView divider,
-        ProviderQuota? quota, Color color, bool unavailable)
+        ProviderQuota? quota, Color color, bool unavailable, bool showWindow = false)
     {
         var visible = quota is not null && !unavailable && quota.Limit > 0;
         caption.IsVisible = value.IsVisible = divider.IsVisible = visible;
         if (!visible || quota is null)
             return;
 
-        string captionText = quota.Scope switch
+        string captionText;
+        if (showWindow)
         {
-            "non_gemini" => "Other",
-            "monthly" => LocalizationManager.Text("workspace.monthly_short"),
-            "primary" when string.IsNullOrWhiteSpace(quota.Label) => LocalizationManager.Text("workspace.primary_short"),
-            "secondary" when string.IsNullOrWhiteSpace(quota.Label) => LocalizationManager.Text("workspace.secondary_short"),
-            _ => ScopeLabel(quota)
-        };
+            string window = WindowLabel(quota);
+            captionText = string.IsNullOrWhiteSpace(window) ? ScopeLabel(quota) : window;
+        }
+        else
+        {
+            captionText = quota.Scope switch
+            {
+                "non_gemini" => "Other",
+                "monthly" => LocalizationManager.Text("workspace.monthly_short"),
+                "primary" when string.IsNullOrWhiteSpace(quota.Label) => LocalizationManager.Text("workspace.primary_short"),
+                "secondary" when string.IsNullOrWhiteSpace(quota.Label) => LocalizationManager.Text("workspace.secondary_short"),
+                _ => ScopeLabel(quota)
+            };
+        }
         string valueText = quota.Unit == QuotaUnit.Requests
             ? LocalizationManager.Format("workspace.requests_compact", Math.Clamp(quota.Limit - quota.Used, 0, quota.Limit))
             : RemainingLabel(quota);
@@ -499,7 +567,7 @@ internal sealed class WorkspaceGaugeTile : Grid
         var remaining = Math.Clamp(quota.Limit - quota.Used, 0, quota.Limit);
         return quota.Unit == QuotaUnit.Requests
             ? LocalizationManager.Format("workspace.requests_left", remaining)
-            : $"{remaining:0}%";
+            : remaining is > 0 and < 1 ? "<1%" : $"{remaining:0}%";
     }
 
     private static Border CreateTag(Label label, Color background, LayoutOptions horizontal, LayoutOptions vertical, Thickness margin) => new()

@@ -446,3 +446,7 @@ secrets.json
 .DS_Store
 Thumbs.db
 
+
+# Local development notes
+/HANDOFF*.md
+/*.local.md

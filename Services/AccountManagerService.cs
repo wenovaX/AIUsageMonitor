@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using AIUsageMonitor.Models;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace AIUsageMonitor.Services;
 
@@ -13,10 +12,10 @@ public class AccountManagerService
     private readonly SemaphoreSlim _saveSemaphore = new SemaphoreSlim(1, 1);
     public ObservableCollection<CloudAccount> Accounts { get; } = new();
 
-    public AccountManagerService()
+    public AccountManagerService(TokenStorageService tokenStorage)
     {
         _filePath = AppDataPaths.GetDataFilePath(FileName, FileSystem.AppDataDirectory);
-        _tokenStorage = MauiProgram.Services.GetRequiredService<TokenStorageService>();
+        _tokenStorage = tokenStorage;
     }
 
     /// <summary>
@@ -117,6 +116,9 @@ public class AccountManagerService
             if (!string.IsNullOrWhiteSpace(account.plan_type))
                 existing.plan_type = account.plan_type;
             existing.credits = account.credits;
+            existing.CreditsCheckedAt = account.CreditsCheckedAt;
+            existing.CreditsStale = account.CreditsStale;
+            existing.CreditsReported = account.CreditsReported;
             existing.quotas = account.quotas;
             existing.last_updated = DateTime.Now;
             existing.HasError = account.HasError;
@@ -161,7 +163,7 @@ public class AccountManagerService
         // Only sum percentages for models that are NOT hidden
         return acc.quotas
             .Where(q => !hidden.Contains(q.display_name))
-            .Sum(q => q.percentage);
+            .Sum(q => q.RemainingPercent);
     }
 
     /// <summary>

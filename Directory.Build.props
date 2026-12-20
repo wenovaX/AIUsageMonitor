@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <BuildLane Condition="'$(BuildLane)' == '' and '$(DocumentationPreview)' == 'true'">preview</BuildLane>
+    <BuildLane Condition="'$(BuildLane)' == ''">development</BuildLane>
+    <BuildRoot>$(MSBuildThisFileDirectory)build\</BuildRoot>
+    <BuildWorkRoot>$(BuildRoot)temp\msbuild\$(BuildLane)\$(MSBuildProjectName)\</BuildWorkRoot>
+    <BaseIntermediateOutputPath>$(BuildWorkRoot)obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath Condition="'$(BuildLane)' == 'development'">$(BuildRoot)development\$(MSBuildProjectName)\bin\</BaseOutputPath>
+    <BaseOutputPath Condition="'$(BuildLane)' != 'development'">$(BuildWorkRoot)bin\</BaseOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**;build\**;tempbin\**;tempobj\**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

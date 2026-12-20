@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using AIUsageMonitor.Models;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace AIUsageMonitor.Services;
 
@@ -13,10 +12,10 @@ public class CodexAccountManagerService
     private readonly SemaphoreSlim _saveSemaphore = new SemaphoreSlim(1, 1);
     public ObservableCollection<CodexAccount> Accounts { get; } = new();
 
-    public CodexAccountManagerService()
+    public CodexAccountManagerService(TokenStorageService tokenStorage)
     {
         _filePath = AppDataPaths.GetDataFilePath(FileName, FileSystem.AppDataDirectory);
-        _tokenStorage = MauiProgram.Services.GetRequiredService<TokenStorageService>();
+        _tokenStorage = tokenStorage;
     }
 
     /// <summary>
@@ -121,6 +120,8 @@ public class CodexAccountManagerService
             existing.account_id = account.account_id;
             existing.plan_type = account.plan_type;
             existing.credits = account.credits;
+            existing.CreditsCheckedAt = account.CreditsCheckedAt;
+            existing.CreditsStale = account.CreditsStale;
             existing.has_credits = account.has_credits;
             existing.unlimited_credits = account.unlimited_credits;
             existing.primaryUsedPercent = account.primaryUsedPercent;

@@ -12,6 +12,8 @@ public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 	private string _email = string.Empty;
 	private string _planType = string.Empty;
 	private double _credits;
+    public DateTimeOffset? CreditsCheckedAt { get; set; }
+    public bool CreditsStale { get; set; }
 	private bool _isAnonymous;
 	private bool _hasCredits;
 	private bool _unlimitedCredits;
@@ -316,7 +318,7 @@ public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 
 	[JsonIgnore]
 	public string CreditsDisplay => unlimited_credits ? LocalizationManager.Text("codex.unlimited") :
-		(has_credits ? $"${credits:F2}" : "—");
+		(has_credits ? $"{credits:F2}" + (CreditsStale ? " · " + LocalizationManager.Text("workspace.credits_stale") : "") : "—");
 
 	public event PropertyChangedEventHandler? PropertyChanged;
 	protected void OnPropertyChanged([CallerMemberName] string? name = null) =>

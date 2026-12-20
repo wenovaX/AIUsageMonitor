@@ -6,15 +6,17 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
 {
     private sealed record Meter(PathF Track, PathF? Fill, Color TrackColor, Color FillColor);
 
-    private IReadOnlyList<ProviderQuota> _quotas = [];
+    private ProviderQuota? _upperQuota;
+    private ProviderQuota? _lowerQuota;
     private WorkspaceProviderIdentity _identity = WorkspaceProviderIdentity.For(AiProvider.Codex);
     private bool _hasError;
     private RectF _geometryBounds;
     private Meter[] _meters = [];
 
-    public void Update(IReadOnlyList<ProviderQuota> quotas, WorkspaceProviderIdentity identity, bool hasError)
+    public void Update(ProviderQuota? upperQuota, ProviderQuota? lowerQuota, WorkspaceProviderIdentity identity, bool hasError)
     {
-        _quotas = quotas;
+        _upperQuota = upperQuota;
+        _lowerQuota = lowerQuota;
         _identity = identity;
         _hasError = hasError;
         _meters = [];
@@ -34,14 +36,13 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         if (_meters.Length == 0 || !_geometryBounds.Equals(bounds))
         {
             _geometryBounds = bounds;
-            var first = _quotas.Count > 0 ? _quotas[0] : null;
             const float splitAngle = 14f;
             const float halfGap = 3.5f;
             // The two tracks share a circle and the gaps stay symmetric about its vertical axis.
-            _meters = _quotas.Count > 1
-                ? [CreateMeter(180 + splitAngle + halfGap, 180 - 2 * splitAngle - 2 * halfGap, first, _identity.ShortArc),
-                   CreateMeter(360 - splitAngle + halfGap, 180 + 2 * splitAngle - 2 * halfGap, _quotas[1], _identity.LongArc)]
-                : [CreateMeter(282, 336, first, _identity.LongArc)];
+            _meters = _upperQuota is not null && _lowerQuota is not null
+                ? [CreateMeter(180 + splitAngle + halfGap, 180 - 2 * splitAngle - 2 * halfGap, _upperQuota, _identity.ShortArc),
+                   CreateMeter(360 - splitAngle + halfGap, 180 + 2 * splitAngle - 2 * halfGap, _lowerQuota, _identity.LongArc)]
+                : [CreateMeter(282, 336, _lowerQuota ?? _upperQuota, _lowerQuota is null && _upperQuota is not null ? _identity.ShortArc : _identity.LongArc)];
         }
 
         foreach (var meter in _meters)

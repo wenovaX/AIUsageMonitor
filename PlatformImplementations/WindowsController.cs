@@ -58,7 +58,7 @@ public class WindowsController : BasePlatformController
 
 #if WINDOWS
         window.Width = DocumentationPreview.Enabled ? 1120 : Preferences.Default.Get("WindowWidth", 1130.0);
-        window.Height = DocumentationPreview.Enabled ? 850 : Preferences.Default.Get("WindowHeight", 900.0);
+        window.Height = DocumentationPreview.Enabled ? 809 : Preferences.Default.Get("WindowHeight", 900.0);
         window.MinimumWidth = 850;
         window.MinimumHeight = 700;
         window.Title = "AIUsageMonitor";

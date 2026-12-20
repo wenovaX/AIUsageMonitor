@@ -8,15 +8,21 @@ namespace AIUsageMonitor
     public partial class App : Application
     {
         private readonly PlatformManager _platformManager;
+        private readonly IServiceProvider _services;
 
-        public App()
+        public App(PlatformManager platformManager, NotificationService notificationService, IServiceProvider services)
         {
-            _platformManager = MauiProgram.Services.GetRequiredService<PlatformManager>();
-            var notificationSettings = MauiProgram.Services.GetRequiredService<NotificationService>().Settings;
+            _platformManager = platformManager;
+            _services = services;
+            var notificationSettings = notificationService.Settings;
             string languageCode = LocalizationManager.NormalizePreference(notificationSettings.LanguageCode);
             if (notificationSettings.LanguageCode != languageCode)
                 notificationSettings.LanguageCode = languageCode;
-            LocalizationManager.Initialize(DocumentationPreview.Enabled ? "en" : languageCode);
+#if DOCUMENTATION_PREVIEW
+            languageCode = Environment.GetCommandLineArgs().Contains("--ko") ? "ko" : "en";
+            notificationSettings.LanguageCode = languageCode;
+#endif
+            LocalizationManager.Initialize(languageCode);
             InitializeComponent();
             AppPalette.Apply(this, notificationSettings.ThemeCode);
         }
@@ -24,7 +30,8 @@ namespace AIUsageMonitor
 
         protected override Window CreateWindow(IActivationState? activationState)
         {
-            var mainWindow = new Window(new AppShell());
+            var shell = _services.GetRequiredService<AppShell>();
+            var mainWindow = new Window(shell);
             _platformManager.Current.Initialize(mainWindow);
             return mainWindow;
         }

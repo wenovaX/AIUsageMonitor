@@ -3,7 +3,6 @@ using AIUsageMonitor.Localization;
 using AIUsageMonitor.PlatformAbstractions;
 using AIUsageMonitor.Services;
 using AIUsageMonitor.Views;
-using Microsoft.Extensions.DependencyInjection;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
@@ -24,18 +23,22 @@ namespace AIUsageMonitor;
 public partial class MainPage : ContentPage
 {
     private readonly GoogleRadarService _googleRadar;
-    private readonly AccountManagerService _accountManager = new();
-    private readonly CodexAccountManagerService _codexAccountManager = new();
-    private readonly CursorAccountManagerService _cursorAccountManager = new();
-    private readonly CursorDbTokenService _cursorDbTokenService = new();
-    private readonly OpenAIAuthService _openAIAuth = new();
-    private readonly CodexApiService _codexApi = new();
-    private readonly CodexCliService _codexCli = new();
+    private readonly AccountManagerService _accountManager;
+    private readonly CodexAccountManagerService _codexAccountManager;
+    private readonly CursorAccountManagerService _cursorAccountManager;
+    private readonly CursorDbTokenService _cursorDbTokenService;
+    private readonly OpenAIAuthService _openAIAuth;
+    private readonly CodexApiService _codexApi;
+    private readonly CodexCliService _codexCli;
     private bool _isCodexCliLoginRunning;
-    private readonly CursorApiService _cursorApi = new();
+    private readonly CursorApiService _cursorApi;
+    private readonly ApiProjectUsageService _apiProjects;
     private readonly PlatformManager _platformManager;
     private readonly TokenStorageService _tokenStorage;
     private readonly NotificationService _notificationService;
+    private readonly AccountDigestCoordinator _accountDigestCoordinator;
+    private readonly AccountFileService _accountFileService;
+    private readonly WorkspaceHomeViewModel _workspaceHomeViewModel;
     private readonly Dictionary<string, MainPageTabView> _tabContentCache = new(StringComparer.Ordinal);
     private bool _isRemovingAccount;
 
@@ -164,18 +167,46 @@ public partial class MainPage : ContentPage
 
     private bool _isMinimizedToTray = false;
 
-    public MainPage()
+    internal MainPage(
+        PlatformManager platformManager,
+        TokenStorageService tokenStorage,
+        NotificationService notificationService,
+        AccountDigestCoordinator accountDigestCoordinator,
+        AccountFileService accountFileService,
+        WorkspaceHomeViewModel workspaceHomeViewModel,
+        AccountManagerService accountManager,
+        CodexAccountManagerService codexAccountManager,
+        CursorAccountManagerService cursorAccountManager,
+        CursorDbTokenService cursorDbTokenService,
+        OpenAIAuthService openAIAuth,
+        CodexApiService codexApi,
+        CodexCliService codexCli,
+        CursorApiService cursorApi,
+        GoogleRadarService googleRadar,
+        ApiProjectUsageService apiProjects)
     {
-        _platformManager = MauiProgram.Services.GetRequiredService<PlatformManager>();
-        _tokenStorage = MauiProgram.Services.GetRequiredService<TokenStorageService>();
-        _notificationService = MauiProgram.Services.GetRequiredService<NotificationService>();
+        _platformManager = platformManager;
+        _tokenStorage = tokenStorage;
+        _notificationService = notificationService;
+        _accountDigestCoordinator = accountDigestCoordinator;
+        _accountFileService = accountFileService;
+        _workspaceHomeViewModel = workspaceHomeViewModel;
+        _accountManager = accountManager;
+        _codexAccountManager = codexAccountManager;
+        _cursorAccountManager = cursorAccountManager;
+        _cursorDbTokenService = cursorDbTokenService;
+        _openAIAuth = openAIAuth;
+        _codexApi = codexApi;
+        _codexCli = codexCli;
+        _cursorApi = cursorApi;
+        _googleRadar = googleRadar;
+        _apiProjects = apiProjects;
         _refreshCoordinator = new RefreshCoordinator(NotificationSettings.MaxConcurrentRefreshes);
         _refreshCoordinator.ProviderIdle += SaveRefreshedProvider;
         _platformManager.Current.Exiting += StopRefreshAsync;
         NotificationSettings.PropertyChanged += OnNotificationSettingsPropertyChanged;
         Debug.WriteLine($"Refresh concurrency initialized. Max={NotificationSettings.MaxConcurrentRefreshes}");
 
-        _googleRadar = new GoogleRadarService();
         InitializeComponent();
         ShowAppCommand = new Command(() => OnShowAppFromTray(null, EventArgs.Empty));
         ExitAppCommand = new Command(() => OnExitAppFromTray(null, EventArgs.Empty));
@@ -191,7 +222,29 @@ public partial class MainPage : ContentPage
         UpdateDisplayIndices();
         if (!DocumentationPreview.Enabled)
             Loaded += OnInitialLoad;
+#if DOCUMENTATION_PREVIEW && WINDOWS
+        else if (Environment.GetCommandLineArgs().Contains("--capture"))
+            Loaded += CaptureDocumentationAsync;
+#endif
     }
+
+#if DOCUMENTATION_PREVIEW && WINDOWS
+    private async void CaptureDocumentationAsync(object? sender, EventArgs e)
+    {
+        Loaded -= CaptureDocumentationAsync;
+        await Task.Delay(1500);
+        if (Handler?.PlatformView is not FrameworkElement root || TabContentHost.Content is not WorkspaceHomeView workspace)
+            return;
+        await DocumentationPreview.CaptureAsync(root, "Workspace");
+        await workspace.OpenPreviewDetailAsync();
+        await Task.Delay(650);
+        await DocumentationPreview.CaptureAsync(root, "Account-Details");
+        CurrentTab = "Settings";
+        await Task.Delay(750);
+        await DocumentationPreview.CaptureAsync(root, "Guide-Settings");
+        Microsoft.Maui.Controls.Application.Current?.Quit();
+    }
+#endif
 
     private void ShowTabContent(string tab)
     {
@@ -202,10 +255,10 @@ public partial class MainPage : ContentPage
         {
             content = tab switch
             {
-                "Workspace" => new WorkspaceHomeView(),
+                "Workspace" => new WorkspaceHomeView(_workspaceHomeViewModel),
                 "Settings" => new SettingsTabView(),
                 "About" => new AboutTabView(),
-                _ => new WorkspaceHomeView()
+                _ => new WorkspaceHomeView(_workspaceHomeViewModel)
             };
             content.BindingContext = this;
             _tabContentCache[tab] = content;
@@ -325,12 +378,6 @@ public partial class MainPage : ContentPage
     private void OnExitAppFromTray(object? sender, EventArgs e)
     {
         _platformManager.Current.ExitApplication();
-    }
-
-    private async void OnLoginClicked(object? sender, EventArgs e)
-    {
-        DismissAccountMenu();
-        await AddAccountFromWorkspaceAsync();
     }
 
     private bool _isBrowserLoginPromptOpen;
@@ -816,12 +863,13 @@ public partial class MainPage : ContentPage
                     account.secondaryResetDescription = secondaryWindow is null
                         ? string.Empty : CodexApiService.FormatResetTime(secondaryWindow.ResetAt);
 
+                    account.CreditsStale = usage.Credits?.GetBalance() is null;
                     if (usage.Credits != null)
                     {
                         account.has_credits = usage.Credits.HasCredits;
                         account.unlimited_credits = usage.Credits.Unlimited;
                         var balance = usage.Credits.GetBalance();
-                        if (balance.HasValue) account.credits = balance.Value;
+                        if (balance.HasValue) { account.credits = balance.Value; account.CreditsCheckedAt = DateTimeOffset.UtcNow; }
                     }
 
                     if (usage.Promo != null && !string.IsNullOrWhiteSpace(usage.Promo.Message))
@@ -1095,12 +1143,7 @@ public partial class MainPage : ContentPage
                 : providerTab == AiProvider.Cursor
                 ? "AIUsageMonitor_cursor_accounts.json"
                 : "AIUsageMonitor_codex_accounts.json";
-            var json = providerTab switch
-            {
-                AiProvider.Antigravity => JsonFileUtility.Serialize(Accounts.ToList()),
-                AiProvider.Cursor => JsonFileUtility.Serialize(CursorAccounts.ToList()),
-                _ => JsonFileUtility.Serialize(CodexAccounts.ToList())
-            };
+            var json = _accountFileService.Export(providerTab.Value);
 
             using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
             var fileSaverResult = await CommunityToolkit.Maui.Storage.FileSaver.Default.SaveAsync(fileName, stream);
@@ -1143,26 +1186,11 @@ public partial class MainPage : ContentPage
             {
                 await _refreshCoordinator.RunExclusiveAsync(new(provider, null), async () =>
                 {
-                    switch (provider)
-                    {
-                        case AiProvider.Antigravity:
-                            await _accountManager.ImportAccountsAsync(result.FullPath);
-                            UpdateDisplayIndices();
-                            break;
-                        case AiProvider.Codex:
-                            await _codexAccountManager.ImportAccountsAsync(result.FullPath);
-                            UpdateCodexDisplayIndices();
-                            break;
-                        case AiProvider.Cursor:
-                            var list = await JsonFileUtility.ReadAsync<List<CursorAccount>>(result.FullPath);
-                            if (list is { Count: > 0 })
-                            {
-                                foreach (var account in list)
-                                    _cursorAccountManager.AddOrUpdateAccount(account);
-                                await _cursorAccountManager.SaveAccountsAsync();
-                            }
-                            break;
-                    }
+                    await _accountFileService.ImportAsync(provider, result.FullPath);
+                    if (provider == AiProvider.Antigravity)
+                        UpdateDisplayIndices();
+                    else if (provider == AiProvider.Codex)
+                        UpdateCodexDisplayIndices();
                 });
                 NotifyStatsChanged();
                 if (_isShuttingDown)
@@ -1200,38 +1228,16 @@ public partial class MainPage : ContentPage
         };
     }
 
-    private CancellationTokenSource? _digestDebounceCts;
-
     private void NotifyStatsChanged()
     {
         UpdateWorkspaceOverview();
 
         if (_isShuttingDown || (!NotificationSettings.EnableSlackNotifications && !NotificationSettings.EnableScheduledAlerts))
             return;
-        _digestDebounceCts?.Cancel();
-        _digestDebounceCts?.Dispose();
-        _digestDebounceCts = new CancellationTokenSource();
-        _ = SendDigestAfterDelayAsync(_digestDebounceCts.Token);
+        _accountDigestCoordinator.Schedule(BuildAccountDigestEntries);
     }
 
-    private async Task SendDigestAfterDelayAsync(CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
-            if (!_isShuttingDown && !token.IsCancellationRequested)
-                await CollectAndSendDigestAsync();
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Account digest failed", ex);
-        }
-    }
-
-    private async Task CollectAndSendDigestAsync()
+    private List<AccountDigestEntry> BuildAccountDigestEntries()
     {
         var entries = new List<AccountDigestEntry>();
 
@@ -1268,14 +1274,13 @@ public partial class MainPage : ContentPage
             entries.Add(new AccountDigestEntry(
                 Provider: "Antigravity",
                 AccountName: quota.display_name ?? "Unknown",
-                UsagePercent: 100 - quota.percentage,
-                IsAvailable: quota.percentage > 0,
+                UsagePercent: (int)Math.Floor(100 - quota.RemainingPercent),
+                IsAvailable: quota.RemainingPercent > 0,
                 ResetAt: 0
             ));
         }
 
-        await _notificationService.SendAccountDigestAsync(entries);
-        await _notificationService.ScheduleResetAlertsAsync(entries);
+        return entries;
     }
 
     private void UpdateDisplayIndices()
@@ -1326,7 +1331,7 @@ public partial class MainPage : ContentPage
 
             if (!await DisplayAlertAsync(
                     LocalizationManager.Text("account.remove.confirm_title"),
-                    LocalizationManager.Format("account.remove.confirm_message", provider.ToString(), accountLabel),
+                    LocalizationManager.Format("account.remove.confirm_message", provider.Label(), accountLabel),
                     LocalizationManager.Text("common.yes"),
                     LocalizationManager.Text("common.no")))
                 return;

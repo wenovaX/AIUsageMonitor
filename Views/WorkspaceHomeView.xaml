@@ -98,6 +98,10 @@
                                         Style="{StaticResource WorkspaceDrawerActionStyle}"
                                         SemanticProperties.Description="{loc:Loc Key=workspace.refresh_account}"
                                         ToolTipProperties.Text="{loc:Loc Key=workspace.refresh_account}" />
+                                <Button x:Name="CopyApiCredential" Text="⧉" Clicked="OnCopyApiCredentialClicked"
+                                        Style="{StaticResource WorkspaceDrawerActionStyle}" IsVisible="False"
+                                        SemanticProperties.Description="{loc:Loc Key=api_projects.copy_key}"
+                                        ToolTipProperties.Text="{loc:Loc Key=api_projects.copy_key}" />
                                 <Button x:Name="DeleteSelectedAccount" Text="⌫" Clicked="OnDeleteSelectedAccountClicked"
                                         Style="{StaticResource WorkspaceDrawerActionStyle}" TextColor="{DynamicResource Danger}"
                                         SemanticProperties.Description="{loc:Loc Key=common.remove_account}"
@@ -121,6 +125,9 @@
                             <BoxView x:Name="DetailDivider" Grid.Column="1" Color="{DynamicResource Outline}" Margin="0,6" />
                             <Grid x:Name="DetailQuotaPanel" Grid.Column="2" VerticalOptions="Center">
                                 <Grid x:Name="DetailQuotas" />
+                                <ScrollView x:Name="AntigravityDetailsScroll" IsVisible="False" VerticalOptions="Fill" HeightRequest="78">
+                                    <VerticalStackLayout x:Name="AntigravityDetailsRows" Spacing="3" />
+                                </ScrollView>
                             </Grid>
                         </Grid>
                     </Grid>
