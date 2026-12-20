@@ -129,18 +129,12 @@ public class GoogleApiService
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
             using var doc = JsonDocument.Parse(json);
             
-            string? projectId = doc.RootElement.TryGetProperty("cloudaicompanionProject", out var p) ? p.GetString() : null;
-            string? tier = null;
-
-            if (doc.RootElement.TryGetProperty("paidTier", out var paidTier))
-            {
-                tier = paidTier.TryGetProperty("name", out var n) ? n.GetString() : 
-                       paidTier.TryGetProperty("id", out var id) ? id.GetString() : null;
-            }
-            else
-            {
-                tier = "FREE";
-            }
+            string? projectId = TryGetPropertyIgnoreCase(doc.RootElement, "cloudaicompanionProject", out var project)
+                ? ReadProjectId(project) : null;
+            string? tier = TryGetPropertyIgnoreCase(doc.RootElement, "paidTier", out var paidTier)
+                ? ReadTierName(paidTier) : null;
+            tier ??= TryGetPropertyIgnoreCase(doc.RootElement, "currentTier", out var currentTier)
+                ? ReadTierName(currentTier) : null;
 
             return (projectId, tier);
         }
@@ -154,7 +148,7 @@ public class GoogleApiService
     /// <summary>
     /// Fetches remaining Google Cloud Credits (if applicable) for the active account.
     /// </summary>
-    public async Task<double> FetchCreditsAsync(string accessToken, CancellationToken cancellationToken = default)
+    public async Task<double?> FetchCreditsAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -173,12 +167,12 @@ public class GoogleApiService
                     if (creditsProp.ValueKind == JsonValueKind.String && double.TryParse(creditsProp.GetString(), out var val)) return val;
                 }
             }
-            return 0;
+            return null;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             Log.Error("Credits Error", ex);
-            return 0;
+            return null;
         }
     }
 
@@ -216,7 +210,8 @@ public class GoogleApiService
                         var info = model.Value;
                         if (info.TryGetProperty("quotaInfo", out var quotaInfo))
                         {
-                            var fraction = quotaInfo.TryGetProperty("remainingFraction", out var f) ? f.GetDouble() : 0;
+                            if (!TryReadRemainingFraction(quotaInfo, out var fraction))
+                                continue;
                             var resetTimeRaw = quotaInfo.TryGetProperty("resetTime", out var r) ? r.GetString() : "";
                             var rawDisplayName = info.TryGetProperty("displayName", out var d) ? d.GetString() : null;
                             var resolvedDisplayName = string.IsNullOrWhiteSpace(rawDisplayName)
@@ -225,33 +220,46 @@ public class GoogleApiService
                             
                             var quota = new ModelQuotaInfo
                             {
-                                percentage = (int)(fraction * 100),
+                                percentage = (int)Math.Round(fraction * 100),
+                                RemainingFraction = fraction,
                                 resetTime = FormatResetTime(resetTimeRaw),
                                 ResetAt = DateTimeOffset.TryParse(resetTimeRaw, System.Globalization.CultureInfo.InvariantCulture,
                                     System.Globalization.DateTimeStyles.AssumeUniversal, out var resetAt) ? resetAt : null,
                                 ModelId = modelName,
+                                WindowDurationSeconds = quotaInfo.TryGetProperty("windowDurationSeconds", out var duration) &&
+                                    duration.ValueKind == JsonValueKind.Number && duration.TryGetInt32(out int seconds) && seconds > 0
+                                    ? seconds : null,
+                                RequiresCredits = info.TryGetProperty("requiresCredits", out var creditGate) &&
+                                    creditGate.ValueKind is JsonValueKind.True or JsonValueKind.False
+                                    ? creditGate.GetBoolean() : null,
                                 display_name = resolvedDisplayName
                             };
 
                             // Deduplicate by display_name
-                            var existing = result.models.Values.FirstOrDefault(m => m.display_name == quota.display_name);
+                            var existing = result.models.Values.FirstOrDefault(m => m.ModelId == quota.ModelId && m.WindowDurationSeconds == quota.WindowDurationSeconds);
                             if (existing == null)
                             {
-                                result.models[modelName] = quota;
+                                result.models[$"{modelName}:{quota.WindowDurationSeconds}"] = quota;
                             }
-                            else if (quota.percentage < existing.percentage || (string.IsNullOrEmpty(existing.resetTime) && !string.IsNullOrEmpty(quota.resetTime)))
+                            else if (quota.RemainingPercent < existing.RemainingPercent || (string.IsNullOrEmpty(existing.resetTime) && !string.IsNullOrEmpty(quota.resetTime)))
                             {
                                 existing.percentage = quota.percentage;
+                                existing.RemainingFraction = quota.RemainingFraction;
                                 existing.resetTime = quota.resetTime;
                                 existing.ResetAt = quota.ResetAt;
                                 existing.ModelId = quota.ModelId;
                             }
+
+                            if (existing is not null && quota.RequiresCredits.HasValue)
+                                existing.RequiresCredits = quota.RequiresCredits;
                         }
                     }
 
-                    // The endpoints are fallback variants of the same data source.
-                    // Once we get a usable model list, avoid extra duplicate requests.
-                    if (result.models.Count > 0)
+                    // Some fallback endpoints return only internal tab/chat quotas.
+                    // Those entries are hidden from the workspace, so keep trying until
+                    // we have at least one quota that represents an actual AI model.
+                    if (result.models.Values.Any(model => !AntigravityQuotaRules.IsInternalModel(model.ModelId) &&
+                                                          !AntigravityQuotaRules.IsInternalModel(model.display_name)))
                         break;
                 }
             }
@@ -269,6 +277,91 @@ public class GoogleApiService
             sorted.models[kv.Key] = kv.Value;
         }
         return sorted;
+    }
+
+    private static bool TryReadRemainingFraction(JsonElement quotaInfo, out double fraction)
+    {
+        fraction = default;
+        if (quotaInfo.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (!quotaInfo.TryGetProperty("remainingFraction", out var value))
+        {
+            // Proto3 omits default numeric values. A reset time proves this is a
+            // real quota record, so an omitted fraction means the quota is exhausted.
+            if (quotaInfo.TryGetProperty("resetTime", out var resetTime) &&
+                resetTime.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParse(resetTime.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var reset) && reset > DateTimeOffset.UtcNow)
+            {
+                fraction = 0;
+                return true;
+            }
+
+            return false;
+        }
+
+        bool parsed = value.ValueKind switch
+        {
+            JsonValueKind.Number => value.TryGetDouble(out fraction),
+            JsonValueKind.String => double.TryParse(value.GetString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out fraction),
+            _ => false
+        };
+        return parsed && double.IsFinite(fraction) && fraction is >= 0 and <= 1;
+    }
+
+    private static string? ReadProjectId(JsonElement project)
+    {
+        if (project.ValueKind == JsonValueKind.String)
+            return project.GetString();
+        if (project.ValueKind != JsonValueKind.Object)
+            return null;
+
+        foreach (string name in new[] { "id", "projectId", "project_id", "name" })
+        {
+            if (TryGetPropertyIgnoreCase(project, name, out var value) &&
+                value.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(value.GetString()))
+                return value.GetString();
+        }
+
+        return null;
+    }
+
+    private static string? ReadTierName(JsonElement tier)
+    {
+        if (tier.ValueKind == JsonValueKind.String)
+            return tier.GetString();
+        if (tier.ValueKind != JsonValueKind.Object)
+            return null;
+
+        foreach (string name in new[] { "name", "id", "tier", "tierName" })
+        {
+            if (TryGetPropertyIgnoreCase(tier, name, out var value) &&
+                value.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(value.GetString()))
+                return value.GetString();
+        }
+
+        return null;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
     }
 
     private string FormatResetTime(string? isoTime)

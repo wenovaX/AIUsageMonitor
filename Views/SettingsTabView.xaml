@@ -80,6 +80,23 @@
                     </Border>
                 </VerticalStackLayout>
 
+                <Border x:Name="AntigravityCliRow" BackgroundColor="{DynamicResource Surface}"
+                        StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <VerticalStackLayout Spacing="4" VerticalOptions="Center">
+                            <Label Text="Antigravity CLI" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                            <Label x:Name="AntigravityCliStatusLabel" Text="{loc:Loc Key=settings.agy_checking}"
+                                   FontSize="12" TextColor="{DynamicResource TextSecondary}" />
+                        </VerticalStackLayout>
+                        <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Center">
+                            <Button x:Name="AntigravityCliGuideButton" Text="{loc:Loc Key=settings.agy_install_guide}"
+                                    Clicked="OnAntigravityCliGuideClicked" Style="{StaticResource UtilityButtonStyle}" IsVisible="False" />
+                            <Button x:Name="AntigravityCliCheckButton" Text="{loc:Loc Key=settings.agy_check_again}"
+                                    Clicked="OnAntigravityCliCheckClicked" Style="{StaticResource UtilityButtonStyle}" />
+                        </HorizontalStackLayout>
+                    </Grid>
+                </Border>
+
                 <views:NotificationSettingsSection />
 
                 <!-- App Settings -->

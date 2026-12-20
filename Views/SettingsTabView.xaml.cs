@@ -8,8 +8,42 @@ public partial class SettingsTabView : MainPageTabView
     public SettingsTabView()
     {
         InitializeComponent();
-        Loaded += (_, _) => ApplyTheme();
+        AntigravityCliRow.IsVisible = OperatingSystem.IsWindows();
+        Loaded += async (_, _) =>
+        {
+            ApplyTheme();
+            if (AntigravityCliRow.IsVisible)
+                await UpdateAntigravityCliStatusAsync();
+        };
     }
+
+    private async void OnAntigravityCliCheckClicked(object? sender, EventArgs e) => await UpdateAntigravityCliStatusAsync();
+
+    private async Task UpdateAntigravityCliStatusAsync()
+    {
+        if (!AntigravityCliCheckButton.IsEnabled)
+            return;
+
+        AntigravityCliCheckButton.IsEnabled = false;
+        AntigravityCliGuideButton.IsVisible = false;
+        AntigravityCliStatusLabel.Text = LocalizationManager.Text("settings.agy_checking");
+        try
+        {
+            var status = DocumentationPreview.Enabled ? new AntigravityCliStatus.Result(false, null)
+                : await AntigravityCliStatus.CheckAsync();
+            AntigravityCliStatusLabel.Text = status.Version is { } version
+                ? LocalizationManager.Format("settings.agy_installed", version)
+                : LocalizationManager.Text(status.Found ? "settings.agy_version_unavailable" : "settings.agy_missing");
+            AntigravityCliGuideButton.IsVisible = !status.Found;
+        }
+        finally
+        {
+            AntigravityCliCheckButton.IsEnabled = true;
+        }
+    }
+
+    private async void OnAntigravityCliGuideClicked(object? sender, EventArgs e) =>
+        await Launcher.Default.OpenAsync("https://antigravity.google/docs/getting-started/?tab=cli#download-and-install");
 
     private void OnThemeButtonClicked(object? sender, EventArgs e)
     {

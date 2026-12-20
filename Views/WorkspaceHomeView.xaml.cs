@@ -11,13 +11,11 @@ public partial class WorkspaceHomeView : MainPageTabView
         public ProviderQuota? Quota { get; set; }
     }
 
-    private readonly WorkspaceAliases _aliases = new();
+    private readonly WorkspaceHomeViewModel _viewModel;
     private readonly Dictionary<(AiProvider Provider, string Id), WorkspaceGaugeTile> _tiles = new();
-    private ProviderAccount[] _accounts = [];
     private (AiProvider Provider, string Id)? _selected;
     private (AiProvider Provider, string Id)? _presentedAccount;
     private (AiProvider Provider, string Id)? _cardMenuAccount;
-    private bool _anonymous;
     private bool _editingAlias;
     private bool _detailSlideFinished;
     private AiProvider? _detailTheme;
@@ -30,11 +28,13 @@ public partial class WorkspaceHomeView : MainPageTabView
     private readonly IDispatcherTimer _resetCueTimer;
 #if DOCUMENTATION_PREVIEW
     internal bool IsPreviewDetailOpen => DetailDock.IsVisible;
+    internal Task OpenPreviewDetailAsync() => SelectAccountAsync((AiProvider.Codex, "orbit"));
 #endif
 
-    public WorkspaceHomeView()
+    internal WorkspaceHomeView(WorkspaceHomeViewModel viewModel)
     {
         InitializeComponent();
+        _viewModel = viewModel;
         DetailPanel.SizeChanged += OnDetailPanelSizeChanged;
         _detailMetrics = [CreateDetailMetric(), CreateDetailMetric()];
         for (int column = 0; column < _detailMetrics.Length; column++)
@@ -80,12 +80,7 @@ public partial class WorkspaceHomeView : MainPageTabView
     internal void UpdateOverview(IReadOnlyList<ProviderAccount> accounts, bool anonymous)
     {
         var previousSelection = SelectedAccount();
-        bool privacyChanged = anonymous != _anonymous;
-        _anonymous = anonymous;
-        _accounts = accounts.OrderBy(account => account.Provider)
-            .ThenBy(account => account.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(account => account.Id, StringComparer.Ordinal)
-            .ToArray();
+        bool privacyChanged = _viewModel.UpdateOverview(accounts, anonymous);
 
         var currentSelection = SelectedAccount();
         if (_selected.HasValue && currentSelection is null)
@@ -108,11 +103,8 @@ public partial class WorkspaceHomeView : MainPageTabView
     internal void UpdateAccountRefreshState(AiProvider provider, string id, bool refreshing, bool queued, bool failed, bool canceled)
     {
         var key = (provider, id);
-        int index = Array.FindIndex(_accounts, account => Key(account) == key);
-        if (index < 0)
+        if (!_viewModel.UpdateRefreshState(provider, id, refreshing, queued, out _))
             return;
-
-        _accounts[index] = _accounts[index] with { IsRefreshing = refreshing, IsRefreshQueued = queued };
         if (_tiles.TryGetValue(key, out var tile))
             tile.UpdateRefreshState(refreshing, queued, failed, canceled);
 
@@ -126,7 +118,7 @@ public partial class WorkspaceHomeView : MainPageTabView
     private void RenderTiles(bool resetScroll = false)
     {
         var now = DateTimeOffset.Now;
-        var rows = VisibleRows(now);
+        var rows = _viewModel.VisibleRows(AccountSearch.Text, now);
         if (_selected is { } selected && !rows.Any(row => Key(row.Account) == selected))
             _ = CloseDetailsAsync(restoreFocus: false);
 
@@ -141,7 +133,7 @@ public partial class WorkspaceHomeView : MainPageTabView
             tile.Update(row.Account, row.Name, row.Quotas, key == _selected, now);
         }
 
-        var present = _accounts.Select(Key).ToHashSet();
+        var present = _viewModel.Accounts.Select(Key).ToHashSet();
         foreach (var stale in _tiles.Keys.Where(key => !present.Contains(key)).ToArray())
             _tiles.Remove(stale);
 
@@ -154,11 +146,11 @@ public partial class WorkspaceHomeView : MainPageTabView
             else
                 CardMenuRefresh.IsEnabled = !target.IsRefreshing;
         }
-        EmptyAccounts.Text = LocalizationManager.Text(_accounts.Length == 0 ? "workspace.accounts_empty" : "workspace.no_results");
+        EmptyAccounts.Text = LocalizationManager.Text(_viewModel.Accounts.Count == 0 ? "workspace.accounts_empty" : "workspace.no_results");
         EmptyAccounts.IsVisible = rows.Count == 0;
-        ResultCount.Text = rows.Count == _accounts.Length
+        ResultCount.Text = rows.Count == _viewModel.Accounts.Count
             ? LocalizationManager.Format("workspace.result_count", rows.Count)
-            : LocalizationManager.Format("workspace.filtered_count", rows.Count, _accounts.Length);
+            : LocalizationManager.Format("workspace.filtered_count", rows.Count, _viewModel.Accounts.Count);
         if (resetScroll && AccountScroll.ScrollY > 0)
             _ = AccountScroll.ScrollToAsync(0, 0, false);
     }
@@ -190,9 +182,10 @@ public partial class WorkspaceHomeView : MainPageTabView
                 _detailTheme = current.Provider;
             }
 
-            DetailStatus.Text = WorkspaceGaugeTile.GetStatus(current, quotas);
+            var overviewQuotas = ProviderQuotaSummary.OverviewQuotas(current);
+            DetailStatus.Text = WorkspaceGaugeTile.GetStatus(current, overviewQuotas);
             DetailStatus.TextColor = AppPalette.Get(
-                !current.HasError && (current.RequiresSubscription || WorkspaceGaugeTile.IsAccountExhausted(current, quotas))
+                !current.HasError && (current.RequiresSubscription || WorkspaceGaugeTile.IsAccountExhausted(current, overviewQuotas))
                     ? "Danger" : "Warning");
         }
         else
@@ -201,7 +194,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         }
         DetailName.Text = account is null ? LocalizationManager.Text("workspace.quota_details") : DisplayName(account);
         EditAlias.Text = DetailName.Text;
-        DetailEmail.Text = _anonymous ? null : account?.Email;
+        DetailEmail.Text = _viewModel.IsAnonymous ? null : account?.Email;
         DetailEmail.IsVisible = !string.IsNullOrWhiteSpace(DetailEmail.Text);
         DetailCreditsValue.Text = account?.CreditsDisplay;
         DetailCredits.IsVisible = !string.IsNullOrEmpty(DetailCreditsValue.Text);
@@ -215,10 +208,11 @@ public partial class WorkspaceHomeView : MainPageTabView
             ToolTipProperties.SetText(DetailNotice, noticeLabel);
             SemanticProperties.SetDescription(DetailNotice, noticeLabel);
         }
-        AliasEditor.IsVisible = account is not null && !_anonymous && _editingAlias;
+        AliasEditor.IsVisible = account is not null && !_viewModel.IsAnonymous && _editingAlias;
         AliasDisplay.IsVisible = !AliasEditor.IsVisible;
-        EditAlias.IsVisible = account is not null && !_anonymous;
+        EditAlias.IsVisible = account is not null && !_viewModel.IsAnonymous;
         DetailName.IsVisible = !EditAlias.IsVisible;
+        CopyApiCredential.IsVisible = account is { Provider: AiProvider.OpenAiApi or AiProvider.GeminiApi };
         SetDetailRefreshEnabled(account is { IsRefreshing: false });
         DeleteSelectedAccount.IsEnabled = account is not null;
         if (account is null)
@@ -229,9 +223,24 @@ public partial class WorkspaceHomeView : MainPageTabView
             return;
         }
 
+        if (account.ApiMetrics is { } api)
+        {
+            var identity = WorkspaceProviderIdentity.For(account.Provider);
+            UpdateDetailMetric(0, api.Label, api.Value, null, identity.ShortArc);
+            UpdateDetailMetric(1, api.SecondaryLabel, api.SecondaryValue, null, identity.LongArc);
+            SetDetailContent(2, "workspace.no_snapshot");
+            return;
+        }
+
         if (account.HasError)
         {
             SetDetailContent(0, "workspace.quota_unavailable");
+            return;
+        }
+
+        if (account.Provider == AiProvider.Antigravity)
+        {
+            RenderAntigravityDetails(quotas);
             return;
         }
 
@@ -366,11 +375,57 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void SetDetailContent(int metricCount, string emptyMessageKey)
     {
+        AntigravityDetailsScroll.IsVisible = false;
+        DetailQuotas.IsVisible = true;
         _detailMessage.IsVisible = metricCount == 0;
         if (metricCount == 0)
             _detailMessage.Text = LocalizationManager.Text(emptyMessageKey);
         for (int index = 0; index < _detailMetrics.Length; index++)
             _detailMetrics[index].Layout.IsVisible = index < metricCount;
+    }
+
+    private void RenderAntigravityDetails(IReadOnlyList<ProviderQuota> quotas)
+    {
+        var identity = WorkspaceProviderIdentity.For(AiProvider.Antigravity);
+        var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
+        SetDetailContent(0, "workspace.no_snapshot");
+        if (quotas.Count == 0) return;
+        DetailQuotas.IsVisible = false;
+        AntigravityDetailsRows.Children.Clear();
+        foreach (var group in quotas.GroupBy(q => q.Scope))
+        {
+            var accent = group.Key == "gemini" ? identity.ShortArc : identity.LongArc;
+            AntigravityDetailsRows.Children.Add(new Label
+            {
+                Text = WorkspaceGaugeTile.ScopeLabel(group.First()), FontSize = 11, TextColor = accent
+            });
+            foreach (var quota in group)
+            {
+                var row = new Grid { ColumnSpacing = 6, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+                var caption = new Label
+                {
+                    Text = WorkspaceGaugeTile.WindowLabel(quota) + " " + WorkspaceGaugeTile.RemainingLabel(quota),
+                    FontSize = 13, FontAttributes = FontAttributes.Bold, TextColor = accent
+                };
+                var reset = new Label
+                {
+                    Text = quota.ResetsAt?.ToLocalTime().ToString("g", culture) ?? "—",
+                    FontSize = 10, TextColor = AppPalette.Get("TextSecondary"), VerticalOptions = LayoutOptions.Center
+                };
+                row.Add(caption, 0);
+                row.Add(reset, 1);
+                AntigravityDetailsRows.Children.Add(row);
+            }
+            if (group.Key == "non_gemini" && group.Any(q => q.RequiresCredits != false))
+                AntigravityDetailsRows.Children.Add(new Label
+                {
+                    Text = LocalizationManager.Text(group.All(q => q.RequiresCredits == true)
+                        ? "workspace.external_credits_required" : "workspace.external_access_unknown"),
+                    FontSize = 10, TextColor = AppPalette.Get("Warning")
+                });
+        }
+        AntigravityDetailsScroll.HeightRequest = _compactDetailLayout ? 126 : 78;
+        AntigravityDetailsScroll.IsVisible = true;
     }
 
     private void UpdateDetailMetric(int index, string scope, string value, ProviderQuota? quota, Color accent)
@@ -379,12 +434,17 @@ public partial class WorkspaceHomeView : MainPageTabView
         metric.Quota = quota;
         metric.Scope.Text = scope;
         ToolTipProperties.SetText(metric.Scope, scope);
+        ToolTipProperties.SetText(metric.Value, string.Empty);
+        ToolTipProperties.SetText(metric.ResetTime, string.Empty);
+        ToolTipProperties.SetText(metric.ResetDate, string.Empty);
+        metric.Value.FontSize = 22;
         metric.Value.Text = value;
         metric.Value.TextColor = accent;
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
         var local = quota?.ResetsAt?.ToLocalTime();
         metric.ResetTime.Text = local?.ToString("t", culture);
         metric.ResetDate.Text = local is { } date ? LocalizationManager.Format("workspace.reset_at", date.ToString("d", culture)) : null;
+        metric.ResetDate.TextColor = AppPalette.Get("TextSecondary");
         metric.ResetTime.IsVisible = metric.ResetDate.IsVisible = local.HasValue;
     }
 
@@ -396,7 +456,10 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (_selected.HasValue && _selected == _presentedAccount)
         {
             if (SelectedAccount() is { } account)
-                DetailStatus.Text = WorkspaceGaugeTile.GetStatus(account, account.Quotas, now);
+            {
+                DetailStatus.Text = WorkspaceGaugeTile.GetStatus(account, ProviderQuotaSummary.OverviewQuotas(account), now);
+                DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
+            }
             RefreshDetailResetCues(now);
         }
     }
@@ -463,12 +526,12 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private async void OnAliasSaveClicked(object? sender, EventArgs e)
     {
-        if (_anonymous || !_editingAlias || SelectedAccount() is not { } account)
+        if (_viewModel.IsAnonymous || !_editingAlias || SelectedAccount() is not { } account)
             return;
 
         try
         {
-            _aliases.Save(account, AliasInput.Text?.Trim() ?? "");
+            _viewModel.SaveAlias(account, AliasInput.Text?.Trim() ?? "");
             _editingAlias = false;
             AliasInput.Unfocus();
             RenderTiles();
@@ -486,10 +549,10 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void OnAliasEditClicked(object? sender, EventArgs e)
     {
-        if (_anonymous || SelectedAccount() is not { } account)
+        if (_viewModel.IsAnonymous || SelectedAccount() is not { } account)
             return;
 
-        AliasInput.Text = _aliases.Read(account) ?? "";
+        AliasInput.Text = _viewModel.ReadAlias(account) ?? "";
         _editingAlias = true;
         RenderDetail();
         Dispatcher.Dispatch(() => AliasInput.Focus());
@@ -507,6 +570,15 @@ public partial class WorkspaceHomeView : MainPageTabView
     {
         if (SelectedAccount() is { } account && BindingContext is MainPage page)
             await page.ShowWorkspaceAccountNoticeAsync(account);
+    }
+
+    private async void OnCopyApiCredentialClicked(object? sender, EventArgs e)
+    {
+        if (SelectedAccount() is not { Provider: AiProvider.OpenAiApi or AiProvider.GeminiApi } account ||
+            BindingContext is not MainPage page)
+            return;
+
+        await page.CopyApiProjectKeyAsync(account.Provider, account.Id);
     }
 
     private async void OnDeleteSelectedAccountClicked(object? sender, EventArgs e)
@@ -527,7 +599,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void OpenCardMenu((AiProvider Provider, string Id) key, TappedEventArgs e)
     {
-        var account = _accounts.FirstOrDefault(item => Key(item) == key);
+        var account = _viewModel.Find(key.Provider, key.Id);
         if (account is null || e.GetPosition(WorkspaceViewport) is not { } point)
             return;
 
@@ -723,7 +795,9 @@ public partial class WorkspaceHomeView : MainPageTabView
         return null;
     }
 
-    private ProviderAccount? SelectedAccount() => _accounts.FirstOrDefault(account => Key(account) == _selected);
+    private ProviderAccount? SelectedAccount() => _selected is { } key
+        ? _viewModel.Find(key.Provider, key.Id)
+        : null;
     private static (AiProvider Provider, string Id) Key(ProviderAccount account) => (account.Provider, account.Id);
-    private string DisplayName(ProviderAccount account) => _anonymous ? account.DisplayName : _aliases.Read(account) ?? account.DisplayName;
+    private string DisplayName(ProviderAccount account) => _viewModel.DisplayName(account);
 }

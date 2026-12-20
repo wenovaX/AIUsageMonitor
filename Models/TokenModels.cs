@@ -11,6 +11,9 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
     private ObservableCollection<ModelQuotaInfo> _quotas = new();
     private double _credits;
+    public bool? CreditsReported { get; set; }
+    public DateTimeOffset? CreditsCheckedAt { get; set; }
+    public bool CreditsStale { get; set; }
     private string _access_token = "";
     private ObservableCollection<string> _hiddenModels = new();
     private string _avatarUrl = "";
@@ -152,22 +155,30 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
     public void UpdateQuotas(System.Collections.Generic.IEnumerable<ModelQuotaInfo> newQuotas)
     {
+        var incoming = newQuotas.GroupBy(q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds))
+            .Select(g => g.OrderBy(q => q.RemainingPercent).First()).ToArray();
+        if (_quotas.GroupBy(q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds)).Any(g => g.Count() > 1))
+            quotas = new System.Collections.ObjectModel.ObservableCollection<ModelQuotaInfo>(
+                _quotas.GroupBy(q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds)).Select(g => g.First()));
         bool structureChanged = false;
-        var existingDict = System.Linq.Enumerable.ToDictionary(_quotas, q => q.display_name);
-        var newDict = System.Linq.Enumerable.ToDictionary(newQuotas, q => q.display_name);
+        var existingDict = System.Linq.Enumerable.ToDictionary(_quotas, q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds));
+        var newDict = System.Linq.Enumerable.ToDictionary(incoming, q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds));
 
-        foreach (var newQ in newQuotas)
+        foreach (var newQ in incoming)
         {
-            if (existingDict.TryGetValue(newQ.display_name, out var oldQ))
+            if (existingDict.TryGetValue((newQ.ModelId ?? newQ.display_name, newQ.WindowDurationSeconds), out var oldQ))
             {
                 // Equality check
                 if (oldQ.percentage != newQ.percentage)
                     oldQ.percentage = newQ.percentage;
-                
-                if (!string.IsNullOrWhiteSpace(newQ.resetTime) && oldQ.resetTime != newQ.resetTime)
+
+                if (oldQ.resetTime != newQ.resetTime)
                     oldQ.resetTime = newQ.resetTime;
-                    oldQ.ResetAt = newQ.ResetAt;
-                    oldQ.ModelId = newQ.ModelId;
+                oldQ.ResetAt = newQ.ResetAt;
+                oldQ.RemainingFraction = newQ.RemainingFraction;
+                oldQ.Disabled = newQ.Disabled;
+                oldQ.ModelId = newQ.ModelId;
+                oldQ.RequiresCredits = newQ.RequiresCredits;
             }
             else
             {
@@ -178,7 +189,7 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
         for (int i = _quotas.Count - 1; i >= 0; i--)
         {
-            if (!newDict.ContainsKey(_quotas[i].display_name))
+            if (!newDict.ContainsKey((_quotas[i].ModelId ?? _quotas[i].display_name, _quotas[i].WindowDurationSeconds)))
             {
                 _quotas.RemoveAt(i);
                 structureChanged = true;
@@ -204,12 +215,19 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
 public class ModelQuotaInfo : INotifyPropertyChanged
 {
+    public double? RemainingFraction { get; set; }
+    [JsonIgnore]
+    public double RemainingPercent => RemainingFraction is double fraction && double.IsFinite(fraction) && fraction is >= 0 and <= 1
+        ? fraction * 100 : Math.Clamp(percentage, 0, 100);
+    public bool Disabled { get; set; }
     private int _percentage;
     private string _resetTime = "";
 
     public string display_name { get; set; } = "";
     public string? ModelId { get; set; }
     public DateTimeOffset? ResetAt { get; set; }
+    public int? WindowDurationSeconds { get; set; }
+    public bool? RequiresCredits { get; set; }
     
     public int percentage 
     { 

@@ -5,27 +5,23 @@ namespace AIUsageMonitor.Views;
 
 public partial class WorkspaceHomeView
 {
-    private sealed record OverviewRow(ProviderAccount Account, string Name, IReadOnlyList<ProviderQuota> Quotas)
-    {
-        public bool IsExhausted { get; } = !Account.HasError && WorkspaceGaugeTile.IsAccountExhausted(Account, Quotas);
-    }
     private enum ToolbarMenu { None, Filter, Sort, Search }
 
     private readonly List<FlexLayout> _sectionGrids = [];
     private readonly List<Button> _providerButtons = [];
     private readonly List<Button> _sortButtons = [];
     private ((AiProvider Provider, string Id) Account, bool InExhaustedSection)[] _displayOrder = [];
-    private AiProvider? _providerFilter;
+    private AiProvider? _providerFilter { get => _viewModel.ProviderFilter; set => _viewModel.ProviderFilter = value; }
     private Button? _attentionFilter;
     private Button? _paidFilter;
-    private bool _attentionOnly;
-    private bool _paidOnly;
-    private bool _groupByProvider = true;
+    private bool _attentionOnly { get => _viewModel.AttentionOnly; set => _viewModel.AttentionOnly = value; }
+    private bool _paidOnly { get => _viewModel.PaidOnly; set => _viewModel.PaidOnly = value; }
+    private bool _groupByProvider { get => _viewModel.GroupByProvider; set => _viewModel.GroupByProvider = value; }
     private bool _renderedGrouping;
     private bool _filtersReady;
-    private int _sortIndex;
-    private int DefaultSortIndex => _groupByProvider ? 1 : 0;
-    private int EffectiveSortIndex => _sortIndex == 0 ? DefaultSortIndex : _sortIndex;
+    private int _sortIndex { get => _viewModel.SortIndex; set => _viewModel.SortIndex = value; }
+    private int DefaultSortIndex => _viewModel.DefaultSortIndex;
+    private int EffectiveSortIndex => _viewModel.EffectiveSortIndex;
     private ToolbarMenu _openMenu;
 
     private void InitializeFilters()
@@ -47,7 +43,7 @@ public partial class WorkspaceHomeView
         }
         AddProviderFilter(null, LocalizationManager.Text("workspace.filter_all"));
         foreach (var provider in Enum.GetValues<AiProvider>())
-            AddProviderFilter(provider, provider.ToString());
+            AddProviderFilter(provider, provider.Label());
 
         _attentionFilter = CreateFilterButton(LocalizationManager.Text("workspace.filter_attention"));
         _attentionFilter.Clicked += (_, _) =>
@@ -129,54 +125,16 @@ public partial class WorkspaceHomeView
             : label);
     }
 
-    private IReadOnlyList<OverviewRow> VisibleRows(DateTimeOffset now)
-    {
-        string search = AccountSearch.Text?.Trim() ?? "";
-        var rows = _accounts
-            .Where(account => _providerFilter is null || account.Provider == _providerFilter)
-            .Where(account => !_paidOnly || ProviderPlans.IsPaid(account.Tier))
-            .Select(account => new OverviewRow(account, DisplayName(account), account.Quotas))
-            .Where(row => !_attentionOnly || row.Account.HasError || row.Account.RequiresSubscription ||
-                row.IsExhausted || WorkspaceGaugeTile.HasLowQuota(row.Quotas))
-            .Where(row => search.Length == 0 ||
-                row.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase) ||
-                row.Account.Provider.ToString().Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                (!_anonymous && row.Account.DisplayName.Contains(search, StringComparison.CurrentCultureIgnoreCase)));
-
-        var prioritized = rows.OrderBy(row => row.IsExhausted);
-        var sorted = EffectiveSortIndex switch
+    private static AiProvider SectionProvider(WorkspaceOverviewRow row) => row.Account.Provider switch
         {
-            1 => prioritized.ThenBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase),
-            2 => prioritized.ThenBy(MinimumRemaining),
-            3 => prioritized.ThenBy(row => NextReset(row, now)),
-            4 => prioritized.ThenByDescending(row => row.Account.Tier)
-                .ThenBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase),
-            _ => prioritized.ThenBy(row => row.Account.Provider)
+            AiProvider.GeminiApi => AiProvider.Antigravity,
+            AiProvider.OpenAiApi => AiProvider.Codex,
+            _ => row.Account.Provider
         };
-        return sorted.ThenBy(row => row.Account.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(row => row.Account.Id, StringComparer.Ordinal)
-            .ToArray();
-    }
 
-    private static double MinimumRemaining(OverviewRow row) =>
-        row.Account.HasError ? double.PositiveInfinity : row.Quotas
-            .Where(quota => quota.Limit > 0)
-            .Select(quota => Math.Clamp((quota.Limit - quota.Used) / quota.Limit, 0, 1))
-            .DefaultIfEmpty(double.PositiveInfinity)
-            .Min();
-
-    private static DateTimeOffset NextReset(OverviewRow row, DateTimeOffset now) =>
-        row.Account.HasError ? DateTimeOffset.MaxValue : row.Quotas
-            .Where(quota => quota.ResetsAt > now)
-            .Select(quota => quota.ResetsAt!.Value)
-            .DefaultIfEmpty(DateTimeOffset.MaxValue)
-            .Min();
-
-    private void AttachVisibleTiles(IReadOnlyList<OverviewRow> rows)
+    private void AttachVisibleTiles(IReadOnlyList<WorkspaceOverviewRow> rows)
     {
-        var ordered = _groupByProvider
-            ? rows.OrderBy(row => row.IsExhausted).ThenBy(row => row.IsExhausted ? 0 : (int)row.Account.Provider).ToArray()
-            : rows;
+        var ordered = rows;
         var keys = ordered.Select(row => (Key(row.Account), _groupByProvider && row.IsExhausted)).ToArray();
         if (_renderedGrouping == _groupByProvider && _displayOrder.SequenceEqual(keys))
             return;
@@ -189,7 +147,7 @@ public partial class WorkspaceHomeView
 
         if (_groupByProvider)
         {
-            foreach (var group in ordered.GroupBy(row => row.IsExhausted ? (AiProvider?)null : row.Account.Provider))
+            foreach (var group in ordered.GroupBy(SectionProvider).OrderBy(group => group.Key))
                 AttachSection(group.Key, group.ToArray());
         }
         else if (ordered.Count > 0)
@@ -201,23 +159,18 @@ public partial class WorkspaceHomeView
         UpdateServiceJumpRail();
     }
 
-    private void AttachSection(AiProvider? provider, IReadOnlyList<OverviewRow> rows)
+    private void AttachSection(AiProvider? provider, IReadOnlyList<WorkspaceOverviewRow> rows)
     {
-        var grid = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        foreach (var row in rows)
-            grid.Children.Add(_tiles[Key(row.Account)]);
-        _sectionGrids.Add(grid);
-
         if (!_groupByProvider)
         {
-            AccountSections.Children.Add(grid);
+            AccountSections.Children.Add(CreateTileGrid(rows));
             return;
         }
 
         var identity = provider is { } service ? WorkspaceProviderIdentity.For(service) : null;
-        string sectionName = provider?.ToString() ?? LocalizationManager.Text("workspace.quota_exhausted");
-        string mark = identity?.Mark ?? "↓";
-        string accentKey = identity?.AccentKey ?? "Danger";
+        string sectionName = provider!.Value.Label();
+        string mark = identity!.Mark;
+        string accentKey = identity.AccentKey;
         var title = new Label
         {
             Text = $"{mark}  {sectionName}",
@@ -244,9 +197,38 @@ public partial class WorkspaceHomeView
         header.Add(title);
         header.Add(divider, 1);
         header.Add(count, 2);
-        var section = new VerticalStackLayout { Spacing = 5, Children = { header, grid } };
+        var section = new VerticalStackLayout { Spacing = 5, Children = { header } };
+        section.Children.Add(CreateTileGrid(CombineServiceRows(provider.Value, rows)));
         AccountSections.Children.Add(section);
         AddSectionJumpButton(sectionName, mark, accentKey, section);
+    }
+
+    private static IReadOnlyList<WorkspaceOverviewRow> CombineServiceRows(
+        AiProvider provider, IReadOnlyList<WorkspaceOverviewRow> rows)
+    {
+        AiProvider? apiProvider = provider switch
+        {
+            AiProvider.Antigravity => AiProvider.GeminiApi,
+            AiProvider.Codex => AiProvider.OpenAiApi,
+            _ => null
+        };
+        if (apiProvider is not { } api)
+            return rows;
+
+        // Keep provider-specific sorting from VisibleRows, then append API cards in the same service list.
+        return rows.Where(row => row.Account.Provider == provider)
+            .Concat(rows.Where(row => row.Account.Provider == api))
+            .Concat(rows.Where(row => row.Account.Provider != provider && row.Account.Provider != api))
+            .ToArray();
+    }
+
+    private FlexLayout CreateTileGrid(IEnumerable<WorkspaceOverviewRow> rows)
+    {
+        var grid = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        foreach (var row in rows)
+            grid.Children.Add(_tiles[Key(row.Account)]);
+        _sectionGrids.Add(grid);
+        return grid;
     }
 
     private void OnSearchChanged(object? sender, TextChangedEventArgs e)

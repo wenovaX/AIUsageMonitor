@@ -11,6 +11,8 @@ internal sealed record WorkspaceProviderIdentity(string Mark, string AccentKey, 
             AiProvider.Antigravity => ("✦", "Antigravity"),
             AiProvider.Codex => (">_", "Codex"),
             AiProvider.Cursor => ("◈", "Cursor"),
+            AiProvider.OpenAiApi => ("◇", "Codex"),
+            AiProvider.GeminiApi => ("✧", "Antigravity"),
             _ => ("•", "")
         };
         if (prefix.Length == 0)

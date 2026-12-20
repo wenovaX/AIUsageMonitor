@@ -1,10 +1,13 @@
+using AIUsageMonitor.Localization;
+
 namespace AIUsageMonitor.Services;
 
 internal static class DocumentationPreview
 {
 #if DOCUMENTATION_PREVIEW
     public static bool Enabled => true;
-    public static IReadOnlyList<ProviderAccount> Accounts { get; } = CreateAccounts();
+    private static readonly Lazy<IReadOnlyList<ProviderAccount>> Samples = new(CreateAccounts);
+    public static IReadOnlyList<ProviderAccount> Accounts => Samples.Value;
 
 #if WINDOWS
     internal static async Task CaptureAsync(Microsoft.UI.Xaml.FrameworkElement root, string name)
@@ -37,16 +40,17 @@ internal static class DocumentationPreview
     {
         var now = DateTimeOffset.Now;
 
-        ProviderAccount Antigravity(string id, string name, string plan, int gemini, int other) =>
+        ProviderAccount Antigravity(string id, string name, string plan, int shortUsed, int weeklyUsed) =>
             new(AiProvider.Antigravity, id, name, false, now.LocalDateTime,
-                [new("gemini", gemini, 100, QuotaUnit.Percent, now.AddHours(2)),
-                 new("non_gemini", other, 100, QuotaUnit.Percent, now.AddHours(4))],
-                Email: $"{id}@example.com", PlanDisplay: plan, Tier: ProviderPlans.Classify(AiProvider.Antigravity, plan));
+                [new("gemini", shortUsed, 100, QuotaUnit.Percent, now.AddHours(2), WindowDurationSeconds: ProviderQuotaSummary.FiveHourWindow),
+                 new("gemini", weeklyUsed, 100, QuotaUnit.Percent, now.AddDays(4), WindowDurationSeconds: ProviderQuotaSummary.WeeklyWindow),
+                 new("non_gemini", 36, 100, QuotaUnit.Percent, now.AddHours(4), RequiresCredits: true)],
+                Email: $"{id}@example.com", CreditsDisplay: "240.00", PlanDisplay: plan, Tier: ProviderPlans.Classify(AiProvider.Antigravity, plan));
 
         ProviderAccount Codex(string id, string name, string plan, int shortUsed, int weeklyUsed, int resetHours) =>
             new(AiProvider.Codex, id, name, false, now.LocalDateTime,
                 [new("primary", shortUsed, 100, QuotaUnit.Percent, now.AddMinutes(42), Label: "5h"),
-                 new("secondary", weeklyUsed, 100, QuotaUnit.Percent, now.AddHours(resetHours), Label: "Weekly")],
+                 new("secondary", weeklyUsed, 100, QuotaUnit.Percent, now.AddHours(resetHours), Label: LocalizationManager.Text("codex.weekly"))],
                 Email: $"{id}@example.com", CreditsDisplay: "$0.00", PlanDisplay: plan,
                 Tier: ProviderPlans.Classify(AiProvider.Codex, plan));
 
@@ -54,21 +58,32 @@ internal static class DocumentationPreview
             new(AiProvider.Cursor, id, name, false, now.LocalDateTime,
                 [new("monthly", used, 500, QuotaUnit.Requests, now.AddDays(8))],
                 Context: new("Demo Composer", context, now.AddDays(8), false),
-                Email: $"{id}@example.com", PlanDisplay: "Monthly");
+                Email: $"{id}@example.com", PlanDisplay: LocalizationManager.Text("workspace.monthly_short"));
 
         return
         [
-            Antigravity("atlas", "Atlas", "Starter", 18, 39),
-            Antigravity("ember", "Ember", "Pro", 43, 16),
-            Antigravity("juniper", "Juniper", "Ultra", 28, 31),
-            Antigravity("sable", "Sable", "Pro", 9, 55),
+            Antigravity("atlas", "Atlas", "Pro", 18, 39),
+            Antigravity("ember", "Ember", "Ultra", 64, 16),
+            Antigravity("juniper", "Juniper", "Pro", 28, 81),
+            Antigravity("sable", "Sable", "Pro", 45, 32),
+            Antigravity("luna", "Luna", "Pro", 100, 47),
+            new(AiProvider.GeminiApi, "prism", "Prism", false, now.LocalDateTime, [],
+                ApiMetrics: new(LocalizationManager.Text("api_projects.listed_models"), "42",
+                    LocalizationManager.Text("api_projects.updated"), now.ToString("g"))),
             Codex("cedar", "Cedar", "Plus", 22, 46, 43),
             Codex("kite", "Kite", "Plus", 100, 36, 37),
+            Codex("rio", "Rio", "Pro", 48, 14, 84),
+            new(AiProvider.OpenAiApi, "nova", "Nova", false, now.LocalDateTime, [],
+                ApiMetrics: new(LocalizationManager.Text("api_projects.month_cost"), "8.42 USD",
+                    LocalizationManager.Text("api_projects.month_requests"), "1,240")),
             Codex("orbit", "Orbit", "Pro", 38, 72, 50),
             Codex("tide", "Tide", "Plus", 56, 100, 31),
             Cursor("lumen", "Lumen", 148, 38),
             Cursor("moss", "Moss", 259, 56),
-            Cursor("vale", "Vale", 105, 22)
+            Cursor("vale", "Vale", 105, 22),
+            Cursor("brook", "Brook", 413, 64),
+            Cursor("dune", "Dune", 172, 27),
+            Cursor("pine", "Pine", 308, 43)
         ];
     }
 #else

@@ -25,6 +25,8 @@ public partial class MainPage
         }
 
         _accountMenuButton = button;
+        AccountMenuActions.IsVisible = true;
+        AddAccountChoices.IsVisible = false;
         AccountMenuOverlay.IsVisible = true;
         AccountMenuPopup.Reveal();
         AddAccountMenuItem.Focus();
@@ -35,6 +37,8 @@ public partial class MainPage
         AiProvider.Antigravity => Accounts.FirstOrDefault(item => item.id == accountId),
         AiProvider.Codex => CodexAccounts.FirstOrDefault(item => item.id == accountId),
         AiProvider.Cursor => CursorAccounts.FirstOrDefault(item => item.id == accountId),
+        AiProvider.OpenAiApi or AiProvider.GeminiApi => _apiProjects.Accounts.FirstOrDefault(
+            item => item.Provider == provider && item.id == accountId),
         _ => null
     };
 
@@ -43,10 +47,30 @@ public partial class MainPage
             ? RefreshStoredAccountAsync(provider, account, RefreshPriority.Manual)
             : Task.CompletedTask;
 
+    internal async Task CopyApiProjectKeyAsync(AiProvider provider, string accountId)
+    {
+        var account = _apiProjects.Accounts.FirstOrDefault(item => item.Provider == provider && item.id == accountId);
+        if (account is null)
+            return;
+
+        try
+        {
+            string credential = await ApiProjectUsageService.UnprotectCredentialAsync(account.ProtectedCredential);
+            await Clipboard.Default.SetTextAsync(credential);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Unable to copy API credential", ex);
+            await DisplayAlertAsync(provider.Label(), LocalizationManager.Text("api_projects.copy_error"),
+                LocalizationManager.Text("common.ok"));
+        }
+    }
+
     internal Task DeleteWorkspaceAccountAsync(AiProvider provider, string accountId) => provider switch
     {
         AiProvider.Codex => ConfirmRemoveCodexAccountAsync(accountId),
         AiProvider.Cursor => ConfirmRemoveCursorAccountAsync(accountId),
+        AiProvider.OpenAiApi or AiProvider.GeminiApi => RemoveApiProjectAsync(provider, accountId),
         AiProvider.Antigravity => RemoveAccountWithConfirmationAsync(
             accountId,
             Accounts,
@@ -64,7 +88,9 @@ public partial class MainPage
         if (FindWorkspaceAccount(snapshot.Provider, snapshot.Id) is not { } account)
             return;
 
-        if (snapshot.HasError)
+        if (account is ApiProjectAccount)
+            await ShowApiProjectNoticeAsync(snapshot);
+        else if (snapshot.HasError)
             await ShowAccountErrorAsync(account);
         else if (account is CodexAccount { PromoMessage: { } notice } && !string.IsNullOrWhiteSpace(notice))
         {
@@ -90,7 +116,7 @@ public partial class MainPage
 
     private IReadOnlyList<ProviderAccount> ReadProviderAccounts() =>
         DocumentationPreview.Enabled ? DocumentationPreview.Accounts
-            : ProviderAccountCatalog.Read(Accounts, CodexAccounts, CursorAccounts, IsAnonymousMode);
+            : [.. ProviderAccountCatalog.Read(Accounts, CodexAccounts, CursorAccounts, IsAnonymousMode), .. ReadApiProjects()];
 
     private void OnWorkspaceNavigationClicked(object? sender, EventArgs e)
     {
@@ -110,22 +136,40 @@ public partial class MainPage
         }
     }
 
-    private async Task AddAccountFromWorkspaceAsync()
+    private void OnAddAccountMenuClicked(object? sender, EventArgs e)
     {
-        var provider = await DisplayActionSheetAsync(
-            LocalizationManager.Text("workspace.add_provider"),
-            LocalizationManager.Text("common.cancel"), null, "Antigravity", "Codex", "Cursor");
+        AccountMenuActions.IsVisible = false;
+        AddAccountChoices.IsVisible = true;
+        AccountMenuPopup.Reveal(fromRight: true);
+        BackFromAddAccount.Focus();
+    }
+
+    private void OnAddAccountBackClicked(object? sender, EventArgs e)
+    {
+        AddAccountChoices.IsVisible = false;
+        AccountMenuActions.IsVisible = true;
+        AccountMenuPopup.Reveal();
+        AddAccountMenuItem.Focus();
+    }
+
+    private async void OnConnectAccountClicked(object? sender, EventArgs e)
+    {
+        if (sender is not Button { CommandParameter: AiProvider provider } || !DismissAccountMenu())
+            return;
 
         switch (provider)
         {
-            case "Antigravity":
+            case AiProvider.Antigravity:
                 await LoginWithGoogleAsync();
                 break;
-            case "Codex":
+            case AiProvider.Codex:
                 await LoginViaCodexCliAsync();
                 break;
-            case "Cursor":
+            case AiProvider.Cursor:
                 await PromptAddCursorAccount();
+                break;
+            case AiProvider.OpenAiApi or AiProvider.GeminiApi:
+                await ConnectApiProjectAsync(provider);
                 break;
         }
     }
