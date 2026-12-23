@@ -42,24 +42,47 @@ internal static class DocumentationPreview
 
         ProviderAccount Antigravity(string id, string name, string plan, int shortUsed, int weeklyUsed) =>
             new(AiProvider.Antigravity, id, name, false, now.LocalDateTime,
-                [new("gemini", shortUsed, 100, QuotaUnit.Percent, now.AddHours(2), WindowDurationSeconds: ProviderQuotaSummary.FiveHourWindow),
-                 new("gemini", weeklyUsed, 100, QuotaUnit.Percent, now.AddDays(4), WindowDurationSeconds: ProviderQuotaSummary.WeeklyWindow),
-                 new("non_gemini", 36, 100, QuotaUnit.Percent, now.AddHours(4), RequiresCredits: true)],
-                Email: $"{id}@example.com", CreditsDisplay: "240.00", PlanDisplay: plan, Tier: ProviderPlans.Classify(AiProvider.Antigravity, plan));
+                [new("gemini", shortUsed, 100, now.AddHours(2), WindowDurationSeconds: QuotaWindows.FiveHourWindow),
+                 new("gemini", weeklyUsed, 100, now.AddDays(4), WindowDurationSeconds: QuotaWindows.WeeklyWindow),
+                 new("non_gemini", 36, 100, now.AddHours(4), RequiresCredits: true)],
+                Email: $"{id}@example.com", CreditsDisplay: "240.00", PlanDisplay: ProviderPlans.Resolve(AiProvider.Antigravity, plan).Display, Tier: ProviderPlans.Classify(AiProvider.Antigravity, plan));
 
         ProviderAccount Codex(string id, string name, string plan, int shortUsed, int weeklyUsed, int resetHours) =>
             new(AiProvider.Codex, id, name, false, now.LocalDateTime,
-                [new("primary", shortUsed, 100, QuotaUnit.Percent, now.AddMinutes(42), Label: "5h"),
-                 new("secondary", weeklyUsed, 100, QuotaUnit.Percent, now.AddHours(resetHours), Label: LocalizationManager.Text("codex.weekly"))],
-                Email: $"{id}@example.com", CreditsDisplay: "$0.00", PlanDisplay: plan,
-                Tier: ProviderPlans.Classify(AiProvider.Codex, plan));
+                [new("primary", shortUsed, 100, now.AddMinutes(42), Label: "5h", WindowDurationSeconds: QuotaWindows.FiveHourWindow),
+                 new("secondary", weeklyUsed, 100, now.AddHours(resetHours), Label: LocalizationManager.Text("codex.weekly"), WindowDurationSeconds: QuotaWindows.WeeklyWindow)],
+                Email: $"{id}@example.com", CreditsDisplay: "$0.00", PlanDisplay: ProviderPlans.Resolve(AiProvider.Codex, plan).Display,
+                Tier: ProviderPlans.Classify(AiProvider.Codex, plan),
+                SubscriptionUntil: id switch { "orbit" => now.AddDays(3), "cedar" => now.AddDays(18), "rio" => now.AddDays(6), _ => null });
 
-        ProviderAccount Cursor(string id, string name, int used, int context) =>
-            new(AiProvider.Cursor, id, name, false, now.LocalDateTime,
-                [new("monthly", used, 500, QuotaUnit.Requests, now.AddDays(8))],
-                Context: new("Demo Composer", context, now.AddDays(8), false),
-                Email: $"{id}@example.com", PlanDisplay: LocalizationManager.Text("workspace.monthly_short"));
+        // Mixed single, double and disabled windows for desktop layout comparisons.
+        if (Environment.GetCommandLineArgs().Contains("--reference"))
+        {
+            ProviderQuota Meter(int days, double hours, int left, string scope = "primary") =>
+                new(scope, 100 - left, 100, now.AddHours(hours),
+                    WindowDurationSeconds: days == 0 ? QuotaWindows.FiveHourWindow : days * 86400);
+            ProviderAccount Google(int n, double hours, bool pro = false) =>
+                Antigravity(n == 1 ? "atlas" : $"demo{n}", $"Account {n}", pro ? "Pro" : "Free", 0, 100) with
+                {
+                    Quotas = pro ? [new("gemini", 0, 0, null,
+                        WindowDurationSeconds: QuotaWindows.FiveHourWindow, Disabled: true), Meter(7, hours, 0, "gemini")]
+                        : [Meter(7, hours, 0, "gemini")]
+                };
+            ProviderAccount OpenAI(int n, string plan, params ProviderQuota[] windows) =>
+                Codex($"demo{n}", $"사용자 {n}", plan, 0, 0, 1) with { Quotas = windows };
+            return
+            [
+                Google(1, 84, true), Google(2, 88), Google(3, 16.95), Google(4, 91),
+                OpenAI(1, "Plus", Meter(0, 2.53, 0), Meter(7, 144, 26, "secondary")),
+                OpenAI(2, "Plus", Meter(0, 3.98, 30), Meter(7, 132, 28, "secondary")),
+                OpenAI(5, "Free", Meter(30, 637, 98)), OpenAI(7, "Pro Lite", Meter(7, 124, 44)),
+                OpenAI(3, "Free", Meter(30, 131, 0)), OpenAI(4, "Free", Meter(30, 206, 0)),
+                OpenAI(6, "Free", Meter(30, 192, 0))
+            ];
+        }
 
+        // Keep the scroll regression test independent of the number of demo services.
+        bool checkCards = Environment.GetCommandLineArgs().Contains("--check-cards");
         return
         [
             Antigravity("atlas", "Atlas", "Pro", 18, 39),
@@ -74,16 +97,14 @@ internal static class DocumentationPreview
             Codex("kite", "Kite", "Plus", 100, 36, 37),
             Codex("rio", "Rio", "Pro", 48, 14, 84),
             new(AiProvider.OpenAiApi, "nova", "Nova", false, now.LocalDateTime, [],
-                ApiMetrics: new(LocalizationManager.Text("api_projects.month_cost"), "8.42 USD",
-                    LocalizationManager.Text("api_projects.month_requests"), "1,240")),
+                ApiMetrics: new(LocalizationManager.Text("api_projects.month_cost"),
+                    checkCards ? "12,345.67 USD" : "8.42 USD",
+                    LocalizationManager.Text("api_projects.month_requests"), "1,240",
+                    LocalizationManager.Text("api_projects.card_month_cost"))),
             Codex("orbit", "Orbit", "Pro", 38, 72, 50),
             Codex("tide", "Tide", "Plus", 56, 100, 31),
-            Cursor("lumen", "Lumen", 148, 38),
-            Cursor("moss", "Moss", 259, 56),
-            Cursor("vale", "Vale", 105, 22),
-            Cursor("brook", "Brook", 413, 64),
-            Cursor("dune", "Dune", 172, 27),
-            Cursor("pine", "Pine", 308, 43)
+            .. Enumerable.Range(1, checkCards ? 18 : 0)
+                .Select(i => Codex($"scroll{i}", $"Sample {i}", "Plus", i * 8, i * 5, 72))
         ];
     }
 #else

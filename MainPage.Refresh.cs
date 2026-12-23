@@ -16,22 +16,30 @@ public partial class MainPage
         Loaded -= OnInitialLoad;
         try
         {
-            _loadAccountsTask = Task.WhenAll(
-                _accountManager.LoadAccountsAsync(),
-                _codexAccountManager.LoadAccountsAsync(),
-                _cursorAccountManager.LoadAccountsAsync(),
-                LoadApiProjectsAsync());
+#if MACCATALYST
+            _loadAccountsTask = RetryAccountCleanupAsync();
+            await _loadAccountsTask;
+            if (_isShuttingDown) return;
+#endif
+            var loads = new List<Task> { _codexAccountManager.LoadAccountsAsync() };
+            if (ProviderAvailability.Antigravity) loads.Add(_accountManager.LoadAccountsAsync());
+            if (ProviderAvailability.OpenAiApi || ProviderAvailability.GeminiApi) loads.Add(LoadApiProjectsAsync());
+            _loadAccountsTask = Task.WhenAll(loads);
             await _loadAccountsTask;
             if (_isShuttingDown)
                 return;
 
             _accountsLoaded = true;
+#if MACCATALYST
+            InstallMenuBar();
+#endif
             UpdateDisplayIndices();
             UpdateCodexDisplayIndices();
             RenderWorkspaceOverview();
+#if MACCATALYST
+            EnableLazySettings();
+#endif
             StartBackgroundRefreshLoop();
-            if (NotificationSettings.EnableBackgroundRefresh && !_isMinimizedToTray)
-                await RefreshAllAsync(RefreshPriority.Background);
         }
         catch (Exception ex)
         {
@@ -48,6 +56,10 @@ public partial class MainPage
 
             bool wasHidden = _isMinimizedToTray;
             _isMinimizedToTray = !_platformManager.Current.IsWindowVisible;
+#if WINDOWS
+            if (_tabContentCache.TryGetValue("Workspace", out var view) && view is Views.WorkspaceHomeView home)
+                home.SetWindowHidden(_isMinimizedToTray);
+#endif
             if (_isMinimizedToTray)
                 _refreshCoordinator.CancelBackground();
             else if (wasHidden && _accountsLoaded && NotificationSettings.EnableBackgroundRefresh)
@@ -57,8 +69,14 @@ public partial class MainPage
 
     private void StartBackgroundRefreshLoop()
     {
+        _backgroundRefreshCts?.Cancel();
+        _backgroundRefreshCts?.Dispose();
         _backgroundRefreshCts = new CancellationTokenSource();
         _ = RunBackgroundRefreshLoopAsync(_backgroundRefreshCts.Token);
+#if MACCATALYST
+        if (NotificationSettings.EnableBackgroundRefresh && !DocumentationPreview.Enabled)
+            _ = RunResetRefreshLoopAsync(_backgroundRefreshCts.Token);
+#endif
     }
 
     private async Task RunBackgroundRefreshLoopAsync(CancellationToken token)
@@ -67,9 +85,11 @@ public partial class MainPage
         {
             while (!token.IsCancellationRequested)
             {
-                await Task.Delay(RefreshInterval, token);
+                // Start the interval after the initial refresh commits its timestamps.
+                // Otherwise the first timer tick can see every account as a few seconds too new.
                 if (NotificationSettings.EnableBackgroundRefresh && !_isMinimizedToTray)
                     await RefreshAllAsync(RefreshPriority.Background);
+                await Task.Delay(RefreshInterval, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -91,24 +111,36 @@ public partial class MainPage
         DateTime staleBefore = DateTime.Now - RefreshInterval;
         var accounts = Accounts.Select(account => (Provider: AiProvider.Antigravity, Account: (IRefreshableAccount)account))
             .Concat(CodexAccounts.Select(account => (Provider: AiProvider.Codex, Account: (IRefreshableAccount)account)))
-            .Concat(CursorAccounts.Select(account => (Provider: AiProvider.Cursor, Account: (IRefreshableAccount)account)))
             .Concat(_apiProjects.Accounts.Select(account => (account.Provider, Account: (IRefreshableAccount)account)))
+            .Where(item => ProviderAvailability.Supports(item.Provider))
             .Where(item => priority == RefreshPriority.Manual ||
                 item.Account.last_updated is null || item.Account.last_updated <= staleBefore)
             .ToArray();
 
-        var batchLogin = accounts.Any(item => item.Provider == AiProvider.Antigravity)
+        if (accounts.Length == 0) return;
+#if WINDOWS
+        SessionLog.Record(priority == RefreshPriority.Manual ? SessionEvent.RefreshManual : SessionEvent.RefreshScheduled);
+#endif
+        _refreshCoordinator.OrderFullRefresh(accounts, priority);
+        var batchLogin = accounts.Any(item => item.Provider == AiProvider.Antigravity
+#if MACCATALYST
+            && !AntigravityProfiles.Current.IsLinked(item.Account.id)
+#endif
+        )
             ? AntigravityCliStatus.ReadLoginStatusAsync() : null;
         await Task.WhenAll(accounts.Select(item => RefreshStoredAccountAsync(item.Provider, item.Account, priority, batchLogin)));
+#if WINDOWS
+        SessionLog.Record(SessionEvent.RefreshFinished);
+#endif
     }
 
-    private async Task RefreshStoredAccountAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority, Task<string?>? batchLogin = null)
+    private async Task RefreshStoredAccountAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority, Task<string?>? batchLogin = null, bool reuseServer = false)
     {
         if (_isShuttingDown)
             return;
         try
         {
-            await _refreshCoordinator.Enqueue(CreateRefreshRequest(provider, account, stored: true, batchLogin), priority);
+            await _refreshCoordinator.Enqueue(CreateRefreshRequest(provider, account, stored: true, batchLogin, reuseServer), priority);
         }
         catch (OperationCanceledException)
         {
@@ -131,7 +163,16 @@ public partial class MainPage
         await task;
     }
 
-    private RefreshRequest CreateRefreshRequest(AiProvider provider, IRefreshableAccount account, bool stored, Task<string?>? batchLogin = null)
+    private static bool IsIsolatedAntigravity(CloudAccount account)
+    {
+#if MACCATALYST
+        return AntigravityProfiles.Current.IsLinked(account.id);
+#else
+        return false;
+#endif
+    }
+
+    private RefreshRequest CreateRefreshRequest(AiProvider provider, IRefreshableAccount account, bool stored, Task<string?>? batchLogin = null, bool reuseServer = false)
     {
         var key = new RefreshKey(provider, account.id);
         void Update(RefreshPhase phase, Exception? error)
@@ -145,6 +186,12 @@ public partial class MainPage
                     ? Localization.LocalizationManager.Text("api_projects.refresh_error") : error?.Message ?? string.Empty;
             }
 
+            if (stored && phase == RefreshPhase.Idle) _providerSnapshots.Invalidate(account);
+#if MACCATALYST
+            // A completed request can introduce a nearer reset than the pending timer.
+            if (phase == RefreshPhase.Idle && _resetScheduleChanged.CurrentCount == 0)
+                _resetScheduleChanged.Release();
+#endif
             if (!stored || !ReferenceEquals(FindWorkspaceAccount(provider, account.id), account))
                 return;
             UpdateWorkspaceRefreshState(key.Provider, account, canceled: error is OperationCanceledException);
@@ -164,12 +211,11 @@ public partial class MainPage
         return account switch
         {
             CloudAccount cloud => new(key, token => _googleRadar.UpdateAccountDataAsync(cloud, token, batchLogin),
-                3, TimeSpan.FromSeconds(15), Update),
-            CodexAccount codex => new(key, token => UpdateCodexAccountData(codex, token),
+                3, TimeSpan.FromSeconds(15), Update,
+                IsolatedAntigravity: IsIsolatedAntigravity(cloud)),
+            CodexAccount codex => new(key, token => UpdateCodexAccountData(codex, token, reuseServer),
                 3, TimeSpan.FromSeconds(15), Update, (error, token) => RecoverCodexAsync(codex, error, token),
                 error => error is not CodexCliAuthenticationException && !IsLegacyCodexAuthError(error)),
-            CursorAccount cursor => new(key, token => UpdateCursorAccountData(cursor, token),
-                2, TimeSpan.FromSeconds(10), Update),
             ApiProjectAccount project => new(key, token => _apiProjects.RefreshAsync(project, token),
                 2, TimeSpan.FromSeconds(30), Update, ShouldRetry: error => error is not UnauthorizedAccessException),
             _ => throw new ArgumentException("Unknown account provider.", nameof(account))
@@ -210,7 +256,6 @@ public partial class MainPage
         {
             AiProvider.Antigravity => _accountManager.SaveAccountsAsync(),
             AiProvider.Codex => _codexAccountManager.SaveAccountsAsync(),
-            AiProvider.Cursor => _cursorAccountManager.SaveAccountsAsync(),
             AiProvider.OpenAiApi or AiProvider.GeminiApi => SaveApiProjectsAsync(),
             _ => Task.CompletedTask
         };
@@ -221,7 +266,9 @@ public partial class MainPage
         try
         {
             await _apiProjects.LoadAsync();
+#if WINDOWS
             _apiProjectsLoaded = true;
+#endif
         }
         catch (Exception ex) { Log.Error("Unable to load API projects", ex); }
     }
@@ -236,6 +283,7 @@ public partial class MainPage
         _backgroundRefreshCts?.Cancel();
         _backgroundRefreshCts?.Dispose();
         _backgroundRefreshCts = null;
+        await _codexCli.SetReuseEnabledAsync(false);
         await _accountDigestCoordinator.StopAsync();
 
         await _refreshCoordinator.StopAsync();

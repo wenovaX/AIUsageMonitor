@@ -7,11 +7,35 @@ await Task.Factory.StartNew(RunAsync, CancellationToken.None, TaskCreationOption
 
 static async Task RunAsync()
 {
+    CheckFullRefreshOrder();
     await JoinAndPriorityAsync();
     await StaggerBackgroundAsync();
     await ExclusiveAndShutdownAsync();
     await RetryAfterCleanupAsync();
-    Console.WriteLine("PASS: single-flight join, manual priority, automatic limit, provider idle, exclusive cancellation, shutdown drain, and retry cleanup.");
+    await SerializeAntigravityAsync();
+    await ParallelIsolatedAsync();
+    Console.WriteLine("PASS: single-flight join, manual priority, automatic limit, Mac agy scheduling, provider idle, exclusive cancellation, shutdown drain, and retry cleanup.");
+}
+
+static void CheckFullRefreshOrder()
+{
+    static int[] Order(int agy, int codex, int slots = 2, bool mac = true,
+        RefreshPriority priority = RefreshPriority.Manual)
+    {
+        var jobs = Enumerable.Range(0, agy + codex)
+            .Select(i => (Provider: i < agy ? AiProvider.Antigravity : AiProvider.Codex, Account: i)).ToArray();
+        new RefreshCoordinator(slots, limitAntigravity: mac).OrderFullRefresh(jobs, priority);
+        Check(jobs.All(j => j.Provider == (j.Account < agy ? AiProvider.Antigravity : AiProvider.Codex)),
+            "A provider must stay paired with its original account.");
+        return jobs.Select(j => j.Account).ToArray();
+    }
+
+    Check(Order(4, 7).SequenceEqual(new[] { 0, 4, 5, 1, 2, 3, 6, 7, 8, 9, 10 }),
+        "Stagger the first two agy reads without changing order within a provider.");
+    Check(Order(2, 2).SequenceEqual(new[] { 0, 2, 1, 3 }), "Reserve a short read for the tail.");
+    foreach (var original in new[] { Order(4, 7, 1), Order(4, 7, 3), Order(4, 7, mac: false),
+        Order(4, 7, priority: RefreshPriority.Background), Order(0, 5), Order(1, 5), Order(3, 0), Order(2, 1) })
+        Check(original.SequenceEqual(Enumerable.Range(0, original.Length)), "Unexpected batch reordering.");
 }
 
 static async Task JoinAndPriorityAsync()
@@ -98,6 +122,73 @@ static async Task ExclusiveAndShutdownAsync()
     await Task.WhenAll(exclusive, stopped);
     Check(coordinator.Enqueue(Request("after", _ => Task.CompletedTask), RefreshPriority.Manual).IsCanceled,
         "Shutdown must close admission.");
+}
+
+static async Task SerializeAntigravityAsync()
+{
+    var coordinator = new RefreshCoordinator(2, limitAntigravity: true);
+    var started = Signal();
+    var ranSecond = Signal();
+    var firstKey = new RefreshKey(AiProvider.Antigravity, "first");
+    var first = coordinator.Enqueue(Request("first", async token =>
+    {
+        started.SetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+    }) with { Key = firstKey }, RefreshPriority.Manual);
+    var second = coordinator.Enqueue(Request("second", _ =>
+    {
+        ranSecond.SetResult();
+        return Task.CompletedTask;
+    }) with { Key = new(AiProvider.Antigravity, "second") }, RefreshPriority.Manual);
+    await started.Task;
+    await coordinator.Enqueue(Request("codex", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(!ranSecond.Task.IsCompleted, "Codex must bypass the queued second agy job.");
+    await coordinator.CancelAsync(firstKey);
+    await second;
+    Check(first.IsCanceled && ranSecond.Task.IsCompleted, "Canceling agy must release its slot.");
+}
+
+static async Task ParallelIsolatedAsync()
+{
+    var coordinator = new RefreshCoordinator(4, limitAntigravity: true);
+    var two = Signal();
+    var release = Signal();
+    int active = 0, peak = 0;
+    RefreshRequest Job(string id) => Request(id, async token =>
+    {
+        peak = Math.Max(peak, ++active);
+        if (active == 2) two.TrySetResult();
+        await release.Task.WaitAsync(token);
+        active--;
+    }) with { Key = new(AiProvider.Antigravity, id), IsolatedAntigravity = true };
+    var jobs = Enumerable.Range(1, 4).Select(i =>
+        coordinator.Enqueue(Job(i.ToString()), RefreshPriority.Manual)).ToArray();
+    await two.Task;
+    await coordinator.Enqueue(Request("codex", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(peak == 2, "Only two isolated manual reads may run together.");
+    var background = coordinator.Enqueue(Job("background"), RefreshPriority.Background);
+    await coordinator.Enqueue(Request("bypass", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(peak == 2, "Background work must not overlap manual agy jobs.");
+    release.SetResult();
+    await Task.WhenAll(jobs.Append(background));
+    Check(peak == 2 && active == 0, "All slots should drain.");
+
+    var automatic = Signal();
+    var hold = Signal();
+    var running = coordinator.Enqueue(Job("auto") with
+    {
+        ExecuteAsync = async token =>
+        {
+            automatic.SetResult();
+            await hold.Task.WaitAsync(token);
+        }
+    }, RefreshPriority.Background);
+    await automatic.Task;
+    var manual = coordinator.Enqueue(Job("manual"), RefreshPriority.Manual);
+    await coordinator.Enqueue(Request("unrelated", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(!manual.IsCompleted, "Manual agy must wait for a running background read.");
+    hold.SetResult();
+    await Task.WhenAll(running, manual);
 }
 
 static async Task RetryAfterCleanupAsync()

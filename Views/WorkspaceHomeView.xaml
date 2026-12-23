@@ -4,29 +4,55 @@
                       xmlns:loc="clr-namespace:AIUsageMonitor.Localization"
                       xmlns:views="clr-namespace:AIUsageMonitor.Views"
                       x:Class="AIUsageMonitor.Views.WorkspaceHomeView">
-    <Grid Padding="18,12,18,16" RowDefinitions="Auto,*">
-        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,10" ColumnSpacing="12" MinimumHeightRequest="38">
-            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="9" VerticalOptions="Center">
-                <Label Text="{loc:Loc Key=workspace.title}" FontSize="30" FontAttributes="Bold"
+    <Grid Padding="{OnPlatform Default='16,14,16,12', MacCatalyst='24,22,24,20'}" RowDefinitions="Auto,*">
+        <Grid x:Name="Header" ColumnDefinitions="*,Auto" Margin="{OnPlatform Default='0,0,0,12', MacCatalyst='0,0,0,20'}" ColumnSpacing="12" MinimumHeightRequest="38">
+            <Grid x:Name="WorkspaceTitle" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="9" VerticalOptions="Center">
+                <Label Text="{loc:Loc Key=workspace.title}" FontSize="{OnPlatform Default=26, MacCatalyst=30}" FontAttributes="Bold"
                        TextColor="{DynamicResource TextPrimary}" VerticalOptions="Center" />
                 <BoxView Grid.Column="1" WidthRequest="3" HeightRequest="3" CornerRadius="2"
                          Color="{DynamicResource OutlineStrong}" VerticalOptions="Center" />
-                <Label x:Name="ResultCount" Grid.Column="2" FontSize="11" TextColor="{DynamicResource TextMuted}"
+                <Label x:Name="ResultCount" Grid.Column="2" FontSize="{OnPlatform Default=13, MacCatalyst=14}" TextColor="{DynamicResource TextMuted}"
                        VerticalOptions="Center" LineBreakMode="TailTruncation" MaxLines="1" />
             </Grid>
-            <HorizontalStackLayout x:Name="ToolbarButtons" Grid.Column="1" Spacing="3" VerticalOptions="Center">
-                <Button x:Name="FilterMenuButton" Text="{loc:Loc Key=workspace.filter_menu}" Clicked="OnFilterMenuClicked"
-                        WidthRequest="92" Style="{StaticResource WorkspaceToolbarButtonStyle}" />
-                <Button x:Name="SortMenuButton" Text="{loc:Loc Key=workspace.sort_menu}" Clicked="OnSortMenuClicked"
-                        WidthRequest="63" Style="{StaticResource WorkspaceToolbarButtonStyle}" />
-                <Button x:Name="GroupLayoutButton" Text="{loc:Loc Key=workspace.group_toolbar}"
-                        Clicked="OnGroupLayoutClicked" WidthRequest="70" Style="{StaticResource WorkspaceToolbarButtonStyle}"
-                        ToolTipProperties.Text="{loc:Loc Key=workspace.group_providers}" />
-                <Button x:Name="SearchMenuButton" Text="{loc:Loc Key=workspace.search_menu}" Clicked="OnSearchMenuClicked"
-                        WidthRequest="59" Style="{StaticResource WorkspaceToolbarButtonStyle}"
-                        ToolTipProperties.Text="{loc:Loc Key=workspace.search}" />
-                <Button Text="{loc:Loc Key=dashboard.account_menu}" Clicked="OnAccountMenuClicked"
-                        Margin="6,0,0,0" Style="{StaticResource WorkspaceAccountButtonStyle}" />
+            <HorizontalStackLayout x:Name="ToolbarButtons" Grid.Column="1" Spacing="7"
+                                   HorizontalOptions="End" VerticalOptions="Center">
+                <Border x:Name="SearchField" WidthRequest="214" HeightRequest="{OnPlatform Default=35, MacCatalyst=37}"
+                        BackgroundColor="{DynamicResource SurfaceInset}" Stroke="{DynamicResource Outline}"
+                        StrokeShape="RoundRectangle 10" StrokeThickness="1" Padding="10,0,3,0">
+                    <Grid ColumnDefinitions="17,*,27" ColumnSpacing="3">
+                        <Path Data="M 11.5,6.5 A 5,5 0 1 1 1.5,6.5 A 5,5 0 1 1 11.5,6.5 M 10,10 L 15,15"
+                              WidthRequest="17" HeightRequest="17" VerticalOptions="Center" InputTransparent="True"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.6" StrokeLineCap="Round" />
+                        <Entry x:Name="AccountSearch" Grid.Column="1" Placeholder="{loc:Loc Key=workspace.search_hint}"
+                               BackgroundColor="Transparent" PlaceholderColor="{DynamicResource TextMuted}" TextColor="{DynamicResource TextPrimary}"
+                               FontSize="{OnPlatform Default=13, MacCatalyst=14}" MaxLength="80" MinimumHeightRequest="0" HeightRequest="32"
+                               ReturnType="Search" TextChanged="OnSearchChanged" Completed="OnSearchCompleted"
+                               SemanticProperties.Description="{loc:Loc Key=workspace.search}" />
+                        <Button x:Name="ClearSearch" Grid.Column="2" Text="×" Clicked="OnClearSearchClicked"
+                                Style="{StaticResource WorkspaceToolbarButtonStyle}" WidthRequest="27" HeightRequest="27"
+                                Padding="0" FontSize="16" IsVisible="False"
+                                SemanticProperties.Description="{loc:Loc Key=workspace.clear_search}"
+                                ToolTipProperties.Text="{loc:Loc Key=workspace.clear_search}" />
+                    </Grid>
+                </Border>
+                <Button x:Name="ViewOptionsButton" Clicked="OnViewOptionsClicked" WidthRequest="111"
+                        ToolTipProperties.Text="{loc:Loc Key=workspace.view_hint}"
+                        Style="{StaticResource WorkspaceToolbarButtonStyle}" FontSize="14"
+                        HeightRequest="{OnPlatform Default=35, MacCatalyst=37}" />
+                <Grid WidthRequest="37" HeightRequest="{OnPlatform Default=35, MacCatalyst=37}">
+                    <Button x:Name="RefreshAllButton" Text="↻" Clicked="OnRefreshAllClicked"
+                            Padding="0" FontSize="22" Style="{StaticResource WorkspaceToolbarButtonStyle}"
+                            HeightRequest="{OnPlatform Default=35, MacCatalyst=37}"
+                            SemanticProperties.Description="{loc:Loc Key=dashboard.refresh_all_tooltip}"
+                            ToolTipProperties.Text="{loc:Loc Key=dashboard.refresh_all_tooltip}" />
+                    <ActivityIndicator x:Name="RefreshBusy" Color="{DynamicResource Accent}" IsVisible="False"
+                                       WidthRequest="18" HeightRequest="18" InputTransparent="True" />
+                </Grid>
+                <BoxView WidthRequest="1" HeightRequest="18" VerticalOptions="Center" Margin="2,0,5,0"
+                         Color="{DynamicResource Outline}" />
+                <Button x:Name="AccountMenuButton" Text="{loc:Loc Key=dashboard.account_menu}" Clicked="OnAccountMenuClicked"
+                        HeightRequest="{OnPlatform Default=35, MacCatalyst=37}" FontSize="14" Padding="11,0"
+                        Style="{StaticResource WorkspaceAccountButtonStyle}" />
             </HorizontalStackLayout>
         </Grid>
 
@@ -40,11 +66,11 @@
                             PropertyChanged="OnAccountScrollPropertyChanged">
                     <VerticalStackLayout>
                         <VerticalStackLayout x:Name="AccountSections" Padding="0,3,2,5" Spacing="12" />
-                        <BoxView x:Name="DetailScrollSpacer" HeightRequest="0" Color="Transparent" InputTransparent="True" />
+                        <BoxView x:Name="DetailScrollSpacer" HeightRequest="0" Color="Transparent" BackgroundColor="Transparent" InputTransparent="True" />
                     </VerticalStackLayout>
                 </ScrollView>
                 <Label x:Name="EmptyAccounts" Text="{loc:Loc Key=workspace.accounts_empty}"
-                       FontSize="13" TextColor="{DynamicResource TextSecondary}" VerticalOptions="Center"
+                       FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextSecondary}" VerticalOptions="Center"
                        HorizontalTextAlignment="Center" IsVisible="False" />
             </Grid>
             <Border x:Name="ServiceJumpRail" Grid.Column="1" WidthRequest="34"
@@ -58,7 +84,7 @@
                        AutomationProperties.IsInAccessibleTree="False" />
                 <Grid x:Name="LiveDetailFace">
                 <views:WorkspaceDrawer x:Name="DetailPanel" Stroke="{DynamicResource Outline}" StrokeShape="RoundRectangle 13" StrokeThickness="1"
-                                       Padding="15,11" HeightRequest="146">
+                                       Padding="15,11" HeightRequest="180">
                     <Grid RowDefinitions="36,*" RowSpacing="4">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                             <Grid IsClippedToBounds="True">
@@ -76,7 +102,7 @@
                                            IsVisible="False" />
                                 </Grid>
                                 <Grid x:Name="AliasEditor" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="3" IsVisible="False">
-                                    <Entry x:Name="AliasInput" MaxLength="30" FontSize="14" Style="{StaticResource WorkspaceAliasEntryStyle}"
+                                    <Entry x:Name="AliasInput" MaxLength="30" FontSize="{StaticResource SectionTitleSize}" Style="{StaticResource WorkspaceAliasEntryStyle}"
                                            SemanticProperties.Description="{loc:Loc Key=workspace.alias}"
                                            ToolTipProperties.Text="{loc:Loc Key=workspace.alias_placeholder}"
                                            Placeholder="{loc:Loc Key=workspace.alias_placeholder}" Completed="OnAliasSaveClicked" />
@@ -91,6 +117,11 @@
                                 </Grid>
                             </Grid>
                             <HorizontalStackLayout Grid.Column="1" Spacing="2" VerticalOptions="Center">
+                                <Label x:Name="DetailSubscription" FontSize="{StaticResource CaptionSize}" FontAttributes="Bold"
+                                       VerticalOptions="Center" IsVisible="False" Margin="0,0,8,0" MaxLines="1" />
+                                <Button x:Name="AgyConnect" IsVisible="False" Style="{StaticResource QuietButtonStyle}"
+                                        Padding="9,0" FontSize="14" HeightRequest="32" MinimumHeightRequest="0"
+                                        TextColor="{DynamicResource Accent}" />
                                 <Button x:Name="DetailNotice" Text="!" Clicked="OnDetailNoticeClicked"
                                         Style="{StaticResource WorkspaceDrawerActionStyle}" TextColor="{DynamicResource Warning}"
                                         IsVisible="False" />
@@ -112,20 +143,23 @@
                             </HorizontalStackLayout>
                         </Grid>
                         <Grid x:Name="DetailContent" Grid.Row="1" ColumnDefinitions="1.05*,1,2*" ColumnSpacing="13">
-                            <Grid x:Name="DetailSummary" RowDefinitions="16,18,18" VerticalOptions="Center">
-                                <Label x:Name="DetailEmail" FontSize="11" TextColor="{DynamicResource TextSecondary}"
-                                       MaxLines="1" LineBreakMode="TailTruncation" IsVisible="False" VerticalOptions="Center" />
+                            <Grid x:Name="DetailSummary" RowDefinitions="{OnPlatform Default='16,18,18', MacCatalyst='Auto,Auto,Auto'}" RowSpacing="{OnPlatform Default=0, MacCatalyst=5}" VerticalOptions="Center">
+                                <Label x:Name="DetailEmail" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextSecondary}"
+                                       MaxLines="{OnPlatform Default=1, MacCatalyst=2}" LineBreakMode="{OnPlatform Default=TailTruncation, MacCatalyst=CharacterWrap}" IsVisible="False" VerticalOptions="Center" />
+                                <Button x:Name="AgyMetadata" Grid.Row="1" IsVisible="False" HorizontalOptions="Start"
+                                        Text="{loc:Loc Key=workspace.agy_metadata}" Style="{StaticResource QuietButtonStyle}"
+                                        Padding="0" HeightRequest="26" MinimumHeightRequest="0" FontSize="13" TextColor="{DynamicResource Accent}" />
                                 <HorizontalStackLayout x:Name="DetailCredits" Grid.Row="1" IsVisible="False" Spacing="6" VerticalOptions="Center">
-                                    <Label Text="{loc:Loc Key=workspace.credits}" FontSize="10" TextColor="{DynamicResource TextMuted}" VerticalOptions="Center" />
-                                    <Label x:Name="DetailCreditsValue" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
+                                    <Label Text="{loc:Loc Key=workspace.credits}" FontSize="{StaticResource FinePrintSize}" TextColor="{DynamicResource TextMuted}" VerticalOptions="Center" />
+                                    <Label x:Name="DetailCreditsValue" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
                                 </HorizontalStackLayout>
-                                <Label x:Name="DetailStatus" Grid.Row="2" FontSize="11" TextColor="{DynamicResource Warning}"
+                                <Label x:Name="DetailStatus" Grid.Row="2" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource Warning}"
                                        MaxLines="1" LineBreakMode="TailTruncation" VerticalOptions="Center" />
                             </Grid>
                             <BoxView x:Name="DetailDivider" Grid.Column="1" Color="{DynamicResource Outline}" Margin="0,6" />
                             <Grid x:Name="DetailQuotaPanel" Grid.Column="2" VerticalOptions="Center">
                                 <Grid x:Name="DetailQuotas" />
-                                <ScrollView x:Name="AntigravityDetailsScroll" IsVisible="False" VerticalOptions="Fill" HeightRequest="78">
+                                <ScrollView x:Name="AntigravityDetailsScroll" IsVisible="False" VerticalOptions="Fill" HeightRequest="114">
                                     <VerticalStackLayout x:Name="AntigravityDetailsRows" Spacing="3" />
                                 </ScrollView>
                             </Grid>
@@ -135,7 +169,7 @@
                 </Grid>
             </Grid>
             <Grid x:Name="CardMenuOverlay" Grid.ColumnSpan="2" IsVisible="False">
-                <BoxView Color="Transparent">
+                <BoxView Color="Transparent" BackgroundColor="Transparent">
                     <BoxView.GestureRecognizers>
                         <TapGestureRecognizer Buttons="Primary,Secondary" Tapped="OnCardMenuBackdropTapped" />
                     </BoxView.GestureRecognizers>
@@ -145,34 +179,35 @@
                                       Padding="3" StrokeShape="RoundRectangle 8">
                     <views:WorkspaceMenuButton x:Name="CardMenuRefresh" Text="{loc:Loc Key=workspace.refresh_account}"
                                                Clicked="OnCardMenuRefreshClicked" Style="{StaticResource QuietButtonStyle}"
-                                               FontSize="12" Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
+                                               FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
                 </views:WorkspacePopup>
             </Grid>
         </Grid>
         <Grid x:Name="ViewOptionsOverlay" Grid.Row="1" IsVisible="False" IsClippedToBounds="True">
-            <BoxView Color="Transparent">
+            <BoxView Color="Transparent" BackgroundColor="Transparent">
                 <BoxView.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnViewOptionsBackdropTapped" />
                 </BoxView.GestureRecognizers>
             </BoxView>
-            <views:WorkspacePopup x:Name="ViewOptionsPopup" Style="{StaticResource WorkspacePopupStyle}">
-                <Grid>
-                    <VerticalStackLayout x:Name="ProviderFilters" Spacing="2" IsVisible="False" />
-                    <VerticalStackLayout x:Name="SortOptions" Spacing="2" IsVisible="False" />
-                    <Border x:Name="SearchOptions" BackgroundColor="{DynamicResource SurfaceInset}" StrokeThickness="0"
-                            StrokeShape="RoundRectangle 8" Padding="6,3" IsVisible="False">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
-                            <Entry x:Name="AccountSearch" Placeholder="{loc:Loc Key=workspace.search}"
-                                   BackgroundColor="Transparent" PlaceholderColor="{DynamicResource TextMuted}" TextColor="{DynamicResource TextPrimary}"
-                                   FontSize="13" MaxLength="80" HeightRequest="32" Margin="2,0"
-                                   HorizontalOptions="Fill" TextChanged="OnSearchChanged" Completed="OnSearchCompleted"
-                                   SemanticProperties.Description="{loc:Loc Key=workspace.search}" />
-                            <Button x:Name="ClearSearch" Grid.Column="1" Text="×" Clicked="OnClearSearchClicked"
-                                    WidthRequest="32" Style="{StaticResource WorkspaceToolbarButtonStyle}" IsVisible="False"
-                                    SemanticProperties.Description="{loc:Loc Key=workspace.clear_search}"
-                                    ToolTipProperties.Text="{loc:Loc Key=workspace.clear_search}" />
-                        </Grid>
-                    </Border>
+            <views:WorkspacePopup x:Name="ViewOptionsPopup" Style="{StaticResource WorkspacePopupStyle}"
+                                  WidthRequest="{OnPlatform Default=380, MacCatalyst=416}" Padding="10">
+                <Grid ColumnDefinitions="*,1,*" RowDefinitions="Auto,Auto,1,Auto" ColumnSpacing="10" RowSpacing="7">
+                    <Label Text="{loc:Loc Key=workspace.filter_menu}" TextColor="{DynamicResource TextMuted}"
+                           FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" Margin="10,3,0,0" />
+                    <Label Grid.Column="2" Text="{loc:Loc Key=workspace.sort_menu}" TextColor="{DynamicResource TextMuted}"
+                           FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" Margin="10,3,0,0" />
+                    <BoxView Grid.Column="1" Grid.RowSpan="2" Color="{DynamicResource Outline}" />
+                    <VerticalStackLayout Grid.Row="1" x:Name="ProviderFilters" Spacing="2" />
+                    <VerticalStackLayout Grid.Row="1" Grid.Column="2" x:Name="SortOptions" Spacing="2" />
+                    <BoxView Grid.Row="2" Grid.ColumnSpan="3" Color="{DynamicResource Outline}" />
+                    <VerticalStackLayout Grid.Row="3" x:Name="AccountFilters" Spacing="2" />
+                    <VerticalStackLayout Grid.Row="3" Grid.Column="2" Spacing="2">
+                        <views:WorkspaceMenuButton x:Name="GroupLayoutButton" Text="{loc:Loc Key=workspace.group_providers}"
+                                                   Clicked="OnGroupLayoutClicked" Style="{StaticResource WorkspaceMenuButtonStyle}" />
+                        <views:WorkspaceMenuButton x:Name="ResetViewButton" Text="{loc:Loc Key=workspace.view_reset}"
+                                                   Clicked="OnResetViewClicked" Style="{StaticResource WorkspaceMenuButtonStyle}"
+                                                   TextColor="{DynamicResource TextSecondary}" />
+                    </VerticalStackLayout>
                 </Grid>
             </views:WorkspacePopup>
         </Grid>

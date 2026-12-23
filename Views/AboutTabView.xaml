@@ -2,6 +2,7 @@
 <views:MainPageTabView xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:loc="clr-namespace:AIUsageMonitor.Localization"
+             xmlns:services="clr-namespace:AIUsageMonitor.Services"
              xmlns:local="clr-namespace:AIUsageMonitor"
              xmlns:views="clr-namespace:AIUsageMonitor.Views"
              x:Class="AIUsageMonitor.Views.AboutTabView" x:Name="TabRoot" x:DataType="local:MainPage">
@@ -10,27 +11,27 @@
                 <!-- Title -->
                 <VerticalStackLayout Spacing="4">
                     <Label Text="AIUsageMonitor" FontSize="28" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                    <Label Text="{Binding AboutVersionLabel}" FontSize="12" TextColor="{DynamicResource TextMuted}" />
-                    <Label Text="{loc:Loc Key=about.description}" FontSize="13" TextColor="{DynamicResource TextSecondary}" />
+                    <Label Text="{Binding AboutVersionLabel}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextMuted}" />
+                    <Label Text="{OnPlatform Default={loc:Loc Key=about.description}, MacCatalyst={loc:Loc Key=about.codex_mac}}" FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextSecondary}" />
                 </VerticalStackLayout>
 
                 <BoxView HeightRequest="1" BackgroundColor="{DynamicResource Outline}" />
 
                 <!-- Getting Started -->
                 <VerticalStackLayout Spacing="10">
-                    <Label Text="{loc:Loc Key=about.getting_started}" FontSize="11" FontAttributes="Bold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" />
+                    <Label Text="{loc:Loc Key=about.getting_started}" FontSize="{StaticResource CaptionSize}" FontAttributes="Bold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" />
                     <Label Text="{loc:Loc Key=about.getting_started_detail}"
-                           FontSize="13" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5" />
+                           FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5" />
                 </VerticalStackLayout>
 
                 <!-- Antigravity Setup -->
-                <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="16">
+                <Border IsVisible="{x:Static services:ProviderAvailability.Antigravity}" BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="16">
                     <VerticalStackLayout Spacing="8">
                         <HorizontalStackLayout Spacing="8">
                             <Label Text="✦" FontSize="18" FontAttributes="Bold" TextColor="{DynamicResource AntigravityAccent}" VerticalOptions="Center" />
                             <Label Text="{loc:Loc Key=about.antigravity}" FontSize="15" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
                         </HorizontalStackLayout>
-                        <Label FontSize="12" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
+                        <Label FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
                                Text="{loc:Loc Key=about.antigravity_steps}" />
                     </VerticalStackLayout>
                 </Border>
@@ -42,11 +43,11 @@
                             <Label Text="&gt;_" FontSize="18" FontAttributes="Bold" TextColor="{DynamicResource CodexAccent}" VerticalOptions="Center" />
                             <Label Text="{loc:Loc Key=about.codex}" FontSize="15" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
                         </HorizontalStackLayout>
-                        <Label FontSize="12" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
+                        <Label FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
                                Text="{loc:Loc Key=about.codex_steps}" />
                         <HorizontalStackLayout Spacing="4" Margin="0,4,0,0">
-                            <Label Text="→" FontSize="12" TextColor="{DynamicResource Info}" VerticalOptions="Center" />
-                            <Label Text="https://openai.com/codex" FontSize="11" Style="{StaticResource LinkLabelStyle}" VerticalOptions="Center" ToolTipProperties.Text="{loc:Loc Key=about.open_codex_website}">
+                            <Label Text="→" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource Info}" VerticalOptions="Center" />
+                            <Label Text="https://openai.com/codex" FontSize="{StaticResource CaptionSize}" Style="{StaticResource LinkLabelStyle}" VerticalOptions="Center" ToolTipProperties.Text="{loc:Loc Key=about.open_codex_website}">
                                 <Label.GestureRecognizers>
                                     <TapGestureRecognizer Tapped="OnOpenCodexSiteClicked" />
                                 </Label.GestureRecognizers>
@@ -55,21 +56,12 @@
                     </VerticalStackLayout>
                 </Border>
 
-                <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="16">
-                    <VerticalStackLayout Spacing="8">
-                        <HorizontalStackLayout Spacing="8">
-                            <Label Text="◈" FontSize="18" FontAttributes="Bold" TextColor="{DynamicResource CursorAccent}" VerticalOptions="Center" />
-                            <Label Text="Cursor" FontSize="15" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
-                        </HorizontalStackLayout>
-                        <Label Text="{loc:Loc Key=about.cursor_steps}" FontSize="12" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5" />
-                    </VerticalStackLayout>
-                </Border>
 
                 <Border BackgroundColor="{DynamicResource InfoPanel}" StrokeShape="RoundRectangle 8" StrokeThickness="0" Padding="14">
                     <VerticalStackLayout Spacing="6">
-                        <Label Text="{loc:Loc Key=about.tips}" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource Info}" />
-                        <Label FontSize="11" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
-                               Text="{loc:Loc Key=about.tips_detail}" />
+                        <Label Text="{loc:Loc Key=about.tips}" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource Info}" />
+                        <Label FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
+                               Text="{OnPlatform Default={loc:Loc Key=about.tips_detail}, MacCatalyst={loc:Loc Key=about.tips_mac}}" />
                     </VerticalStackLayout>
                 </Border>
 

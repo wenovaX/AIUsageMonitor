@@ -76,6 +76,21 @@ public class AccountManagerService
         }
     }
 
+#if MACCATALYST
+    // A new agy-only account has no app-managed Google tokens. Publish the card
+    // only after its ID is durable, so a write failure can discard the new home.
+    internal async Task AddCliAccountAsync(CloudAccount account)
+    {
+        await _saveSemaphore.WaitAsync();
+        try
+        {
+            await JsonFileUtility.WriteAsync(_filePath, Accounts.Append(account).ToList());
+            Accounts.Add(account);
+        }
+        finally { _saveSemaphore.Release(); }
+    }
+#endif
+
     /// <summary>
     /// Saves all current Google/Gemini accounts to local storage and updates secure token storage.
     /// </summary>
@@ -167,8 +182,21 @@ public class AccountManagerService
     }
 
     /// <summary>
-    /// Removes a specific Google/Gemini account from local storage and deletes its secure tokens.
+    /// Removes a specific Google/Gemini account from the saved list.
     /// </summary>
+#if MACCATALYST
+    internal async Task RemoveAccountEntryAsync(string accountId)
+    {
+        await _saveSemaphore.WaitAsync();
+        try
+        {
+            var account = Accounts.Single(a => a.id == accountId);
+            await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).ToList());
+            Accounts.Remove(account);
+        }
+        finally { _saveSemaphore.Release(); }
+    }
+#else
     public async Task RemoveAccountAsync(string accountId)
     {
         var acc = Accounts.FirstOrDefault(a => a.id == accountId);
@@ -179,6 +207,7 @@ public class AccountManagerService
             await SaveAccountsAsync();
         }
     }
+#endif
 
     /// <summary>
     /// Imports Google/Gemini accounts from a JSON file at the specified path.

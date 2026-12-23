@@ -9,7 +9,13 @@ $root = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $buildRoot = Join-Path $root 'build'
 $paths = [System.Collections.Generic.List[string]]::new()
 
-if ($Target -in @('Cache', 'All')) {
+if ($IsMacOS -and $Target -in @('Cache', 'All')) {
+    $preview = if ($WhatIfPreference) { @('--dry-run') } else { @() }
+    if ($WhatIfPreference -or $PSCmdlet.ShouldProcess((Join-Path $buildRoot 'temp'), 'Remove Mac build cache')) {
+        & python3 (Join-Path $root 'clean-build-mac.py') @preview
+        if ($LASTEXITCODE -ne 0) { throw 'Mac cache cleanup failed.' }
+    }
+} elseif ($Target -in @('Cache', 'All')) {
     foreach ($name in @('build/development', 'build/temp', 'bin', 'obj', 'tempbin', 'tempobj', '.vs')) {
         $paths.Add((Join-Path $root $name))
     }

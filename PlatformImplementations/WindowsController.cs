@@ -74,6 +74,7 @@ public class WindowsController : BasePlatformController
             app.RequestedThemeChanged += OnRequestedThemeChanged;
         window.Destroying += (_, _) =>
         {
+            SessionLog.Record(SessionEvent.WindowDestroyed);
             if (app is not null)
                 app.RequestedThemeChanged -= OnRequestedThemeChanged;
             try
@@ -87,6 +88,7 @@ public class WindowsController : BasePlatformController
             }
             catch (Exception ex)
             {
+                SessionLog.Record(SessionEvent.ShutdownFailed, ex);
                 Debug.WriteLine($"Window destroy cleanup failed: {ex.Message}");
             }
         };
@@ -143,12 +145,15 @@ public class WindowsController : BasePlatformController
 #endif
     }
 
-    public override void ExitApplication()
+    public override void ExitApplication() => ExitApplication(SessionEvent.TrayExit);
+
+    private void ExitApplication(SessionEvent reason)
     {
         if (_isExiting)
             return;
 
         _isExiting = true;
+        SessionLog.Record(reason);
         MainThread.BeginInvokeOnMainThread(async () =>
         {
             try
@@ -160,6 +165,7 @@ public class WindowsController : BasePlatformController
             }
             catch (Exception ex)
             {
+                SessionLog.Record(SessionEvent.ShutdownFailed, ex);
                 Debug.WriteLine($"Application quit failed: {ex.Message}");
             }
             finally
@@ -199,6 +205,7 @@ public class WindowsController : BasePlatformController
 
         appWindow.Closing -= OnAppWindowClosing;
         appWindow.Closing += OnAppWindowClosing;
+        SessionLog.Record(SessionEvent.WindowReady);
 
         EnsureTrayIconInitialized();
     }
@@ -247,7 +254,7 @@ public class WindowsController : BasePlatformController
                 else
                 {
                     args.Cancel = true;
-                    ExitApplication();
+                    ExitApplication(SessionEvent.WindowExit);
                 }
 
                 return;
@@ -308,7 +315,7 @@ public class WindowsController : BasePlatformController
                         SetMinimizeToTray(false);
                     }
 
-                    ExitApplication();
+                    ExitApplication(SessionEvent.WindowExit);
                 }
             }
             finally
@@ -318,6 +325,7 @@ public class WindowsController : BasePlatformController
         }
         catch (Exception ex)
         {
+            SessionLog.Record(SessionEvent.CloseFailed, ex);
             Debug.WriteLine($"Window closing failed: {ex.Message}");
             if (!_isExiting)
             {
@@ -477,6 +485,9 @@ public class WindowsController : BasePlatformController
     {
         switch (message)
         {
+            case 0x0016 when wParam != IntPtr.Zero: // WM_ENDSESSION, confirmed logoff or shutdown
+                SessionLog.Record(SessionEvent.SystemSessionEnding);
+                break;
             case WmEnterSizeMove:
                 _isResizeMoveActive = true;
                 break;

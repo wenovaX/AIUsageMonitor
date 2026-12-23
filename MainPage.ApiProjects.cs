@@ -1,4 +1,3 @@
-using System.Globalization;
 using AIUsageMonitor.Localization;
 using AIUsageMonitor.Services;
 #if WINDOWS
@@ -9,39 +8,10 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
+#if WINDOWS
     private bool _isConnectingApiProject;
     private bool _apiProjectsLoaded;
-
-    private IEnumerable<ProviderAccount> ReadApiProjects()
-    {
-        var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-        foreach (var (account, index) in _apiProjects.Accounts.Select((account, index) => (account, index)))
-        {
-            var snapshot = account.Snapshot;
-            bool openAi = account.Provider == AiProvider.OpenAiApi;
-            string requests = snapshot?.Requests?.ToString("N0", culture) ?? "—";
-            string cost = snapshot?.Cost is { } total ? $"{total.ToString("N2", culture)} {snapshot.Currency}" : "—";
-            string updated = account.last_updated?.ToString("g", culture) ?? "—";
-            bool geminiKey = account.GeminiKeyFingerprint is not null;
-            var metrics = geminiKey
-                ? new ApiCardMetrics(LocalizationManager.Text("api_projects.listed_models"),
-                    snapshot?.GeminiModels?.Length.ToString("N0", culture) ?? "—",
-                    LocalizationManager.Text("api_projects.updated"), updated)
-                : openAi
-                ? new ApiCardMetrics(LocalizationManager.Text("api_projects.month_cost"), cost,
-                    LocalizationManager.Text("api_projects.month_requests"), requests)
-                : new ApiCardMetrics(LocalizationManager.Text("api_projects.day_requests"), requests,
-                    LocalizationManager.Text("api_projects.updated"), updated);
-            yield return new ProviderAccount(account.Provider, account.id,
-                IsAnonymousMode ? LocalizationManager.Format("api_projects.anonymous", index + 1) : ApiProjectName(account),
-                account.HasError, account.last_updated, [], Email: IsAnonymousMode || geminiKey ? null : account.ProjectId,
-                IsRefreshing: account.IsRefreshing, IsRefreshQueued: account.IsRefreshQueued,
-                Notice: ApiProjectNotice(account, updated), ApiMetrics: metrics);
-        }
-    }
-
-    private static string ApiProjectName(ApiProjectAccount account) =>
-        account.GeminiKeyFingerprint is null ? account.ProjectId : account.Provider.Label();
+#endif
 
     private async Task ShowApiProjectNoticeAsync(ProviderAccount snapshot)
     {
@@ -65,34 +35,6 @@ public partial class MainPage
         }
 #endif
         await DisplayAlertAsync(snapshot.Provider.Label(), notice, LocalizationManager.Text("common.ok"));
-    }
-
-    private static string ApiProjectNotice(ApiProjectAccount account, string updated)
-    {
-        var lines = new List<string>();
-        if (account.HasError)
-            lines.Add(account.LastErrorMessage);
-        lines.Add(LocalizationManager.Format("api_projects.updated_at", updated));
-        if (account.Snapshot is { Partial: true })
-            lines.Add(LocalizationManager.Text("api_projects.partial"));
-        if (account.GeminiKeyFingerprint is not null)
-        {
-            lines.Add(LocalizationManager.Text("api_projects.gemini_metadata_only"));
-            if (account.Snapshot?.GeminiModels is { Length: > 0 } names)
-            {
-                lines.Add("");
-                lines.AddRange(names);
-            }
-        }
-        if (account.Snapshot?.Models is { Count: > 0 } models)
-        {
-            lines.Add("");
-            lines.Add(LocalizationManager.Text("api_projects.by_model"));
-            var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-            lines.AddRange(models.OrderByDescending(model => model.Value)
-                .Select(model => $"{model.Key}  {model.Value.ToString("N0", culture)}"));
-        }
-        return string.Join(Environment.NewLine, lines);
     }
 
     private async Task ConnectApiProjectAsync(AiProvider provider)
@@ -186,7 +128,7 @@ public partial class MainPage
 
     private Task RemoveApiProjectAsync(AiProvider provider, string id) => RemoveAccountWithConfirmationAsync(
         id, _apiProjects.Accounts.Where(account => account.Provider == provider),
-        account => account.id, ApiProjectName, _ => string.Empty, provider, async _ =>
+        account => account.id, ProviderAccountCatalog.ApiProjectName, _ => string.Empty, provider, async _ =>
         {
             if (_apiProjects.Accounts.FirstOrDefault(account => account.id == id && account.Provider == provider) is not { } account)
                 return;
@@ -211,6 +153,7 @@ public partial class MainPage
             {
                 account.HasError = true;
                 account.LastErrorMessage = LocalizationManager.Text("api_projects.save_error");
+                _providerSnapshots.Invalidate(account);
             }
             UpdateWorkspaceOverview();
         }

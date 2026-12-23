@@ -5,7 +5,7 @@
 ## Stack
 
 .NET 10 · .NET MAUI · Windows / WinUI 3<br>
-H.NotifyIcon for the tray, SQLite for Cursor's local status database.
+H.NotifyIcon for the tray.
 
 ## Architecture
 
@@ -14,9 +14,9 @@ H.NotifyIcon for the tray, SQLite for Cursor's local status database.
 | Startup and DI | `MauiProgram.cs`, `MainPage.xaml.cs` |
 | Account workflow | `MainPage.Workspace.cs`, `MainPage.ApiProjects.cs`, `AccountFileService` |
 | Refresh queue | `MainPage.Refresh.cs`, `RefreshCoordinator` |
-| Provider access | `GoogleApiService`, `GoogleRadarService`, `AntigravityCliStatus`, `CodexCliService`, `CursorApiService`, `ApiProjectUsageService` |
+| Provider access | `GoogleApiService`, `GoogleRadarService`, `AntigravityCliStatus`, `CodexCliService`, `ApiProjectUsageService` |
 | Account storage | `*AccountManagerService`, `TokenStorageService`, `AppDataPaths` |
-| Workspace model | `ProviderAccountCatalog`, `ProviderQuotaSummary`, `WorkspaceHomeViewModel` |
+| Workspace model | `ProviderSnapshots`, `ProviderAccountCatalog`, `QuotaPolicy`, `ProviderQuotaSummary`, `WorkspaceHomeViewModel` |
 | UI | `WorkspaceHomeView`, `WorkspaceGaugeTile`, `WorkspaceGaugeDrawable`, `AppPalette` |
 | Notifications | `AccountDigestCoordinator`, `NotificationService` |
 
@@ -24,13 +24,17 @@ Services live for the app lifetime.<br>
 Workspace views and their ViewModel belong to the window.<br>
 Keep UI state local, reuse the shared gauge, and preserve control positions during refresh or detail transitions.
 
+Windows and macOS reuse unchanged account snapshots.<br>
+Call `Invalidate(account)` when quota data changes and `Clear()` when the account list changes.<br>
+Windows uses one timer for visible gauge animations. Hiding the workspace pauses this timer and the reset countdown.
+
 ## Usage and refresh
 
 - Antigravity reads account limits from the Google API.<br>
   CLI quota applies only when the CLI login matches the monitored account.<br>
   Merge results by group and time window.
 - The Gemini card uses 5-hour and weekly windows when reported.<br>
-  Keep unknown periods and other model data in the detail view.<br>
+  If a free account reports no period, show its Gemini allowance as weekly.<br>
   Preserve valid cached data when no usable quota arrives.
 - Codex reads account identity and limits through its account-specific CLI profile.<br>
   The legacy HTTP path supports older accounts.
@@ -46,7 +50,6 @@ Keep UI state local, reuse the shared gauge, and preserve control positions duri
 userdata/data/
   accounts.json
   codex_accounts.json
-  cursor_accounts.json
   api-projects.json
   account_aliases.json
   tokens.json
@@ -61,6 +64,17 @@ userdata/data/
 - Local encryption helps prevent accidental exposure.<br>
   Protect the OS account and the entire `userdata` directory.
 - Exclude private notes, credentials, logs, runtime files, and build outputs from Git and release packages.
+
+### Windows session logs
+
+The app keeps the last 10 runs in `userdata/diagnostics/`.<br>
+Only UTC timestamps, build IDs, fixed events, exit and error codes, and numeric app frame locations are recorded.<br>
+Logs omit account details, paths, exception messages, and response bodies.
+
+- `active.log` tracks the current run.
+- `exit.log` records a process exit. Window and tray exit requests have separate events.
+- `fault.log` records an observed unhandled exception followed by process exit.
+- `unknown.log` marks an unfinished session found on the next launch. It cannot distinguish a forced stop from a crash.
 
 ## Build and clean
 
@@ -87,6 +101,7 @@ Before submission, adapt runtime data paths for the packaged app and verify the 
 ./clean-build.ps1 -Target Legacy -WhatIf
 dotnet run --project tests/Localization.Tests/Localization.Tests.csproj -c Release
 dotnet run --project tests/RefreshCoordinator.Tests/RefreshCoordinator.Tests.csproj -c Release
+dotnet run --project tests/SessionLog.Tests -c Release
 ```
 
 Use `Device`, `Store`, or `All` to clean those output folders.<br>

@@ -4,6 +4,9 @@ using System.Text.Json.Serialization;
 
 namespace AIUsageMonitor.Services;
 
+[JsonSerializable(typeof(CodexApiService.CodexUsageResponse))]
+internal partial class CodexUsageJson : JsonSerializerContext;
+
 public class CodexApiService
 {
 	private const string UsageEndpoint = "https://chatgpt.com/backend-api/wham/usage";
@@ -20,6 +23,9 @@ public class CodexApiService
 	{
 		[JsonPropertyName("account_id")]
 		public string AccountId { get; set; } = "";
+
+		[JsonIgnore]
+		public DateTimeOffset? SubscriptionUntil { get; set; }
 
 		[JsonPropertyName("plan_type")]
 		public string PlanType { get; set; } = "";
@@ -117,7 +123,7 @@ public class CodexApiService
 				Log.Info($"[RAW USAGE JSON]\n{FormatJsonForDiagnostics(json)}");
 			}
 
-			return JsonSerializer.Deserialize<CodexUsageResponse>(json);
+			return JsonSerializer.Deserialize(json, CodexUsageJson.Default.CodexUsageResponse);
 		}
 		catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
 		{
@@ -131,9 +137,10 @@ public class CodexApiService
 		try
 		{
 			using var document = JsonDocument.Parse(json);
-			return JsonSerializer.Serialize(
-				document.RootElement,
-				new JsonSerializerOptions { WriteIndented = true });
+			using var stream = new MemoryStream();
+			using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+				document.RootElement.WriteTo(writer);
+			return System.Text.Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
 		}
 		catch
 		{
@@ -161,7 +168,7 @@ public class CodexApiService
 	public static string FormatWindowName(int windowSeconds)
 	{
 		if (windowSeconds <= 0) return LocalizationManager.Text("codex.usage_limit");
-		if (windowSeconds == 604800) return "Weekly";
+		if (windowSeconds == QuotaWindows.WeeklyWindow) return "Weekly";
 		if (windowSeconds % 86400 == 0) return LocalizationManager.Format("codex.window_days", windowSeconds / 86400);
 		if (windowSeconds % 3600 == 0) return $"{windowSeconds / 3600}h";
 		if (windowSeconds % 60 == 0) return $"{windowSeconds / 60}m";

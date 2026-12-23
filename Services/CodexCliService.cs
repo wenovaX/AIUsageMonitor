@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AIUsageMonitor.Localization;
 using static AIUsageMonitor.Services.CodexApiService;
 
@@ -13,6 +14,10 @@ internal sealed class CodexCliService
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _profileLocks = new();
     private string? _executablePath;
 
+    public CodexCliService() { }
+
+    internal CodexCliService(string executablePath) => _executablePath = executablePath;
+
     public async Task<Identity> LoginAsync(Guid profileId, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -21,9 +26,19 @@ internal sealed class CodexCliService
         {
             return await WithProfileLockAsync(profileId, async () =>
             {
-                Directory.CreateDirectory(GetProfileDirectory(profileId));
-                await RunCommandAsync(profileId, "login", timeout.Token);
-                return await WithServerAsync(profileId, server => ReadIdentityAsync(server), timeout.Token);
+                CreateProfileDirectory(profileId);
+                var auth = Path.Combine(GetProfileDirectory(profileId), "auth.json");
+                var previous = File.GetLastWriteTimeUtc(auth);
+                int exitCode = await RunCommandAsync(profileId, "login", timeout.Token);
+                if (exitCode == 0)
+                    return await WithServerAsync(profileId, server => ReadIdentityAsync(server), timeout.Token);
+
+                // A repeated browser callback can fail after the first one saved a valid session.
+                // Never accept stale credentials left by an earlier login attempt.
+                timeout.Token.ThrowIfCancellationRequested();
+                if (!File.Exists(auth) || File.GetLastWriteTimeUtc(auth) == previous)
+                    throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_login_failed"));
+                return await VerifySavedLoginAsync(profileId, timeout.Token);
             }, timeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -32,7 +47,21 @@ internal sealed class CodexCliService
         }
     }
 
-    public async Task<CodexUsageResponse> ReadUsageAsync(Guid profileId, string expectedEmail, CancellationToken cancellationToken = default)
+    private async Task<Identity> VerifySavedLoginAsync(Guid profileId, CancellationToken token)
+    {
+        using var check = CancellationTokenSource.CreateLinkedTokenSource(token);
+        check.CancelAfter(TimeSpan.FromSeconds(12));
+        return await WithServerAsync(profileId, async server =>
+        {
+            var identity = await ReadIdentityAsync(server);
+            var result = await server.RequestAsync("account/rateLimits/read");
+            if (Property(result, "rateLimits").ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_login_failed"));
+            return identity;
+        }, check.Token);
+    }
+
+    public async Task<CodexUsageResponse> ReadUsageAsync(Guid profileId, string expectedEmail, CancellationToken cancellationToken = default, bool reuseServer = false)
     {
         if (!Directory.Exists(GetProfileDirectory(profileId)))
             throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
@@ -49,20 +78,22 @@ internal sealed class CodexCliService
                 JsonElement response;
                 try
                 {
-                    response = await server.RequestAsync("account/rateLimits/read", new { });
+                    response = await server.RequestAsync("account/rateLimits/read");
                 }
                 catch (CodexCliAuthenticationException)
                 {
                     identity = await ReadIdentityAsync(server, refreshToken: true);
                     RequireEmail(identity, expectedEmail);
-                    response = await server.RequestAsync("account/rateLimits/read", new { });
+                    response = await server.RequestAsync("account/rateLimits/read");
                 }
                 var limits = Property(response, "rateLimits");
                 var credits = Property(limits, "credits");
                 var balance = Property(credits, "balance");
+                string plan = String(limits, "planType") ?? identity.Plan;
                 return new CodexUsageResponse
                 {
-                    PlanType = String(limits, "planType") ?? identity.Plan,
+                    PlanType = plan,
+                    SubscriptionUntil = await ReadSubscriptionUntilAsync(profileId, identity.Email, plan, timeout.Token),
                     RateLimit = new RateLimitDetails
                     {
                         PrimaryWindow = ReadWindow(Property(limits, "primary")),
@@ -75,7 +106,7 @@ internal sealed class CodexCliService
                         Balance = balance.ValueKind is JsonValueKind.String or JsonValueKind.Number ? balance : null
                     } : null
                 };
-            }, timeout.Token), timeout.Token);
+            }, timeout.Token, reuseServer), timeout.Token, reuseServer);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -83,17 +114,61 @@ internal sealed class CodexCliService
         }
     }
 
+    // Optional display hint from the CLI's own cached ID token. Never use these
+    // unverified claims for authentication, entitlement or billing decisions.
+    internal static async Task<DateTimeOffset?> ReadSubscriptionUntilAsync(
+        Guid profileId, string? email, string? plan, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(plan) ||
+            plan.Equals("free", StringComparison.OrdinalIgnoreCase)) return null;
+
+        try
+        {
+            var file = new FileInfo(Path.Combine(GetProfileDirectory(profileId), "auth.json"));
+            if (!file.Exists || file.LinkTarget != null || file.Length > 256 * 1024) return null;
+            using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var auth = await JsonDocument.ParseAsync(stream, cancellationToken: token).ConfigureAwait(false);
+            var tokens = Property(auth.RootElement, "tokens");
+            string? id = String(tokens, "account_id");
+            var parts = String(tokens, "id_token")?.Split('.', 3);
+            if (string.IsNullOrEmpty(id) || parts is not { Length: 3 } ||
+                parts[0].Length == 0 || parts[2].Length == 0 || parts[2].Contains('.')) return null;
+
+            using var payload = JsonDocument.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(parts[1]));
+            var claims = Property(payload.RootElement, "https://api.openai.com/auth");
+            if (!email.Equals(String(payload.RootElement, "email"), StringComparison.OrdinalIgnoreCase) ||
+                id != String(claims, "chatgpt_account_id") ||
+                !plan.Equals(String(claims, "chatgpt_plan_type"), StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var value = Property(claims, "chatgpt_subscription_active_until");
+            return value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out var end) &&
+                end > DateTimeOffset.UtcNow ? end : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException)
+        {
+            // Missing or partially rewritten credentials must not break usage refresh.
+            return null;
+        }
+    }
+
+    internal Task DeleteLocalProfileAsync(Guid profileId) =>
+        WithProfileLockAsync(profileId, async () =>
+        {
+            await Task.Run(() => LocalAppData.DeleteProfile(profileId));
+            return true;
+        }, CancellationToken.None);
+
     public async Task LogoutAsync(Guid profileId)
     {
-        if (!Directory.Exists(GetProfileDirectory(profileId)))
-            return;
-
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
             await WithProfileLockAsync(profileId, async () =>
             {
-                await RunCommandAsync(profileId, "logout", timeout.Token);
+                if (Directory.Exists(GetProfileDirectory(profileId)) &&
+                    await RunCommandAsync(profileId, "logout", timeout.Token) != 0)
+                    throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_command"));
                 return true;
             }, timeout.Token);
         }
@@ -103,15 +178,26 @@ internal sealed class CodexCliService
         }
     }
 
-    private static string GetProfileDirectory(Guid profileId) =>
-        Path.Combine(AppDataPaths.DataDirectory, "codex-profiles", profileId.ToString("N"));
+    private static void CreateProfileDirectory(Guid profileId)
+    {
+        var path = GetProfileDirectory(profileId);
+        if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS())
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        else
+            Directory.CreateDirectory(path);
+    }
 
-    private async Task<T> WithProfileLockAsync<T>(Guid profileId, Func<Task<T>> action, CancellationToken token)
+    private static string GetProfileDirectory(Guid profileId) =>
+        LocalAppData.ProfileDirectory(profileId);
+
+    private async Task<T> WithProfileLockAsync<T>(Guid profileId, Func<Task<T>> action, CancellationToken token, bool reuseServer = false)
     {
         var gate = _profileLocks.GetOrAdd(profileId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(token);
         try
         {
+            if (!reuseServer && TakeIdle(profileId) is { } idle)
+                await idle.Server.DisposeAsync();
             return await action();
         }
         finally
@@ -128,7 +214,7 @@ internal sealed class CodexCliService
 
     private static async Task<Identity> ReadIdentityAsync(Server server, bool refreshToken = false)
     {
-        var response = await server.RequestAsync("account/read", new { refreshToken });
+        var response = await server.RequestAsync("account/read", new JsonObject { ["refreshToken"] = refreshToken });
         var account = Property(response, "account");
         var email = String(account, "email");
         if (String(account, "type") != "chatgpt" || string.IsNullOrWhiteSpace(email))
@@ -163,26 +249,112 @@ internal sealed class CodexCliService
     private static string? String(JsonElement value, string name) =>
         Property(value, name) is { ValueKind: JsonValueKind.String } property ? property.GetString() : null;
 
-    private async Task<T> WithServerAsync<T>(Guid profileId, Func<Server, Task<T>> action, CancellationToken token)
+    // Keep at most one idle server for repeat clicks. The profile gate owns
+    // the process throughout a request, including eviction and shutdown.
+    private sealed record Idle(Guid Profile, Server Server, DateTime AuthModified);
+    private readonly object _idleLock = new();
+    private Idle? _idle;
+    private bool _reuseEnabled = true;
+    private static readonly TimeSpan IdleLifetime = TimeSpan.FromSeconds(10);
+
+    private Idle? TakeIdle(Guid profile, Idle? expected = null)
     {
-        using var process = Start(profileId, "app-server", "--listen", "stdio://");
-        try
+        lock (_idleLock)
         {
-            var server = new Server(process, token);
-            await server.RequestAsync("initialize", new
-            {
-                clientInfo = new { name = "ai_usage_monitor", title = "AIUsageMonitor", version = AppRelease.Version }
-            });
-            await server.SendAsync("""{"method":"initialized"}""");
-            return await action(server);
-        }
-        finally
-        {
-            await StopAsync(process);
+            if (_idle is not { } idle || idle.Profile != profile ||
+                (expected != null && !ReferenceEquals(expected, idle)))
+                return null;
+            _idle = null;
+            return idle;
         }
     }
 
-    private async Task RunCommandAsync(Guid profileId, string command, CancellationToken token)
+    internal Task SetReuseEnabledAsync(bool enabled)
+    {
+        Idle? idle;
+        lock (_idleLock)
+        {
+            _reuseEnabled = enabled;
+            idle = _idle;
+        }
+        return !enabled && idle != null ? EvictAsync(idle) : Task.CompletedTask;
+    }
+
+    private async Task EvictAsync(Idle idle)
+    {
+        try
+        {
+            await WithProfileLockAsync(idle.Profile, async () =>
+            {
+                if (TakeIdle(idle.Profile, idle) != null)
+                    await idle.Server.DisposeAsync();
+                return true;
+            }, CancellationToken.None, reuseServer: true);
+        }
+        catch (Exception ex) { Log.Error("Could not stop idle Codex server", ex); }
+    }
+
+    private async Task ExpireAsync(Idle idle)
+    {
+        await Task.Delay(IdleLifetime);
+        await EvictAsync(idle);
+    }
+
+    private async Task<T> WithServerAsync<T>(Guid profileId, Func<Server, Task<T>> action,
+        CancellationToken token, bool reuseServer = false)
+    {
+        var auth = Path.Combine(GetProfileDirectory(profileId), "auth.json");
+        var cached = reuseServer ? TakeIdle(profileId) : null;
+        Server? server = cached?.Server;
+        try
+        {
+            if (cached != null && (cached.Server.HasExited || !File.Exists(auth) ||
+                File.GetLastWriteTimeUtc(auth) != cached.AuthModified))
+            {
+                server = null;
+                await cached.Server.DisposeAsync();
+            }
+
+            if (server == null)
+            {
+                server = new Server(Start(profileId, "app-server", "--listen", "stdio://")) { Token = token };
+                await server.RequestAsync("initialize", new JsonObject
+                {
+                    ["clientInfo"] = new JsonObject
+                    {
+                        ["name"] = "ai_usage_monitor", ["title"] = "AIUsageMonitor", ["version"] = AppRelease.Version
+                    }
+                });
+                await server.SendAsync("""{"method":"initialized"}""");
+            }
+            else
+                server.Token = token;
+
+            var result = await action(server);
+            token.ThrowIfCancellationRequested();
+            if (reuseServer && File.Exists(auth) && !server.HasExited)
+            {
+                var modified = File.GetLastWriteTimeUtc(auth);
+                lock (_idleLock)
+                {
+                    if (_reuseEnabled && _idle == null)
+                    {
+                        server.Token = default;
+                        _idle = new Idle(profileId, server, modified);
+                        server = null;
+                        _ = ExpireAsync(_idle);
+                    }
+                }
+            }
+            return result;
+        }
+        finally
+        {
+            if (server != null) await server.DisposeAsync();
+        }
+    }
+
+    private async Task<int> RunCommandAsync(Guid profileId, string command, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var process = Start(profileId, command);
@@ -191,8 +363,7 @@ internal sealed class CodexCliService
             _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             process.StandardInput.Close();
             await process.WaitForExitAsync(token);
-            if (process.ExitCode != 0)
-                throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_command"));
+            return process.ExitCode;
         }
         finally
         {
@@ -204,7 +375,7 @@ internal sealed class CodexCliService
     {
         var directory = GetProfileDirectory(profileId);
         if (!File.Exists(_executablePath))
-            _executablePath = FindExecutable();
+            _executablePath = CodexExecutable.FindExecutable();
         var tempDirectory = Directory.CreateDirectory(Path.Combine(directory, "tmp")).FullName;
         var start = new ProcessStartInfo(_executablePath!)
         {
@@ -222,6 +393,11 @@ internal sealed class CodexCliService
             start.ArgumentList.Add(argument);
         start.ArgumentList.Add("-c");
         start.ArgumentList.Add("cli_auth_credentials_store=file");
+        if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS())
+        {
+            // npm launchers use /usr/bin/env node. Finder doesn't inherit a login shell's PATH.
+            start.Environment["PATH"] = $"{Path.GetDirectoryName(_executablePath)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+        }
         start.Environment["CODEX_HOME"] = directory;
         start.Environment["CODEX_SQLITE_HOME"] = directory;
         start.Environment["TEMP"] = tempDirectory;
@@ -235,46 +411,6 @@ internal sealed class CodexCliService
             LocalizationManager.Text("errors.codex_cli_command"));
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         return process;
-    }
-
-    private static string FindExecutable()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            var standalone = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs", "OpenAI", "Codex", "bin", "codex.exe");
-            if (File.Exists(standalone))
-                return standalone;
-
-            foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-            {
-                var path = entry.Trim().Trim('"');
-                if (!Path.IsPathFullyQualified(path))
-                    continue;
-                var executable = Path.Combine(path, "codex.exe");
-                if (File.Exists(executable))
-                    return executable;
-            }
-
-#if WINDOWS
-            try
-            {
-                var packages = new global::Windows.Management.Deployment.PackageManager();
-                foreach (var package in packages.FindPackagesForUser("", "OpenAI.Codex_2p2nqsd0c76g0"))
-                {
-                    var executable = Path.Combine(package.InstalledLocation.Path, "app", "resources", "codex.exe");
-                    if (File.Exists(executable))
-                        return executable;
-                }
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
-            {
-                // The native CLI can still be installed separately.
-            }
-#endif
-        }
-
-        throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_missing"));
     }
 
     private static async Task StopAsync(Process process)
@@ -294,21 +430,34 @@ internal sealed class CodexCliService
         await process.WaitForExitAsync();
     }
 
-    private sealed class Server(Process process, CancellationToken token)
+    private sealed class Server(Process process) : IAsyncDisposable
     {
+        internal CancellationToken Token { get; set; }
+        internal bool HasExited => process.HasExited;
+
+        public async ValueTask DisposeAsync()
+        {
+            try { await StopAsync(process); }
+            finally { process.Dispose(); }
+        }
+
         private int _requestId;
 
         public async Task SendAsync(string line)
         {
-            await process.StandardInput.WriteLineAsync(line.AsMemory(), token);
-            await process.StandardInput.FlushAsync(token);
+            await process.StandardInput.WriteLineAsync(line.AsMemory(), Token);
+            await process.StandardInput.FlushAsync(Token);
         }
 
-        public async Task<JsonElement> RequestAsync(string method, object parameters)
+        public async Task<JsonElement> RequestAsync(string method, JsonObject? parameters = null)
         {
             var id = ++_requestId;
-            await SendAsync(JsonSerializer.Serialize(new { id, method, @params = parameters }));
-            while (await process.StandardOutput.ReadLineAsync(token) is { } line)
+            var request = new JsonObject
+            {
+                ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject()
+            };
+            await SendAsync(request.ToJsonString());
+            while (await process.StandardOutput.ReadLineAsync(Token) is { } line)
             {
                 using var document = JsonDocument.Parse(line);
                 var message = document.RootElement;

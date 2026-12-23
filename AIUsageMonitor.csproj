@@ -28,11 +28,15 @@
 		       <MauiXaml Update="MyPage.xaml" Inflator="Runtime" /> (force runtime inflation) -->
 		<MauiXamlInflator>SourceGen</MauiXamlInflator>
 
+		<!-- Apple Silicon releases use NativeAOT on publish. Keep Debug and other targets unchanged. -->
+		<PublishAot Condition="$(TargetFramework.Contains('-maccatalyst')) and '$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' == 'maccatalyst-arm64' and '$(PublishAot)' == ''">true</PublishAot>
+
 		<!-- Display name -->
 		<ApplicationTitle>AIUsageMonitor</ApplicationTitle>
 
 		<!-- App Identifier -->
 		<ApplicationId>com.companyname.aiusagemonitor</ApplicationId>
+		<ApplicationId Condition="$(TargetFramework.Contains('-maccatalyst'))">com.wenovax.aiusagemonitor</ApplicationId>
 
 		<!-- Versions -->
 		<ApplicationDisplayVersion>1.3.0</ApplicationDisplayVersion>
@@ -75,17 +79,15 @@
 		<!-- Raw Assets (also remove the "Resources\Raw" prefix) -->
 		<MauiAsset Include="Resources\Raw\**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />
 		<EmbeddedResource Include="Resources\Strings\*.json" LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)" WithCulture="false" />
+		<EmbeddedResource Include="Resources\Themes\*.json" LogicalName="AIUsageMonitor.Resources.Themes.%(Filename)%(Extension)" WithCulture="false" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="CommunityToolkit.Maui" Version="14.1.0" />
-		<PackageReference Include="H.NotifyIcon" Version="2.4.1" />
+		<PackageReference Condition="$(TargetFramework.Contains('-windows'))" Include="H.NotifyIcon" Version="2.4.1" />
 		<PackageReference Include="Microsoft.Maui.Controls" Version="10.0.41" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
-		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
-		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
-		<PackageReference Include="SourceGear.sqlite3" Version="3.53.4" />
-		<PackageReference Include="H.NotifyIcon.Maui" Version="2.1.3" />
+		<PackageReference Condition="$(TargetFramework.Contains('-windows'))" Include="H.NotifyIcon.Maui" Version="2.1.3" />
 	</ItemGroup>
 
 	<ItemGroup Condition="$(TargetFramework.Contains('-windows'))">
@@ -97,6 +99,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Compile Condition="!$(TargetFramework.Contains('-windows'))" Remove="PlatformImplementations/WindowsController.cs" />
 		<Compile Remove="tempobj\**;tempbin\**" />
 		<EmbeddedResource Remove="tempobj\**;tempbin\**" />
 		<MauiXaml Remove="tempobj\**;tempbin\**" />
@@ -104,4 +107,7 @@
 		<Content Remove="build\**;tests\**;Preview\**;userdata\**;.git\**;.vs\**" />
 	</ItemGroup>
 
+	<Import Project="Platforms/MacCatalyst/MenuBar.targets" Condition="$(TargetFramework.Contains('-maccatalyst'))" />
+	<Import Project="Platforms/MacCatalyst/Linker.targets" Condition="$(TargetFramework.Contains('-maccatalyst'))" />
+	<Import Project="Platforms/MacCatalyst/AntigravityCli.targets" Condition="$(TargetFramework.Contains('-maccatalyst'))" />
 </Project>

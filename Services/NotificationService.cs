@@ -1,6 +1,7 @@
 using AIUsageMonitor.Models;
 using AIUsageMonitor.Localization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AIUsageMonitor.Services;
 
@@ -116,11 +117,11 @@ public class NotificationService
     {
         try
         {
-            var payload = new
+            var payload = new JsonObject
             {
-                text = $"*[{title}]*\n{message}"
+                ["text"] = $"*[{title}]*\n{message}"
             };
-            var json = JsonSerializer.Serialize(payload);
+            var json = payload.ToJsonString();
             var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
             
             var response = await _httpClient.PostAsync(Settings.SlackWebhookUrl, content);
@@ -237,13 +238,13 @@ public class NotificationService
     {
         try
         {
-            var payload = new
+            var payload = new JsonObject
             {
-                channel = Settings.SlackChannelId,
-                text = message,
-                post_at = postAt
+                ["channel"] = Settings.SlackChannelId,
+                ["text"] = message,
+                ["post_at"] = postAt
             };
-            var json = JsonSerializer.Serialize(payload);
+            var json = payload.ToJsonString();
             var request = new HttpRequestMessage(HttpMethod.Post, "https://slack.com/api/chat.scheduleMessage")
             {
                 Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")

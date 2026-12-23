@@ -31,6 +31,26 @@ public class GoogleRadarService
 
     public async Task UpdateAccountDataAsync(CloudAccount account, CancellationToken cancellationToken = default, Task<string?>? batchLogin = null)
     {
+#if MACCATALYST
+        // The Google account supplies plan and credits only. Quota windows come from agy.
+        // The CLI and Google use independent credentials. Overlap their I/O,
+        // then commit both results on the UI thread after identity validation.
+        var quotas = ReadCliQuotasAsync(account, cancellationToken, batchLogin);
+        var metadata = FetchMetadataAsync(account, cancellationToken);
+        await Task.WhenAll(quotas, metadata);
+        cancellationToken.ThrowIfCancellationRequested();
+        var usage = await quotas;
+        bool hasUsage = usage.Any(q => q.ModelId == "agy-gemini" && AntigravityCliStatus.IsWindowQuota(q));
+        if (!hasUsage && account.quotas.Any(q => q.ModelId == "agy-gemini"))
+            throw new InvalidOperationException(Localization.LocalizationManager.Text("errors.agy_refresh"));
+
+        ApplyMetadata(account, await metadata);
+        if (hasUsage)
+        {
+            account.UpdateQuotas(usage.Where(AntigravityCliStatus.IsWindowQuota));
+            account.last_updated = DateTime.Now;
+        }
+#else
         var stopwatch = Stopwatch.StartNew();
         var tokens = string.IsNullOrEmpty(account.refresh_token)
             ? null : await _googleApi.RefreshTokenAsync(account.refresh_token, cancellationToken);
@@ -40,7 +60,7 @@ public class GoogleRadarService
         var credits = await _googleApi.FetchCreditsAsync(accessToken, cancellationToken);
         var quota = await _googleApi.FetchQuotaAsync(accessToken, cancellationToken);
 
-        var cliQuotas = await AntigravityCliStatus.ReadUsageAsync(account.email, cancellationToken, batchLogin);
+        var cliQuotas = await ReadCliQuotasAsync(account, cancellationToken, batchLogin);
         // System models (chat_, tab_) are not usage quotas. Never let an API
         // response containing only those records replace a saved AI quota snapshot.
         var aiModels = quota.models.Values.Where(m =>
@@ -77,25 +97,100 @@ public class GoogleRadarService
             }
             if (!string.IsNullOrWhiteSpace(quota.PlanType))
                 account.plan_type = quota.PlanType;
-            var merged = aiModels.Where(api => !cliQuotas.Any(cli =>
-                cli.WindowDurationSeconds == api.WindowDurationSeconds &&
-                AntigravityQuotaRules.IsGemini(cli.ModelId, cli.display_name) ==
-                AntigravityQuotaRules.IsGemini(api.ModelId, api.display_name))).ToList();
-            foreach (var cli in cliQuotas.Where(q => !q.Disabled))
-            {
-                var matching = aiModels.Where(api => api.WindowDurationSeconds == cli.WindowDurationSeconds &&
-                    AntigravityQuotaRules.IsGemini(api.ModelId, api.display_name) ==
-                    AntigravityQuotaRules.IsGemini(cli.ModelId, cli.display_name)).ToArray();
-                if (matching.Length > 0 && matching.All(q => q.RequiresCredits == true)) cli.RequiresCredits = true;
-                else if (matching.Length > 0 && matching.All(q => q.RequiresCredits == false)) cli.RequiresCredits = false;
-                merged.Add(cli);
-            }
-            if (merged.Count == 0) throw new InvalidOperationException("No usable quota data.");
-            account.UpdateQuotas(merged);
+            ApplyQuotas(account, aiModels, cliQuotas);
             account.last_updated = DateTime.Now;
         });
 
         stopwatch.Stop();
         Log.Info($"Antigravity refresh completed: models={quota.models.Count}, elapsedMs={stopwatch.ElapsedMilliseconds}");
+#endif
+    }
+
+#if MACCATALYST
+    internal async Task UpdateMetadataAsync(CloudAccount account, CancellationToken token)
+    {
+        var result = await FetchMetadataAsync(account, token);
+        token.ThrowIfCancellationRequested();
+        ApplyMetadata(account, result);
+    }
+
+    private readonly record struct AccountMetadata(string? Access, string? Refresh, string? Plan, double? Credits);
+
+    private async Task<AccountMetadata?> FetchMetadataAsync(CloudAccount account, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            var ct = deadline.Token;
+            var tokens = string.IsNullOrEmpty(account.refresh_token)
+                ? null : await _googleApi.RefreshTokenAsync(account.refresh_token, ct);
+            var access = tokens?.access_token ?? account.access_token;
+            if (string.IsNullOrEmpty(access)) return null;
+            var credits = _googleApi.FetchCreditsAsync(access, ct);
+            var context = _googleApi.FetchProjectContextAsync(access, ct);
+            await Task.WhenAll(credits, context);
+            token.ThrowIfCancellationRequested();
+            return new AccountMetadata(access, tokens?.refresh_token, (await context).tier, await credits);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested &&
+            ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            Log.Info("Antigravity metadata unavailable");
+            return new AccountMetadata();
+        }
+    }
+
+    private static void ApplyMetadata(CloudAccount account, AccountMetadata? result)
+    {
+        if (result is not { } data) return;
+        if (data.Access is { Length: > 0 } access) account.access_token = access;
+        if (data.Refresh is { Length: > 0 } refresh) account.refresh_token = refresh;
+        if (data.Plan is { Length: > 0 } plan) account.plan_type = plan;
+        account.CreditsStale = !data.Credits.HasValue;
+        if (data.Credits is double balance)
+        {
+            account.CreditsReported = true;
+            account.CreditsCheckedAt = DateTimeOffset.UtcNow;
+            account.credits = balance;
+        }
+    }
+#endif
+
+    private static async Task<IReadOnlyList<ModelQuotaInfo>> ReadCliQuotasAsync(
+        CloudAccount account, CancellationToken token, Task<string?>? batchLogin)
+    {
+#if MACCATALYST
+        if (AntigravityProfiles.Current.IsLinked(account.id))
+        {
+            try { return await AntigravityProfiles.Current.ReadAsync(account.id, account.email, token); }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(Localization.LocalizationManager.Text("errors.agy_refresh"), ex);
+            }
+        }
+#endif
+        return await AntigravityCliStatus.ReadUsageAsync(account.email, token, batchLogin);
+    }
+
+    internal static void ApplyQuotas(CloudAccount account, List<ModelQuotaInfo> aiModels,
+        IReadOnlyList<ModelQuotaInfo> cliQuotas)
+    {
+        var windows = AntigravityQuotaRules.UsableWindows(cliQuotas);
+        var merged = aiModels.Where(api => !windows.Any(cli =>
+            cli.WindowDurationSeconds == api.WindowDurationSeconds &&
+            AntigravityQuotaRules.IsGemini(cli.ModelId, cli.display_name) ==
+            AntigravityQuotaRules.IsGemini(api.ModelId, api.display_name))).ToList();
+        foreach (var cli in windows)
+        {
+            var matching = aiModels.Where(api => api.WindowDurationSeconds == cli.WindowDurationSeconds &&
+                AntigravityQuotaRules.IsGemini(api.ModelId, api.display_name) ==
+                AntigravityQuotaRules.IsGemini(cli.ModelId, cli.display_name)).ToArray();
+            if (matching.Length > 0 && matching.All(q => q.RequiresCredits == true)) cli.RequiresCredits = true;
+            else if (matching.Length > 0 && matching.All(q => q.RequiresCredits == false)) cli.RequiresCredits = false;
+            merged.Add(cli);
+        }
+        if (merged.Count == 0) throw new InvalidOperationException("No usable quota data.");
+        account.UpdateQuotas(merged);
     }
 }

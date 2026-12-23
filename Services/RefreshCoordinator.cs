@@ -11,11 +11,12 @@ internal sealed record RefreshRequest(
     TimeSpan Timeout,
     Action<RefreshPhase, Exception?> OnPhaseChanged,
     Func<Exception, CancellationToken, Task<bool>>? RecoverAsync = null,
-    Func<Exception, bool>? ShouldRetry = null);
+    Func<Exception, bool>? ShouldRetry = null,
+    bool IsolatedAntigravity = false);
 
 // The window owns this coordinator and calls it only on the UI thread. Awaiting provider
 // operations keeps the UI responsive while their results and queue state stay ordered.
-internal sealed class RefreshCoordinator(int maxConcurrency)
+internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravity = false)
 {
     private sealed class Job(RefreshRequest request, RefreshPriority priority)
     {
@@ -25,6 +26,7 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal LinkedListNode<Job>? Pending { get; set; }
         internal bool StartedInBackground { get; set; }
+        internal bool CanOverlap => Priority == RefreshPriority.Manual && Request.IsolatedAntigravity;
     }
 
     private readonly Dictionary<RefreshKey, Job> _jobs = new();
@@ -34,6 +36,9 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
     private int _maxConcurrency = maxConcurrency;
     private int _active;
     private int _activeBackground;
+    private const int ManualAntigravityLimit = 2;
+    private int _activeAntigravity;
+    private bool _exclusiveAntigravity;
     private bool _stopped;
 
     internal event Action<AiProvider>? ProviderIdle;
@@ -42,6 +47,28 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
     {
         _maxConcurrency = value;
         Pump();
+    }
+
+    // Mac full refreshes arrive grouped by provider. With two slots, start
+    // the second agy read about half a cycle later using short Codex reads.
+    // Leave enough Codex work to fill the first slot when it finishes early.
+    internal void OrderFullRefresh<T>((AiProvider Provider, T Account)[] batch, RefreshPriority priority)
+    {
+        if (!limitAntigravity || priority != RefreshPriority.Manual || _maxConcurrency != 2)
+            return;
+
+        int firstCodex = Array.FindIndex(batch, item => item.Provider == AiProvider.Codex);
+        if (firstCodex < 2)
+            return;
+
+        const int maxLeadReads = 2;
+        int lead = Math.Min(maxLeadReads, (batch.Length - firstCodex) / 2);
+        for (int i = 0; i < lead; i++)
+        {
+            var next = batch[firstCodex + i];
+            Array.Copy(batch, 1 + i, batch, 2 + i, firstCodex - 1);
+            batch[1 + i] = next;
+        }
     }
 
     internal Task Enqueue(RefreshRequest request, RefreshPriority priority)
@@ -143,18 +170,35 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         }
     }
 
+    // Only verified, separate homes may overlap. Keep automatic and shared-home
+    // reads exclusive, and let other providers bypass blocked agy work.
+    private LinkedListNode<Job>? NextReady(LinkedList<Job> queue)
+    {
+        var node = queue.First;
+        while (limitAntigravity && _activeAntigravity > 0 &&
+               node?.Value.Request.Key.Provider == AiProvider.Antigravity &&
+               (_exclusiveAntigravity || !node.Value.CanOverlap || _activeAntigravity >= ManualAntigravityLimit))
+            node = node.Next;
+        return node;
+    }
+
     private void Pump()
     {
         // Refreshes requested by the user take the next free slot. Automatic work
         // is staggered to keep CLI startup and quota rendering from spiking together.
         while (!_stopped && _active < _maxConcurrency &&
-               (_manual.First ?? (_activeBackground == 0 ? _background.First : null)) is { } node)
+               (NextReady(_manual) ?? (_activeBackground == 0 ? NextReady(_background) : null)) is { } node)
         {
             node.List!.Remove(node);
             var job = node.Value;
             job.Pending = null;
             job.StartedInBackground = job.Priority == RefreshPriority.Background;
             _active++;
+            if (limitAntigravity && job.Request.Key.Provider == AiProvider.Antigravity)
+            {
+                _activeAntigravity++;
+                _exclusiveAntigravity = !job.CanOverlap;
+            }
             if (job.StartedInBackground)
                 _activeBackground++;
             _ = RunAsync(job);
@@ -193,6 +237,8 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         finally
         {
             _active--;
+            if (limitAntigravity && job.Request.Key.Provider == AiProvider.Antigravity && --_activeAntigravity == 0)
+                _exclusiveAntigravity = false;
             if (job.StartedInBackground)
                 _activeBackground--;
             Finish(job, failure, succeeded);

@@ -1,16 +1,19 @@
 using AIUsageMonitor.Localization;
 using AIUsageMonitor.Services;
 
+#if WINDOWS
+using NativeView = Microsoft.UI.Xaml.UIElement;
+#elif MACCATALYST
+using NativeView = UIKit.UIView;
+#endif
+
 namespace AIUsageMonitor.Views;
 
 public partial class WorkspaceHomeView
 {
-    private enum ToolbarMenu { None, Filter, Sort, Search }
-
-    private readonly List<FlexLayout> _sectionGrids = [];
     private readonly List<Button> _providerButtons = [];
     private readonly List<Button> _sortButtons = [];
-    private ((AiProvider Provider, string Id) Account, bool InExhaustedSection)[] _displayOrder = [];
+    private (AiProvider Provider, string Id)[] _displayOrder = [];
     private AiProvider? _providerFilter { get => _viewModel.ProviderFilter; set => _viewModel.ProviderFilter = value; }
     private Button? _attentionFilter;
     private Button? _paidFilter;
@@ -22,7 +25,7 @@ public partial class WorkspaceHomeView
     private int _sortIndex { get => _viewModel.SortIndex; set => _viewModel.SortIndex = value; }
     private int DefaultSortIndex => _viewModel.DefaultSortIndex;
     private int EffectiveSortIndex => _viewModel.EffectiveSortIndex;
-    private ToolbarMenu _openMenu;
+    private bool _viewOptionsOpen;
 
     private void InitializeFilters()
     {
@@ -35,14 +38,17 @@ public partial class WorkspaceHomeView
             item.Clicked += (_, _) =>
             {
                 _sortIndex = index;
-                DismissViewOptions();
                 RefreshFilters();
             };
             _sortButtons.Add(item);
-            SortOptions.Children.Add(item);
+            if (index != 0) SortOptions.Children.Add(item);
         }
+        // The provider sort disappears when grouped. Keep all other choices in place.
+        SortOptions.Children.Add(_sortButtons[0]);
+        SortOptions.MinimumHeightRequest = _sortButtons.Count * _sortButtons[0].HeightRequest
+            + (_sortButtons.Count - 1) * SortOptions.Spacing;
         AddProviderFilter(null, LocalizationManager.Text("workspace.filter_all"));
-        foreach (var provider in Enum.GetValues<AiProvider>())
+        foreach (var provider in Enum.GetValues<AiProvider>().Where(ProviderAvailability.Supports))
             AddProviderFilter(provider, provider.Label());
 
         _attentionFilter = CreateFilterButton(LocalizationManager.Text("workspace.filter_attention"));
@@ -51,21 +57,37 @@ public partial class WorkspaceHomeView
             _attentionOnly = !_attentionOnly;
             RefreshFilters();
         };
-        var divider = new BoxView
-        {
-            HeightRequest = 1,
-            Margin = new Thickness(6, 3)
-        };
-        divider.SetDynamicResource(BoxView.ColorProperty, "Outline");
-        ProviderFilters.Children.Add(divider);
         _paidFilter = CreateFilterButton(LocalizationManager.Text("workspace.filter_paid"));
         _paidFilter.Clicked += (_, _) =>
         {
             _paidOnly = !_paidOnly;
             RefreshFilters();
         };
-        ProviderFilters.Children.Add(_paidFilter);
-        ProviderFilters.Children.Add(_attentionFilter);
+        AccountFilters.Children.Add(_paidFilter);
+        AccountFilters.Children.Add(_attentionFilter);
+        AccountSearch.Focused += (_, _) =>
+        {
+            DismissViewOptions(restoreFocus: false);
+            DismissCardMenu(restoreFocus: false);
+            (BindingContext as MainPage)?.DismissAccountMenu(restoreFocus: false);
+            SearchField.SetDynamicResource(Border.StrokeProperty, "Accent");
+        };
+        AccountSearch.Unfocused += (_, _) => SearchField.SetDynamicResource(Border.StrokeProperty, "Outline");
+        AccountSearch.HandlerChanged += (_, _) =>
+        {
+#if WINDOWS
+            if (AccountSearch.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.TextBox box)
+            {
+                box.BorderThickness = new Microsoft.UI.Xaml.Thickness(0);
+                box.Padding = new Microsoft.UI.Xaml.Thickness(3, 0, 0, 0);
+                box.VerticalContentAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center;
+                box.MinHeight = 0;
+            }
+#elif MACCATALYST
+            if (AccountSearch.Handler?.PlatformView is UIKit.UITextField field)
+                field.BorderStyle = UIKit.UITextBorderStyle.None;
+#endif
+        };
         _filtersReady = true;
         RefreshFilters();
     }
@@ -105,14 +127,20 @@ public partial class WorkspaceHomeView
             UpdateSelection(button, selected, accent);
         }
         if (_attentionFilter is { } attention)
-            UpdateSelection(attention, _attentionOnly, AppPalette.Get("Warning"));
+            UpdateToggle(attention, _attentionOnly, "workspace.filter_attention", "Warning");
         if (_paidFilter is { } paid)
-            UpdateSelection(paid, _paidOnly, AppPalette.Get("Accent"));
+            UpdateToggle(paid, _paidOnly, "workspace.filter_paid");
         _sortButtons[0].IsVisible = !_groupByProvider;
         for (int index = 0; index < _sortButtons.Count; index++)
             UpdateSelection(_sortButtons[index], index == EffectiveSortIndex, AppPalette.Get("Accent"));
-        UpdateSelection(GroupLayoutButton, _groupByProvider, AppPalette.Get("Accent"),
-            LocalizationManager.Text("workspace.group_providers"));
+        UpdateToggle(GroupLayoutButton, _groupByProvider, "workspace.group_providers");
+    }
+
+    private static void UpdateToggle(Button button, bool active, string key, string color = "Accent")
+    {
+        string label = LocalizationManager.Text(key);
+        button.Text = (active ? "✓  " : "○  ") + label;
+        UpdateSelection(button, active, AppPalette.Get(color), label);
     }
 
     private static void UpdateSelection(Button button, bool active, Color? accent = null, string? label = null)
@@ -135,13 +163,16 @@ public partial class WorkspaceHomeView
     private void AttachVisibleTiles(IReadOnlyList<WorkspaceOverviewRow> rows)
     {
         var ordered = rows;
-        var keys = ordered.Select(row => (Key(row.Account), _groupByProvider && row.IsExhausted)).ToArray();
+        var keys = ordered.Select(row => Key(row.Account)).ToArray();
         if (_renderedGrouping == _groupByProvider && _displayOrder.SequenceEqual(keys))
             return;
 
-        foreach (var grid in _sectionGrids)
-            grid.Children.Clear();
-        _sectionGrids.Clear();
+        if (TryReorderSections(rows))
+        {
+            _displayOrder = keys;
+            return;
+        }
+        ClearVirtualSections();
         AccountSections.Children.Clear();
         ServiceJumpButtons.Children.Clear();
 
@@ -174,14 +205,8 @@ public partial class WorkspaceHomeView
         var title = new Label
         {
             Text = $"{mark}  {sectionName}",
-            FontSize = 14,
+            FontSize = 18,
             FontAttributes = FontAttributes.Bold,
-            VerticalTextAlignment = TextAlignment.Center
-        };
-        var count = new Label
-        {
-            Text = LocalizationManager.Format("workspace.result_count", rows.Count),
-            FontSize = 11,
             VerticalTextAlignment = TextAlignment.Center
         };
         var header = new Grid
@@ -191,13 +216,11 @@ public partial class WorkspaceHomeView
             Margin = new Thickness(5, 0, 7, 0)
         };
         title.SetDynamicResource(Label.TextColorProperty, accentKey);
-        count.SetDynamicResource(Label.TextColorProperty, "TextSecondary");
         var divider = new BoxView { HeightRequest = 1, VerticalOptions = LayoutOptions.Center };
         divider.SetDynamicResource(BoxView.ColorProperty, "Outline");
         header.Add(title);
         header.Add(divider, 1);
-        header.Add(count, 2);
-        var section = new VerticalStackLayout { Spacing = 5, Children = { header } };
+        var section = new VerticalStackLayout { Spacing = 12, Children = { header } };
         section.Children.Add(CreateTileGrid(CombineServiceRows(provider.Value, rows)));
         AccountSections.Children.Add(section);
         AddSectionJumpButton(sectionName, mark, accentKey, section);
@@ -222,22 +245,22 @@ public partial class WorkspaceHomeView
             .ToArray();
     }
 
-    private FlexLayout CreateTileGrid(IEnumerable<WorkspaceOverviewRow> rows)
-    {
-        var grid = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        foreach (var row in rows)
-            grid.Children.Add(_tiles[Key(row.Account)]);
-        _sectionGrids.Add(grid);
-        return grid;
-    }
-
     private void OnSearchChanged(object? sender, TextChangedEventArgs e)
     {
-        if (_filtersReady)
-        {
-            UpdateToolbar();
-            RenderTiles(resetScroll: true);
-        }
+        if (!_filtersReady) return;
+        _searchTimer.Stop();
+        ClearSearch.IsVisible = !string.IsNullOrEmpty(e.NewTextValue);
+        if (string.IsNullOrWhiteSpace(e.NewTextValue)) ApplySearch();
+        else if (!_windowHidden) _searchTimer.Start();
+    }
+
+    private void ApplySearch()
+    {
+        _searchTimer.Stop();
+        string query = AccountSearch.Text?.Trim() ?? "";
+        if (query == _appliedSearch) return;
+        _appliedSearch = query;
+        RenderTiles(resetScroll: true);
     }
 
     private void OnGroupLayoutClicked(object? sender, EventArgs e)
@@ -247,102 +270,103 @@ public partial class WorkspaceHomeView
         RefreshFilters();
     }
 
-    private void UpdateToolbar()
+    private void OnResetViewClicked(object? sender, EventArgs e)
     {
-        int filterCount = (_providerFilter.HasValue ? 1 : 0) + (_attentionOnly ? 1 : 0) + (_paidOnly ? 1 : 0);
-        FilterMenuButton.Text = filterCount > 0
-            ? LocalizationManager.Format("workspace.filter_menu_active", filterCount)
-            : LocalizationManager.Text("workspace.filter_menu");
-        UpdateSelection(FilterMenuButton, _openMenu == ToolbarMenu.Filter || filterCount > 0);
-        UpdateSelection(SortMenuButton, _openMenu == ToolbarMenu.Sort || EffectiveSortIndex != DefaultSortIndex);
-        ToolTipProperties.SetText(SortMenuButton, _sortButtons[EffectiveSortIndex].Text);
-        bool searchActive = !string.IsNullOrWhiteSpace(AccountSearch.Text);
-        UpdateSelection(SearchMenuButton, _openMenu == ToolbarMenu.Search || searchActive);
-        ClearSearch.IsVisible = searchActive;
+        _providerFilter = null;
+        _attentionOnly = _paidOnly = false;
+        _groupByProvider = true;
+        _sortIndex = 0;
+        RefreshFilters();
     }
 
-    private void OnFilterMenuClicked(object? sender, EventArgs e) => ToggleMenu(ToolbarMenu.Filter);
-    private void OnSortMenuClicked(object? sender, EventArgs e) => ToggleMenu(ToolbarMenu.Sort);
-    private void OnSearchMenuClicked(object? sender, EventArgs e) => ToggleMenu(ToolbarMenu.Search);
-    private void OnAccountMenuClicked(object? sender, EventArgs e) =>
-        (BindingContext as MainPage)?.OnAccountMenuClicked(sender, e);
-
-    private void ToggleMenu(ToolbarMenu menu)
+    private void UpdateToolbar()
     {
+        int changes = (_providerFilter.HasValue ? 1 : 0) + (_attentionOnly ? 1 : 0) + (_paidOnly ? 1 : 0)
+            + (_groupByProvider ? 0 : 1) + (EffectiveSortIndex == DefaultSortIndex ? 0 : 1);
+        ViewOptionsButton.Text = changes == 0 ? LocalizationManager.Text("workspace.view_menu")
+            : LocalizationManager.Format("workspace.view_active", changes);
+        UpdateSelection(ViewOptionsButton, _viewOptionsOpen || changes > 0, AppPalette.Get("Accent"));
+        ResetViewButton.IsEnabled = changes > 0;
+        ResetViewButton.Opacity = changes > 0 ? 1 : .5;
+    }
+
+    private void OnAccountMenuClicked(object? sender, EventArgs e)
+    {
+        DismissViewOptions(restoreFocus: false);
+        (BindingContext as MainPage)?.OnAccountMenuClicked(sender, e);
+    }
+
+    private async void OnRefreshAllClicked(object? sender, EventArgs e)
+    {
+        if (BindingContext is not MainPage page || !RefreshAllButton.IsEnabled) return;
+        DismissCardMenu(restoreFocus: false);
+        DismissViewOptions(restoreFocus: false);
+        page.DismissAccountMenu(restoreFocus: false);
+        SetRefreshBusy(true);
+        try { await page.RefreshWorkspaceAsync(); }
+        finally { SetRefreshBusy(false); }
+    }
+
+    private void SetRefreshBusy(bool busy)
+    {
+        RefreshAllButton.IsEnabled = !busy;
+        RefreshAllButton.Opacity = busy ? 0 : 1;
+        RefreshBusy.IsVisible = RefreshBusy.IsRunning = busy;
+    }
+
+    private void OnViewOptionsClicked(object? sender, EventArgs e)
+    {
+        if (DismissViewOptions()) return;
         DismissCardMenu(restoreFocus: false);
         (BindingContext as MainPage)?.DismissAccountMenu(restoreFocus: false);
-        if (_openMenu == menu)
-        {
-            DismissViewOptions();
-            return;
-        }
-
         AccountSearch.Unfocus();
-        _openMenu = menu;
-        ProviderFilters.IsVisible = menu == ToolbarMenu.Filter;
-        SortOptions.IsVisible = menu == ToolbarMenu.Sort;
-        SearchOptions.IsVisible = menu == ToolbarMenu.Search;
-        ViewOptionsPopup.WidthRequest = menu == ToolbarMenu.Search ? 320 : 186;
-        var anchor = MenuButton(menu);
-        ViewOptionsPopup.Margin = new Thickness(0, 0, Math.Max(0, ToolbarButtons.Width - anchor.X - anchor.Width), 0);
+        _viewOptionsOpen = true;
+        double right = ToolbarButtons.Width - ViewOptionsButton.X - ViewOptionsButton.Width;
+        ViewOptionsPopup.Margin = new Thickness(0, 0,
+            Math.Clamp(right, 0, Math.Max(0, Header.Width - ViewOptionsPopup.WidthRequest)), 0);
         ViewOptionsOverlay.IsVisible = true;
-        ViewOptionsPopup.Reveal(fromRight: menu == ToolbarMenu.Search);
+        ViewOptionsPopup.Reveal();
         UpdateToolbar();
-        Dispatcher.Dispatch(() =>
-        {
-            if (_openMenu != menu)
-                return;
-
-            var focusTarget = menu switch
-            {
-                ToolbarMenu.Search => (VisualElement)AccountSearch,
-                ToolbarMenu.Sort => _sortButtons[EffectiveSortIndex],
-                _ => _providerButtons.First(button => Equals(button.CommandParameter, _providerFilter))
-            };
-            focusTarget.Focus();
-        });
     }
 
     private void OnViewOptionsBackdropTapped(object? sender, TappedEventArgs e) => DismissViewOptions();
-    private void OnSearchCompleted(object? sender, EventArgs e) => DismissViewOptions();
+    private void OnSearchCompleted(object? sender, EventArgs e)
+    {
+        ApplySearch();
+        AccountSearch.Unfocus();
+    }
     private void OnClearSearchClicked(object? sender, EventArgs e)
     {
         AccountSearch.Text = "";
         AccountSearch.Focus();
     }
 
-    internal bool DismissViewOptions(bool restoreFocus = true)
+    internal bool DismissSearch()
     {
-        if (_openMenu == ToolbarMenu.None)
-            return false;
-
-        var previous = _openMenu;
-        _openMenu = ToolbarMenu.None;
-        AccountSearch.Unfocus();
-        ViewOptionsPopup.CancelAnimations();
-        ViewOptionsOverlay.IsVisible = false;
-        UpdateToolbar();
-        if (restoreFocus)
-            MenuButton(previous).Focus();
+        if (!AccountSearch.IsFocused) return false;
+        if (!string.IsNullOrEmpty(AccountSearch.Text)) AccountSearch.Text = "";
+        else AccountSearch.Unfocus();
         return true;
     }
 
-#if WINDOWS
-    internal void DismissPopupsOutside(Microsoft.UI.Xaml.UIElement? source)
+    internal bool DismissViewOptions(bool restoreFocus = true)
     {
-        if (_openMenu != ToolbarMenu.None && !MainPage.IsNativeDescendant(source, ViewOptionsPopup) &&
-            !MainPage.IsNativeDescendant(source, MenuButton(_openMenu)))
+        if (!_viewOptionsOpen) return false;
+        _viewOptionsOpen = false;
+        _ = ViewOptionsPopup.DismissAsync(ViewOptionsOverlay);
+        UpdateToolbar();
+        if (restoreFocus) ViewOptionsButton.Focus();
+        return true;
+    }
+
+#if WINDOWS || MACCATALYST
+    internal void DismissPopupsOutside(NativeView? source)
+    {
+        if (_viewOptionsOpen && !MainPage.IsNativeDescendant(source, ViewOptionsPopup) &&
+            !MainPage.IsNativeDescendant(source, ViewOptionsButton))
             DismissViewOptions(restoreFocus: false);
         if (_cardMenuAccount.HasValue && !MainPage.IsNativeDescendant(source, CardMenu))
             DismissCardMenu(restoreFocus: false);
     }
 #endif
-
-    private Button MenuButton(ToolbarMenu menu) => menu switch
-    {
-        ToolbarMenu.Filter => FilterMenuButton,
-        ToolbarMenu.Sort => SortMenuButton,
-        _ => SearchMenuButton
-    };
-
 }

@@ -1,0 +1,10 @@
+{
+  "dark": {
+    "SwitchHover": "#00000000",
+    "SwitchThumbOff": "#FFFFFF"
+  },
+  "light": {
+    "SwitchHover": "#00000000",
+    "SwitchThumbOff": "#FFFFFF"
+  }
+}

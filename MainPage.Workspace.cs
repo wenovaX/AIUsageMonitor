@@ -7,8 +7,15 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
+    private readonly ProviderSnapshots _providerSnapshots = new();
     private Button? _accountMenuButton;
     private bool _workspaceUpdatePending;
+
+    private bool CanRenderWorkspace =>
+#if MACCATALYST
+        !_menuOnly &&
+#endif
+        !_isShuttingDown && CurrentTab == "Workspace";
 
     internal void OnAccountMenuClicked(object? sender, EventArgs e)
     {
@@ -24,6 +31,11 @@ public partial class MainPage
             workspace.DismissViewOptions(restoreFocus: false);
         }
 
+        double bottom = button.Height;
+        for (VisualElement? element = button; element != null && element != TabContentHost; element = element.Parent as VisualElement)
+            bottom += element.Y;
+        AccountMenuOverlay.Margin = new Thickness(0, bottom, 0, 0);
+        AccountMenuPopup.Margin = new Thickness(0, 6, 24, 0);
         _accountMenuButton = button;
         AccountMenuActions.IsVisible = true;
         AddAccountChoices.IsVisible = false;
@@ -36,7 +48,6 @@ public partial class MainPage
     {
         AiProvider.Antigravity => Accounts.FirstOrDefault(item => item.id == accountId),
         AiProvider.Codex => CodexAccounts.FirstOrDefault(item => item.id == accountId),
-        AiProvider.Cursor => CursorAccounts.FirstOrDefault(item => item.id == accountId),
         AiProvider.OpenAiApi or AiProvider.GeminiApi => _apiProjects.Accounts.FirstOrDefault(
             item => item.Provider == provider && item.id == accountId),
         _ => null
@@ -44,7 +55,7 @@ public partial class MainPage
 
     internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId) =>
         FindWorkspaceAccount(provider, accountId) is { } account
-            ? RefreshStoredAccountAsync(provider, account, RefreshPriority.Manual)
+            ? RefreshStoredAccountAsync(provider, account, RefreshPriority.Manual, reuseServer: OperatingSystem.IsMacCatalyst())
             : Task.CompletedTask;
 
     internal async Task CopyApiProjectKeyAsync(AiProvider provider, string accountId)
@@ -69,7 +80,6 @@ public partial class MainPage
     internal Task DeleteWorkspaceAccountAsync(AiProvider provider, string accountId) => provider switch
     {
         AiProvider.Codex => ConfirmRemoveCodexAccountAsync(accountId),
-        AiProvider.Cursor => ConfirmRemoveCursorAccountAsync(accountId),
         AiProvider.OpenAiApi or AiProvider.GeminiApi => RemoveApiProjectAsync(provider, accountId),
         AiProvider.Antigravity => RemoveAccountWithConfirmationAsync(
             accountId,
@@ -78,7 +88,12 @@ public partial class MainPage
             account => account.DisplayName,
             account => account.DisplayEmail,
             AiProvider.Antigravity,
+#if MACCATALYST
+            id => RemoveMacAccountAsync(new(AiProvider.Antigravity, id),
+                () => _accountManager.RemoveAccountEntryAsync(id)),
+#else
             _accountManager.RemoveAccountAsync,
+#endif
             UpdateDisplayIndices),
         _ => Task.CompletedTask
     };
@@ -103,11 +118,10 @@ public partial class MainPage
 
     internal bool DismissAccountMenu(bool restoreFocus = true)
     {
-        if (!AccountMenuOverlay.IsVisible)
+        if (!AccountMenuOverlay.IsVisible || AccountMenuOverlay.InputTransparent)
             return false;
 
-        AccountMenuPopup.CancelAnimations();
-        AccountMenuOverlay.IsVisible = false;
+        _ = AccountMenuPopup.DismissAsync(AccountMenuOverlay);
         if (restoreFocus)
             _accountMenuButton?.Focus();
         _accountMenuButton = null;
@@ -115,8 +129,16 @@ public partial class MainPage
     }
 
     private IReadOnlyList<ProviderAccount> ReadProviderAccounts() =>
-        DocumentationPreview.Enabled ? DocumentationPreview.Accounts
-            : [.. ProviderAccountCatalog.Read(Accounts, CodexAccounts, CursorAccounts, IsAnonymousMode), .. ReadApiProjects()];
+        DocumentationPreview.Enabled ? DocumentationPreview.Accounts : ReadStoredProviders();
+
+    private IReadOnlyList<ProviderAccount> ReadStoredProviders()
+    {
+#if MACCATALYST
+        return _providerSnapshots.Read(Accounts, CodexAccounts, IsAnonymousMode);
+#else
+        return _providerSnapshots.Read(Accounts, CodexAccounts, IsAnonymousMode, _apiProjects.Accounts);
+#endif
+    }
 
     private void OnWorkspaceNavigationClicked(object? sender, EventArgs e)
     {
@@ -154,19 +176,20 @@ public partial class MainPage
 
     private async void OnConnectAccountClicked(object? sender, EventArgs e)
     {
-        if (sender is not Button { CommandParameter: AiProvider provider } || !DismissAccountMenu())
+        if (sender is not Button { CommandParameter: AiProvider provider } || !ProviderAvailability.Supports(provider) || !DismissAccountMenu())
             return;
 
         switch (provider)
         {
             case AiProvider.Antigravity:
+#if MACCATALYST
+                await ConnectAgyAsync();
+#else
                 await LoginWithGoogleAsync();
+#endif
                 break;
             case AiProvider.Codex:
                 await LoginViaCodexCliAsync();
-                break;
-            case AiProvider.Cursor:
-                await PromptAddCursorAccount();
                 break;
             case AiProvider.OpenAiApi or AiProvider.GeminiApi:
                 await ConnectApiProjectAsync(provider);
@@ -176,7 +199,7 @@ public partial class MainPage
 
     private void UpdateWorkspaceRefreshState(AiProvider provider, IRefreshableAccount account, bool canceled)
     {
-        if (_isShuttingDown || TabContentHost?.Content is not WorkspaceHomeView home)
+        if (!CanRenderWorkspace || TabContentHost?.Content is not WorkspaceHomeView home)
             return;
 
         home.UpdateAccountRefreshState(provider, account.id,
@@ -191,7 +214,7 @@ public partial class MainPage
             return;
         }
 
-        if (_workspaceUpdatePending || _isShuttingDown || CurrentTab != "Workspace" ||
+        if (_workspaceUpdatePending || !CanRenderWorkspace ||
             (!_accountsLoaded && !DocumentationPreview.Enabled))
             return;
 
@@ -206,7 +229,7 @@ public partial class MainPage
 
     private void RenderWorkspaceOverview()
     {
-        if (!_isShuttingDown && CurrentTab == "Workspace" &&
+        if (CanRenderWorkspace &&
             TabContentHost?.Content is WorkspaceHomeView home)
         {
             home.UpdateOverview(ReadProviderAccounts(), IsAnonymousMode);

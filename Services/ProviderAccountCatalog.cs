@@ -4,78 +4,117 @@ using AIUsageMonitor.Models;
 
 namespace AIUsageMonitor.Services;
 
-internal enum QuotaUnit { Percent, Requests }
-internal sealed record ProviderQuota(
-    string Scope, double Used, double Limit, QuotaUnit Unit, DateTimeOffset? ResetsAt,
-    string? ModelId = null, string? Label = null, int? WindowDurationSeconds = null, bool? RequiresCredits = null);
-internal sealed record ProviderContext(string? Name, double UsedPercent, DateTimeOffset? ResetsAt, bool HitLimit);
 internal sealed record ProviderAccount(
     AiProvider Provider, string Id, string DisplayName, bool HasError, DateTime? LastUpdated,
-    IReadOnlyList<ProviderQuota> Quotas, ProviderContext? Context = null,
+    IReadOnlyList<ProviderQuota> Quotas,
     string? Email = null, string? CreditsDisplay = null,
     bool IsRefreshing = false, bool IsRefreshQueued = false, string? PlanDisplay = null,
     bool RequiresSubscription = false, string? Notice = null, ProviderPlanTier Tier = ProviderPlanTier.Unknown,
-    ApiCardMetrics? ApiMetrics = null);
+    ApiCardMetrics? ApiMetrics = null, DateTimeOffset? SubscriptionUntil = null);
 
 internal static class ProviderAccountCatalog
 {
-    public static IReadOnlyList<ProviderAccount> Read(
-        IEnumerable<CloudAccount> antigravity, IEnumerable<CodexAccount> codex, IEnumerable<CursorAccount> cursor,
-        bool anonymous)
+    internal static ProviderAccount Project(ApiProjectAccount account, int index, bool anonymous)
     {
-        var accounts = new List<ProviderAccount>();
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-        accounts.AddRange(antigravity.Select(account => new ProviderAccount(
+        var snapshot = account.Snapshot;
+        bool openAi = account.Provider == AiProvider.OpenAiApi;
+        string requests = snapshot?.Requests?.ToString("N0", culture) ?? "—";
+        string cost = snapshot?.Cost is { } total ? $"{total.ToString("N2", culture)} {snapshot.Currency}" : "—";
+        string updated = account.last_updated?.ToString("g", culture) ?? "—";
+        bool geminiKey = account.GeminiKeyFingerprint is not null;
+        var metrics = geminiKey
+            ? new ApiCardMetrics(LocalizationManager.Text("api_projects.listed_models"),
+                snapshot?.GeminiModels?.Length.ToString("N0", culture) ?? "—",
+                LocalizationManager.Text("api_projects.updated"), updated)
+            : openAi
+            ? new ApiCardMetrics(LocalizationManager.Text("api_projects.month_cost"), cost,
+                LocalizationManager.Text("api_projects.month_requests"), requests,
+                LocalizationManager.Text("api_projects.card_month_cost"))
+            : new ApiCardMetrics(LocalizationManager.Text("api_projects.day_requests"), requests,
+                LocalizationManager.Text("api_projects.updated"), updated,
+                LocalizationManager.Text("api_projects.card_day_requests"));
+        return new ProviderAccount(account.Provider, account.id,
+            anonymous ? LocalizationManager.Format("api_projects.anonymous", index + 1) : ApiProjectName(account),
+            account.HasError, account.last_updated, [], Email: anonymous || geminiKey ? null : account.ProjectId,
+            IsRefreshing: account.IsRefreshing, IsRefreshQueued: account.IsRefreshQueued,
+            Notice: ApiProjectNotice(account, updated), ApiMetrics: metrics);
+    }
+
+    internal static string ApiProjectName(ApiProjectAccount account) =>
+        account.GeminiKeyFingerprint is null ? account.ProjectId : account.Provider.Label();
+
+    private static string ApiProjectNotice(ApiProjectAccount account, string updated)
+    {
+        var lines = new List<string>();
+        if (account.HasError)
+            lines.Add(account.LastErrorMessage);
+        lines.Add(LocalizationManager.Format("api_projects.updated_at", updated));
+        if (account.Snapshot is { Partial: true })
+            lines.Add(LocalizationManager.Text("api_projects.partial"));
+        if (account.GeminiKeyFingerprint is not null)
+        {
+            lines.Add(LocalizationManager.Text("api_projects.gemini_metadata_only"));
+            if (account.Snapshot?.GeminiModels is { Length: > 0 } names)
+            {
+                lines.Add("");
+                lines.AddRange(names);
+            }
+        }
+        if (account.Snapshot?.Models is { Count: > 0 } models)
+        {
+            lines.Add("");
+            lines.Add(LocalizationManager.Text("api_projects.by_model"));
+            var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
+            lines.AddRange(models.OrderByDescending(model => model.Value)
+                .Select(model => $"{model.Key}  {model.Value.ToString("N0", culture)}"));
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    internal static ProviderAccount Project(CloudAccount account, bool anonymous)
+    {
+        var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
+        var plan = ProviderPlans.Resolve(AiProvider.Antigravity, account.plan_type);
+        return new ProviderAccount(
             AiProvider.Antigravity, account.id, account.DisplayName, account.HasError, account.last_updated,
-            ProviderQuotaSummary.SummarizeAntigravity(account.quotas.Select(quota => new ProviderQuota(
-                quota.display_name, 100 - quota.RemainingPercent, 100, QuotaUnit.Percent, quota.ResetAt, quota.ModelId, WindowDurationSeconds: quota.WindowDurationSeconds,
-                RequiresCredits: quota.RequiresCredits))),
+            ProviderQuotaSummary.SummarizeAntigravity(account.quotas
+#if MACCATALYST
+                .Where(AntigravityCliStatus.IsWindowQuota)
+#endif
+                .Select(ProviderQuota.FromAntigravity), plan.Tier),
             Email: anonymous ? null : ReadEmail(account.email),
             CreditsDisplay: account.CreditsReported ?? (account.credits != 0)
                 ? account.credits.ToString("N2", culture) + (account.CreditsStale ? " · " + LocalizationManager.Text("workspace.credits_stale") : "")
                 : "—",
             IsRefreshing: account.IsRefreshing,
             IsRefreshQueued: account.IsRefreshQueued,
-            PlanDisplay: account.PlanDisplay,
-            Tier: ProviderPlans.Classify(AiProvider.Antigravity, account.PlanDisplay))));
+            PlanDisplay: plan.Display, Tier: plan.Tier);
+    }
 
-        accounts.AddRange(codex.Select(account =>
+    internal static ProviderAccount Project(CodexAccount account, bool anonymous)
+    {
+        var quotas = new List<ProviderQuota>();
+        if (account.PrimaryWindowSeconds.HasValue || account.PrimaryResetAt > 0 || account.primaryUsedPercent > 0)
         {
-            var quotas = new List<ProviderQuota>();
-            if (account.PrimaryWindowSeconds.HasValue || account.PrimaryResetAt > 0 || account.primaryUsedPercent > 0)
-            {
-                quotas.Add(new("primary", account.primaryUsedPercent, 100, QuotaUnit.Percent,
-                    FromUnix(account.PrimaryResetAt), Label: GetCodexLabel(account.PrimaryWindowSeconds, account.primaryWindowLabel)));
-            }
-            if (account.HasSecondaryWindow && (account.SecondaryWindowSeconds.HasValue ||
-                account.SecondaryResetAt > 0 || account.secondaryUsedPercent > 0))
-            {
-                quotas.Add(new("secondary", account.secondaryUsedPercent, 100, QuotaUnit.Percent,
-                    FromUnix(account.SecondaryResetAt), Label: GetCodexLabel(account.SecondaryWindowSeconds, account.secondaryWindowLabel)));
-            }
-            return new ProviderAccount(AiProvider.Codex, account.id, account.DisplayName, account.HasError,
-                account.last_updated, quotas, Email: anonymous ? null : ReadEmail(account.email),
-                CreditsDisplay: account.CreditsDisplay, IsRefreshing: account.IsRefreshing,
-                IsRefreshQueued: account.IsRefreshQueued, PlanDisplay: account.PlanDisplay,
-                RequiresSubscription: account.IsTrialExpired, Notice: account.PromoMessage,
-                Tier: ProviderPlans.Classify(AiProvider.Codex, account.plan_type));
-        }));
-
-        accounts.AddRange(cursor.Select((account, index) => new ProviderAccount(
-            AiProvider.Cursor, account.id, anonymous ? $"Account {index + 1}" : account.DisplayName,
-            account.HasError, account.last_updated,
-            account.last_updated.HasValue
-                ? [new("monthly", account.monthly_used, account.monthly_limit, QuotaUnit.Requests, ToOffset(account.monthly_reset_date))]
-                : [],
-            Context: account.context_usage_percent > 0 || account.context_bottom_hit ||
-                     !string.IsNullOrWhiteSpace(account.context_composer_name)
-                ? new(anonymous ? null : account.context_composer_name, account.context_usage_percent,
-                    ToOffset(account.context_reset_date), account.context_bottom_hit)
-                : null,
-            Email: anonymous ? null : ReadEmail(account.email) ?? ReadEmail(account.login_email),
-            IsRefreshing: account.IsRefreshing, IsRefreshQueued: account.IsRefreshQueued,
-            PlanDisplay: LocalizationManager.Text("workspace.monthly_short"))));
-        return accounts;
+            quotas.Add(new("primary", account.primaryUsedPercent, 100,
+                FromUnix(account.PrimaryResetAt), Label: GetCodexLabel(account.PrimaryWindowSeconds, account.primaryWindowLabel),
+                WindowDurationSeconds: account.PrimaryWindowSeconds));
+        }
+        if (account.HasSecondaryWindow && (account.SecondaryWindowSeconds.HasValue ||
+            account.SecondaryResetAt > 0 || account.secondaryUsedPercent > 0))
+        {
+            quotas.Add(new("secondary", account.secondaryUsedPercent, 100,
+                FromUnix(account.SecondaryResetAt), Label: GetCodexLabel(account.SecondaryWindowSeconds, account.secondaryWindowLabel),
+                WindowDurationSeconds: account.SecondaryWindowSeconds));
+        }
+        var plan = ProviderPlans.Resolve(AiProvider.Codex, account.plan_type);
+        return new ProviderAccount(AiProvider.Codex, account.id, account.DisplayName, account.HasError,
+            account.last_updated, quotas, Email: anonymous ? null : ReadEmail(account.email),
+            CreditsDisplay: account.CreditsDisplay, IsRefreshing: account.IsRefreshing,
+            IsRefreshQueued: account.IsRefreshQueued, PlanDisplay: plan.Display,
+            RequiresSubscription: account.IsTrialExpired, Notice: account.PromoMessage,
+            Tier: plan.Tier, SubscriptionUntil: account.SubscriptionUntil);
     }
 
     private static string? ReadEmail(string? value) =>
@@ -84,13 +123,10 @@ internal static class ProviderAccountCatalog
     private static DateTimeOffset? FromUnix(long value) =>
         value is > 0 and <= 253402300799 ? DateTimeOffset.FromUnixTimeSeconds(value) : null;
 
-    private static DateTimeOffset? ToOffset(DateTime? value) =>
-        value.HasValue ? new DateTimeOffset(value.Value) : null;
-
     private static string? GetCodexLabel(int? duration, string savedLabel)
     {
         if (duration is { } seconds)
-            return seconds == 604800
+            return seconds == QuotaWindows.WeeklyWindow
                 ? LocalizationManager.Text("codex.weekly")
                 : CodexApiService.FormatWindowName(seconds);
 

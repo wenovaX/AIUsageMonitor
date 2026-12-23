@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using AIUsageMonitor.Localization;
 using AIUsageMonitor.Models;
@@ -14,7 +15,8 @@ using Windows.Security.Cryptography.DataProtection;
 
 namespace AIUsageMonitor.Services;
 
-internal sealed record ApiCardMetrics(string Label, string Value, string SecondaryLabel, string SecondaryValue);
+internal sealed record ApiCardMetrics(string Label, string Value, string SecondaryLabel, string SecondaryValue,
+    string? CardLabel = null);
 internal sealed record ApiUsageSnapshot(decimal? Cost, string? Currency, long? Requests,
     Dictionary<string, long>? Models = null, bool Partial = false, string[]? GeminiModels = null);
 
@@ -190,14 +192,14 @@ internal sealed class ApiProjectUsageService
         using var document = JsonDocument.Parse(credential);
         var root = document.RootElement;
         string header = Base64Url(Encoding.UTF8.GetBytes("""{"alg":"RS256","typ":"JWT"}"""));
-        string claims = Base64Url(JsonSerializer.SerializeToUtf8Bytes(new
+        string claims = Base64Url(Encoding.UTF8.GetBytes(new JsonObject
         {
-            iss = String(root, "client_email"),
-            scope = "https://www.googleapis.com/auth/monitoring.read",
-            aud = tokenUrl,
-            iat = now.ToUnixTimeSeconds(),
-            exp = now.AddMinutes(10).ToUnixTimeSeconds()
-        }));
+            ["iss"] = String(root, "client_email"),
+            ["scope"] = "https://www.googleapis.com/auth/monitoring.read",
+            ["aud"] = tokenUrl,
+            ["iat"] = now.ToUnixTimeSeconds(),
+            ["exp"] = now.AddMinutes(10).ToUnixTimeSeconds()
+        }.ToJsonString()));
         string assertion = $"{header}.{claims}";
         using var rsa = RSA.Create();
         rsa.ImportFromPem(String(root, "private_key") ?? "");

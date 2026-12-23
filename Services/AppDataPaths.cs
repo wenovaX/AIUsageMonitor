@@ -4,11 +4,16 @@ namespace AIUsageMonitor.Services;
 
 public static class AppDataPaths
 {
-    public static string UserDataDirectory { get; } = EnsureDirectory(Path.Combine(ExecutableDirectory,
+    public static string UserDataDirectory { get; } = EnsureDirectory(Path.Combine(StorageRoot,
         DocumentationPreview.Enabled ? "documentation-preview-data" : "userdata"));
     public static string DataDirectory { get; } = EnsureDirectory(Path.Combine(UserDataDirectory, "data"));
 
-    private static string ExecutableDirectory => GetExecutableDirectory();
+#if MACCATALYST
+    private static string StorageRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "AIUsageMonitor");
+#else
+    private static string StorageRoot => GetExecutableDirectory();
+#endif
 
     public static string GetDataFilePath(string fileName, string? legacyDirectory = null)
     {
@@ -17,6 +22,7 @@ public static class AppDataPaths
         if (DocumentationPreview.Enabled)
             return path;
 
+#if !MACCATALYST
         foreach (var sourceDirectory in GetLegacyDataDirectories(legacyDirectory))
         {
             if (File.Exists(path))
@@ -31,6 +37,7 @@ public static class AppDataPaths
             }
         }
 
+#endif
         return path;
     }
 
@@ -123,7 +130,13 @@ public static class AppDataPaths
 
     private static string EnsureDirectory(string path)
     {
+#if MACCATALYST
+        if (new DirectoryInfo(StorageRoot).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null)
+            throw new IOException("Unexpected symbolic link in app storage.");
+        Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+#else
         Directory.CreateDirectory(path);
+#endif
         return path;
     }
 

@@ -1,12 +1,19 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using AIUsageMonitor.Models;
 using System.Text;
 
 namespace AIUsageMonitor.Services;
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(TokenResponse))]
+[JsonSerializable(typeof(UserInfo))]
+internal partial class GoogleResponseJson : JsonSerializerContext;
 
 public class GoogleApiService
 {
@@ -81,7 +88,7 @@ public class GoogleApiService
 
         var response = await _httpClient.PostAsync(TokenUrl, content);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<TokenResponse>() ?? throw new Exception("Failed to parse token response");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse) ?? throw new Exception("Failed to parse token response");
     }
 
     /// <summary>
@@ -99,7 +106,7 @@ public class GoogleApiService
 
         var response = await _httpClient.PostAsync(TokenUrl, content, cancellationToken);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken: cancellationToken) ?? throw new Exception("Failed to parse token response");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse, cancellationToken) ?? throw new Exception("Failed to parse token response");
     }
 
     /// <summary>
@@ -112,16 +119,16 @@ public class GoogleApiService
 
         var response = await _httpClient.SendAsync(request);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<UserInfo>() ?? throw new Exception("Failed to parse user info");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.UserInfo) ?? throw new Exception("Failed to parse user info");
     }
 
-    private async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
+    internal async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
             var request = new HttpRequestMessage(HttpMethod.Post, LoadProjectUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Content = JsonContent.Create(new { metadata = new { ideType = "ANTIGRAVITY" } });
+            request.Content = new StringContent("""{"metadata":{"ideType":"ANTIGRAVITY"}}""", Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) return (null, null);
@@ -154,7 +161,7 @@ public class GoogleApiService
         {
             var request = new HttpRequestMessage(HttpMethod.Post, CreditsUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Content = JsonContent.Create(new { });
+            request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode)
@@ -184,7 +191,7 @@ public class GoogleApiService
         var (projectId, tier) = await FetchProjectContextAsync(accessToken, cancellationToken);
         var result = new QuotaData { PlanType = tier ?? "" };
 
-        var payload = projectId != null ? new { project = projectId } : (object)new { };
+        var payload = projectId != null ? new JsonObject { ["project"] = projectId }.ToJsonString() : "{}";
         var successfulEndpointCount = 0;
 
         foreach (var endpoint in QuotaEndpoints)
@@ -193,7 +200,7 @@ public class GoogleApiService
             {
                 var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-                request.Content = JsonContent.Create(payload);
+                request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
                 using var response = await _httpClient.SendAsync(request, cancellationToken);
                 if (!response.IsSuccessStatusCode) continue;
@@ -227,7 +234,7 @@ public class GoogleApiService
                                     System.Globalization.DateTimeStyles.AssumeUniversal, out var resetAt) ? resetAt : null,
                                 ModelId = modelName,
                                 WindowDurationSeconds = quotaInfo.TryGetProperty("windowDurationSeconds", out var duration) &&
-                                    duration.ValueKind == JsonValueKind.Number && duration.TryGetInt32(out int seconds) && seconds > 0
+                                    int.TryParse(duration.ToString(), out int seconds) && seconds > 0
                                     ? seconds : null,
                                 RequiresCredits = info.TryGetProperty("requiresCredits", out var creditGate) &&
                                     creditGate.ValueKind is JsonValueKind.True or JsonValueKind.False

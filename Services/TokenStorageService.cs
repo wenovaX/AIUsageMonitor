@@ -130,6 +130,12 @@ public class TokenStorageService
     /// </summary>
     public async Task RemoveTokensAsync(string accountId)
     {
+        try { await RemoveTokensCheckedAsync(accountId); }
+        catch (Exception ex) { Log.Error("Failed to remove tokens", ex); }
+    }
+
+    internal async Task RemoveTokensCheckedAsync(string accountId)
+    {
         await _fileSemaphore.WaitAsync();
         try
         {
@@ -141,10 +147,6 @@ public class TokenStorageService
 
             RemoveLegacySecureStorageTokens(accountId);
         }
-        catch (Exception ex)
-        {
-            Log.Error("Failed to remove tokens", ex);
-        }
         finally
         {
             _fileSemaphore.Release();
@@ -153,11 +155,13 @@ public class TokenStorageService
 
     private async Task<Dictionary<string, StoredTokenSet>> LoadStoreAsync()
     {
-        if (!File.Exists(_filePath))
-            return new Dictionary<string, StoredTokenSet>();
-
-        return await JsonFileUtility.ReadAsync<Dictionary<string, StoredTokenSet>>(_filePath)
-            ?? new Dictionary<string, StoredTokenSet>();
+        if (new FileInfo(_filePath).LinkTarget != null) throw new IOException();
+        try
+        {
+            return await JsonFileUtility.ReadAsync<Dictionary<string, StoredTokenSet>>(_filePath)
+                ?? throw new InvalidDataException();
+        }
+        catch (FileNotFoundException) { return new(); }
     }
 
     internal async Task SaveAccountTokensAsync(
@@ -226,6 +230,7 @@ public class TokenStorageService
 
     private async Task<(string? AccessToken, string? RefreshToken, DateTime? ExpiresAt)> LoadLegacySecureStorageTokensAsync(string accountId)
     {
+        if (OperatingSystem.IsMacCatalyst()) return default;
         var accessToken = await SecureStorage.Default.GetAsync($"{accountId}{AccessTokenSuffix}");
         var refreshToken = await SecureStorage.Default.GetAsync($"{accountId}{RefreshTokenSuffix}");
         var expiresStr = await SecureStorage.Default.GetAsync($"{accountId}_expires_at");
@@ -242,12 +247,14 @@ public class TokenStorageService
 
     private static void RemoveLegacySecureStorageTokens(string accountId)
     {
+        // The Mac port has no legacy Keychain entries or shared access group.
+        if (OperatingSystem.IsMacCatalyst()) return;
         SecureStorage.Default.Remove($"{accountId}{AccessTokenSuffix}");
         SecureStorage.Default.Remove($"{accountId}{RefreshTokenSuffix}");
         SecureStorage.Default.Remove($"{accountId}_expires_at");
     }
 
-    private sealed class StoredTokenSet
+    internal sealed class StoredTokenSet
     {
         public string AccessToken { get; set; } = "";
         public string RefreshToken { get; set; } = "";

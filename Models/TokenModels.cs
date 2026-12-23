@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Collections.ObjectModel;
 using System.Text.Json.Serialization;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 
 namespace AIUsageMonitor.Models;
 
@@ -53,26 +54,8 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     }
 
     [JsonIgnore]
-    public string PlanDisplay
-    {
-        get
-        {
-            if (string.IsNullOrWhiteSpace(plan_type))
-                return LocalizationManager.Text("workspace.plan_unknown");
+    public string PlanDisplay => ProviderPlans.Resolve(AiProvider.Antigravity, plan_type).Display;
 
-            var value = plan_type.Trim();
-            if (value.Contains("ultra", StringComparison.OrdinalIgnoreCase)) return "Google AI Ultra";
-            if (value.Contains("pro", StringComparison.OrdinalIgnoreCase) ||
-                value.Contains("premium", StringComparison.OrdinalIgnoreCase)) return "Google AI Pro";
-            if (value.Contains("free", StringComparison.OrdinalIgnoreCase))
-                return LocalizationManager.Text("workspace.plan_free");
-
-            value = System.Text.RegularExpressions.Regex.Replace(value, "([a-z])([A-Z])", "$1 $2")
-                .Replace('_', ' ').Replace('-', ' ').Trim();
-            return System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(value.ToLowerInvariant());
-        }
-    }
-    
     [JsonIgnore]
     public string access_token 
     { 

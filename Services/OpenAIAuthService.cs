@@ -1,7 +1,12 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace AIUsageMonitor.Services;
+
+[JsonSerializable(typeof(OpenAITokenResponse))]
+internal partial class OpenAITokenJson : JsonSerializerContext;
 
 public class OpenAIAuthService
 {
@@ -16,13 +21,13 @@ public class OpenAIAuthService
 		using var request = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint);
 		request.Headers.Add("Accept", "application/json");
 		request.Content = new StringContent(
-			JsonSerializer.Serialize(new
+			new JsonObject
 			{
-				client_id = ClientId,
-				grant_type = "refresh_token",
-				refresh_token = refreshToken,
-				scope = Scopes,
-			}),
+				["client_id"] = ClientId,
+				["grant_type"] = "refresh_token",
+				["refresh_token"] = refreshToken,
+				["scope"] = Scopes,
+			}.ToJsonString(),
 			Encoding.UTF8,
 			"application/json");
 
@@ -32,7 +37,7 @@ public class OpenAIAuthService
 		if (!response.IsSuccessStatusCode)
 			throw new Exception($"Token refresh failed ({response.StatusCode}): {json}");
 
-		return JsonSerializer.Deserialize<OpenAITokenResponse>(json)
+		return JsonSerializer.Deserialize(json, OpenAITokenJson.Default.OpenAITokenResponse)
 			?? throw new Exception("Failed to parse refresh response.");
 	}
 }

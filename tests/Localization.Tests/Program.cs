@@ -54,7 +54,7 @@ if (errors.Count == 0)
     LocalizationManager.Initialize("ko-KR");
     if (LocalizationManager.ActiveLanguage != "ko" || LocalizationManager.Text("common.ok") != "확인")
         errors.Add("Korean language selection did not load the expected catalog.");
-    if (LocalizationManager.Format("cursor.context_remaining", 12.5) != "12.5% 남음")
+    if (LocalizationManager.Format("tray.remaining", 12.5) != "12.5 남음")
         errors.Add("Localized format strings did not resolve correctly.");
     if (LocalizationManager.Text("codex.account_default") != "Codex 계정" ||
         LocalizationManager.Format("codex.anonymous_user", 1) != "사용자 1")
@@ -65,7 +65,7 @@ if (errors.Count == 0)
     {
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
         LocalizationManager.Initialize("en");
-        if (LocalizationManager.Format("cursor.context_remaining", 12.5) != "12.5% left")
+        if (LocalizationManager.Format("tray.remaining", 12.5) != "12.5 left")
             errors.Add("Number formatting did not follow the selected language.");
     }
     finally

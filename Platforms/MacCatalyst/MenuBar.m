@@ -1,0 +1,167 @@
+// A macOS library loaded only by the Catalyst host. Keep AppKit out of the UIKit target.
+#import <AppKit/AppKit.h>
+
+@interface AIUsageMenu : NSObject <NSWindowDelegate, NSMenuDelegate>
+@property(nonatomic, strong) NSStatusItem *item;
+@property(nonatomic) BOOL hideDockOnClose;
+@property(nonatomic) BOOL dockHidden;
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, weak) id<NSWindowDelegate> original;
+@property(nonatomic, copy) NSArray<NSString *> *lines;
+@end
+
+@implementation AIUsageMenu
+- (instancetype)init {
+    if ((self = [super init])) {
+        _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+        _item.button.image = [NSImage imageWithSystemSymbolName:@"gauge.with.dots.needle.67percent"
+                                     accessibilityDescription:@"AIUsageMonitor"];
+        if (!_item.button.image) _item.button.title = @"AI";
+        _item.button.toolTip = @"AIUsageMonitor";
+        _item.menu = [[NSMenu alloc] initWithTitle:@"AIUsageMonitor"];
+        _item.menu.autoenablesItems = NO;
+        _item.menu.delegate = self;
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(update:) name:@"AIUsage.Update" object:nil];
+        [center addObserver:self selector:@selector(attach:) name:NSWindowDidBecomeMainNotification object:nil];
+        [center addObserver:self selector:@selector(finishQuit:) name:@"AIUsage.Stopped" object:nil];
+        [center addObserver:self selector:@selector(dockPreference:) name:@"AIUsage.HideDockOnClose" object:nil];
+        [center addObserver:self selector:@selector(restoreDock:) name:NSApplicationWillUnhideNotification object:NSApp];
+        [self attach:nil];
+    }
+    return self;
+}
+
+- (void)attach:(NSNotification *)note {
+    NSWindow *window = note.object ?: NSApp.mainWindow;
+    if (self.window || !window || window.isSheet || !window.canBecomeMainWindow ||
+        !(window.styleMask & NSWindowStyleMaskClosable)) return;
+    self.window = window;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dismissPopups:)
+        name:NSWindowDidResignKeyNotification object:window];
+    self.original = window.delegate;
+    window.delegate = self;
+}
+
+// Forward Catalyst's existing window delegate callbacks except for closing the primary window.
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self.original respondsToSelector:selector];
+}
+- (id)forwardingTargetForSelector:(SEL)selector {
+    return [self.original respondsToSelector:selector] ? self.original : [super forwardingTargetForSelector:selector];
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (sender != self.window || !self.item.visible) return YES;
+    [NSApp hide:nil];
+    if (self.hideDockOnClose && NSApp.activationPolicy == NSApplicationActivationPolicyRegular)
+        self.dockHidden = [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    return NO;
+}
+
+- (void)dismissPopups:(NSNotification *)note {
+    [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.DismissPopups" object:nil];
+}
+
+- (void)dockPreference:(NSNotification *)note {
+    self.hideDockOnClose = [note.object boolValue];
+}
+- (void)restoreDock:(NSNotification *)note {
+    if (self.dockHidden && [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular])
+        self.dockHidden = NO;
+}
+
+- (void)update:(NSNotification *)note {
+    self.lines = note.object;
+    [self attach:nil];
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [self dismissPopups:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.MenuOpening" object:nil];
+    [menu removeAllItems];
+    if (self.lines.count < 4) return;
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
+    NSFont *valueFont = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
+    CGFloat columnWidths[] = { 62, 114, 44 };
+    for (NSString *line in self.lines) {
+        if (![line hasPrefix:@"="]) continue;
+        NSArray *cells = [[line substringFromIndex:1] componentsSeparatedByString:@"\t"];
+        if (cells.count != 3) continue;
+        for (NSUInteger column = 0; column < 3; column++) {
+            CGFloat width = [cells[column] sizeWithAttributes:@{NSFontAttributeName:column == 1 ? font : valueFont}].width;
+            columnWidths[column] = MAX(columnWidths[column], ceil(width));
+        }
+    }
+    CGFloat middle = columnWidths[0] + 16;
+    CGFloat end = middle + columnWidths[1] + 18 + columnWidths[2];
+    NSMutableParagraphStyle *columns = [[NSMutableParagraphStyle alloc] init];
+    columns.tabStops = @[
+        [[NSTextTab alloc] initWithTextAlignment:NSTextAlignmentLeft location:middle options:@{}],
+        [[NSTextTab alloc] initWithTextAlignment:NSTextAlignmentRight location:end options:@{}]
+    ];
+    SEL actions[] = {@selector(show:), @selector(refresh:), @selector(toggle:), @selector(quit:)};
+    for (NSUInteger i = 4; i < self.lines.count; i++) {
+        NSString *line = self.lines[i];
+        if (!line.length) {
+            [menu addItem:NSMenuItem.separatorItem];
+            continue;
+        }
+        BOOL heading = [line hasPrefix:@"#"];
+        NSMenuItem *row = [menu addItemWithTitle:@"" action:@selector(show:) keyEquivalent:@""];
+        row.target = self;
+        if ([line hasPrefix:@"="]) {
+            NSString *text = [line substringFromIndex:1];
+            NSMutableAttributedString *usage = [[NSMutableAttributedString alloc] initWithString:text
+                attributes:@{NSParagraphStyleAttributeName:columns, NSFontAttributeName:font,
+                             NSForegroundColorAttributeName:NSColor.secondaryLabelColor}];
+            NSRange first = [text rangeOfString:@"\t"];
+            NSRange last = [text rangeOfString:@"\t" options:NSBackwardsSearch];
+            if (first.location < last.location) {
+                NSDictionary *emphasis = @{NSFontAttributeName:valueFont, NSForegroundColorAttributeName:NSColor.labelColor};
+                [usage addAttributes:emphasis range:NSMakeRange(0, first.location)];
+                [usage addAttributes:emphasis range:NSMakeRange(NSMaxRange(last), text.length - NSMaxRange(last))];
+            }
+            row.attributedTitle = usage;
+            continue;
+        }
+        row.attributedTitle = [[NSAttributedString alloc] initWithString:[line substringFromIndex:1]
+            attributes:@{NSFontAttributeName:heading ? [NSFont boldSystemFontOfSize:13] : [NSFont menuFontOfSize:13],
+                         NSForegroundColorAttributeName:heading ? NSColor.labelColor : NSColor.secondaryLabelColor}];
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    for (NSUInteger i = 0; i < 4; i++) {
+        if (i == 3) [menu addItem:NSMenuItem.separatorItem];
+        NSString *label = self.lines[i];
+        NSMenuItem *action = [menu addItemWithTitle:i == 2 ? [label substringFromIndex:1] : label action:actions[i] keyEquivalent:@""];
+        if (i == 2) action.state = [label hasPrefix:@"+"] ? NSControlStateValueOn : NSControlStateValueOff;
+        action.target = self;
+    }
+}
+
+- (void)show:(id)sender {
+    [self restoreDock:nil];
+    [NSApp unhide:nil];
+    [self.window deminiaturize:nil];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+- (void)refresh:(id)sender {
+    [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.Refresh" object:nil];
+}
+- (void)toggle:(id)sender {
+    [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.Toggle" object:nil];
+}
+- (void)finishQuit:(NSNotification *)note {
+    // AppKit termination runs a nested event loop. Leave the managed dispatch queue first.
+    self.window.delegate = self.original;
+    [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0.05];
+}
+- (void)quit:(id)sender {
+    [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.Quit" object:nil];
+}
+@end
+
+static AIUsageMenu *menu;
+__attribute__((constructor)) static void InstallMenu(void) {
+    menu = [[AIUsageMenu alloc] init];
+}

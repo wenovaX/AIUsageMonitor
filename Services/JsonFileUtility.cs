@@ -7,11 +7,26 @@ public static class JsonFileUtility
 {
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
+#if MACCATALYST
+    private static System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> Metadata<T>(JsonSerializerOptions? options)
+    {
+        var context = options == null ? MacStorageJson.Default : new MacStorageJson(new JsonSerializerOptions(options));
+        return context.GetTypeInfo(typeof(T)) as System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>
+            ?? throw new NotSupportedException($"Missing JSON metadata for {typeof(T)}");
+    }
+
+    public static T? Deserialize<T>(string json, JsonSerializerOptions? options = null) =>
+        JsonSerializer.Deserialize(json, Metadata<T>(options));
+
+    public static string Serialize<T>(T value, JsonSerializerOptions? options = null) =>
+        JsonSerializer.Serialize(value, Metadata<T>(options));
+#else
     public static T? Deserialize<T>(string json, JsonSerializerOptions? options = null) =>
         JsonSerializer.Deserialize<T>(json, options);
 
     public static string Serialize<T>(T value, JsonSerializerOptions? options = null) =>
         JsonSerializer.Serialize(value, options);
+#endif
 
     public static Task<string> ReadTextAsync(string path) => File.ReadAllTextAsync(path, Utf8);
 

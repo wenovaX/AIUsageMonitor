@@ -1,0 +1,17 @@
+<Project>
+  <!-- A sandboxed Catalyst process cannot execute ~/.local/bin/agy directly.
+       Stage the locally installed Google-signed CLI in development builds only.
+       Other builds can opt in with -p:AgyCliPath=... . -->
+  <Target Name="StageAntigravityCli" BeforeTargets="_CodesignAppBundle"
+          Condition="'$(TargetPlatformIdentifier)' == 'maccatalyst'">
+    <PropertyGroup>
+      <_AgySource>$(AgyCliPath)</_AgySource>
+      <_AgySource Condition="'$(_AgySource)' == '' and '$(Configuration)' == 'Debug' and Exists('$(HOME)/.local/bin/agy')">$(HOME)/.local/bin/agy</_AgySource>
+      <_AgyHelper>$(AppBundleDir)/Contents/Helpers/agy</_AgyHelper>
+    </PropertyGroup>
+    <Delete Files="$(_AgyHelper)" Condition="'$(_AgySource)' == '' and Exists('$(_AgyHelper)')" />
+    <MakeDir Directories="$(AppBundleDir)/Contents/Helpers" Condition="'$(_AgySource)' != ''" />
+    <Copy SourceFiles="$(_AgySource)" DestinationFiles="$(_AgyHelper)" Condition="'$(_AgySource)' != ''" />
+    <Exec Condition="'$(_AgySource)' != ''" Command="codesign --verify --strict -R '=anchor apple generic and certificate leaf[subject.OU] = &quot;EQHXZ8M8AV&quot;' &quot;$(_AgyHelper)&quot;" />
+  </Target>
+</Project>

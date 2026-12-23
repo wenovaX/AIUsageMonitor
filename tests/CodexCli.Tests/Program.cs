@@ -1,0 +1,195 @@
+using System.Text.Json;
+using AIUsageMonitor.Services;
+
+// The test executable also serves as the child CLI.
+if (args.Length > 0)
+{
+    var home = Environment.GetEnvironmentVariable("CODEX_HOME");
+    if (home != Directory.GetCurrentDirectory() || home != Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME")
+        || !args.Contains("cli_auth_credentials_store=file") || Environment.GetEnvironmentVariable("OPENAI_API_KEY") != null)
+        Environment.Exit(2);
+    if (args[0] is "login" or "logout")
+    {
+        if (args[0] == "login" && File.Exists("callback-error"))
+        {
+            if (File.ReadAllText("callback-error") == "saved")
+            {
+                File.WriteAllText("state", "login");
+                File.WriteAllText("auth.json", "{}");
+            }
+            Environment.Exit(1);
+        }
+        File.WriteAllText("state", args[0]);
+        return;
+    }
+    if (args[0] != "app-server") Environment.Exit(3);
+    File.AppendAllText("starts", Environment.ProcessId + Environment.NewLine);
+    while (Console.ReadLine() is { } line)
+    {
+        using var json = JsonDocument.Parse(line);
+        var request = json.RootElement;
+        if (!request.TryGetProperty("id", out var id)) continue;
+        var state = File.ReadAllText("state");
+        if (state == "hang") await Task.Delay(30000);
+        object result = request.GetProperty("method").GetString() switch
+        {
+            "initialize" => new { },
+            "account/read" when state == "login" => new { account = new { type = "chatgpt", email = "test@example.invalid", planType = "plus" } },
+            "account/read" => new { account = (object?)null },
+            "account/rateLimits/read" => new { rateLimits = new {
+                primary = new { usedPercent = 27, windowDurationMins = 300, resetsAt = 1900000000 },
+                secondary = new { usedPercent = 55, windowDurationMins = 10080 } } },
+            _ => throw new Exception("Unexpected request")
+        };
+        Console.WriteLine(JsonSerializer.Serialize(new { id, result }));
+    }
+    return;
+}
+
+var root = AppDataPaths.DataDirectory;
+var cli = new CodexCliService(Environment.ProcessPath!);
+try
+{
+    Environment.SetEnvironmentVariable("OPENAI_API_KEY", "test-only");
+    var first = Guid.NewGuid();
+    var second = Guid.NewGuid();
+    var identity = await cli.LoginAsync(first, default);
+    await cli.LoginAsync(second, default);
+    var failure = Path.Combine(LocalAppData.ProfileDirectory(first), "callback-error");
+    File.WriteAllText(failure, "saved");
+    if (await cli.LoginAsync(first, default) != identity) throw new Exception("Did not recover saved login");
+    File.WriteAllText(failure, "unchanged");
+    try { await cli.LoginAsync(first, default); throw new Exception("Accepted stale login"); }
+    catch (InvalidOperationException) { }
+    File.Delete(failure);
+    string authPath = Path.Combine(LocalAppData.ProfileDirectory(first), "auth.json");
+    var future = DateTimeOffset.UtcNow.AddDays(6);
+    void SaveClaims(DateTimeOffset? until, string accountId = "one")
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
+        {
+            ["email"] = identity.Email,
+            ["https://api.openai.com/auth"] = new
+            {
+                chatgpt_account_id = accountId, chatgpt_plan_type = "plus",
+                chatgpt_subscription_active_until = until
+            }
+        });
+        string jwt = $"header.{System.Buffers.Text.Base64Url.EncodeToString(payload)}.signature";
+        File.WriteAllText(authPath, JsonSerializer.Serialize(new { tokens = new { account_id = "one", id_token = jwt } }));
+    }
+    Task<DateTimeOffset?> ReadDate() => CodexCliService.ReadSubscriptionUntilAsync(first, identity.Email, "plus");
+    foreach (var invalid in new[] { "{}", "{", """{"tokens":{"account_id":"one","id_token":"x.%.z"}}""" })
+    {
+        File.WriteAllText(authPath, invalid);
+        if (await ReadDate() != null) throw new Exception("Invalid profile produced a date");
+    }
+    SaveClaims(null);
+    if (await ReadDate() != null) throw new Exception("Missing date");
+    SaveClaims(future.AddDays(-7));
+    if (await ReadDate() != null) throw new Exception("Past date");
+    SaveClaims(future, "other");
+    if (await ReadDate() != null) throw new Exception("Wrong workspace");
+    SaveClaims(future);
+    if (await CodexCliService.ReadSubscriptionUntilAsync(first, "other@example.invalid", "plus") != null ||
+        await CodexCliService.ReadSubscriptionUntilAsync(first, identity.Email, "pro") != null)
+        throw new Exception("Mismatched identity or plan");
+    var usage = await cli.ReadUsageAsync(first, identity.Email);
+    if (usage.SubscriptionUntil != future) throw new Exception("Missing active subscription date");
+    if (usage.RateLimit?.PrimaryWindow is not { UsedPercent: 27, LimitWindowSeconds: 18000, ResetAt: 1900000000 }
+        || usage.RateLimit.SecondaryWindow is not { UsedPercent: 55, LimitWindowSeconds: 604800 })
+        throw new Exception("Invalid usage");
+    string Starts(Guid key) => Path.Combine(LocalAppData.ProfileDirectory(key), "starts");
+    int Count(Guid key) => File.ReadAllLines(Starts(key)).Length;
+    Task Read(Guid key) => cli.ReadUsageAsync(key, identity.Email, reuseServer: true);
+    bool Alive(Guid key)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllLines(Starts(key))[^1]));
+            return !process.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    File.WriteAllText(Path.Combine(LocalAppData.ProfileDirectory(second), "auth.json"), "{}");
+    int initial = Count(first);
+    await Read(first);
+    await Read(first);
+    if (Count(first) != initial + 1 || !Alive(first)) throw new Exception("Server not reused");
+    int other = Count(second);
+    await Read(second);
+    if (Count(second) != other + 1 || Alive(second)) throw new Exception("Wrong profile or two idle servers");
+    await cli.SetReuseEnabledAsync(false);
+    if (Alive(first)) throw new Exception("Hidden idle server");
+    await Read(first);
+    if (Alive(first)) throw new Exception("Hidden read retained a server");
+    await cli.SetReuseEnabledAsync(true);
+    await Read(first);
+    await cli.ReadUsageAsync(first, identity.Email);
+    if (Alive(first)) throw new Exception("Automatic refresh retained a server");
+    await Read(first);
+    var stamp = Path.Combine(LocalAppData.ProfileDirectory(first), "auth.json");
+    File.SetLastWriteTimeUtc(stamp, DateTime.UtcNow.AddMinutes(-1));
+    var oldCount = Count(first);
+    await Read(first);
+    if (Count(first) != oldCount + 1) throw new Exception("Reused replaced credentials");
+    await Task.Delay(TimeSpan.FromSeconds(10.5));
+    if (Alive(first)) throw new Exception("Idle lease did not expire");
+    await Read(first);
+    try { await cli.ReadUsageAsync(first, "other@example.invalid", reuseServer: true); throw new Exception("Accepted wrong account"); }
+    catch (CodexCliAuthenticationException) { }
+    if (Alive(first)) throw new Exception("Retained mismatched identity");
+    await Read(first);
+    await cli.LogoutAsync(first);
+    if (Alive(first)) throw new Exception("Logout left running server");
+    try { await cli.ReadUsageAsync(first, identity.Email); throw new Exception("Accepted signed-out account"); }
+    catch (CodexCliAuthenticationException) { }
+    await cli.ReadUsageAsync(second, identity.Email);
+    File.WriteAllText(Path.Combine(root, "codex-profiles", first.ToString("N"), "state"), "hang");
+    using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+    try { await cli.ReadUsageAsync(first, identity.Email, cancel.Token); throw new Exception("Ignored cancellation"); }
+    catch (OperationCanceledException) { }
+    await cli.LoginAsync(first, default);
+    var neighbor = Path.Combine(root, "outside");
+    Directory.CreateDirectory(neighbor);
+    if (!OperatingSystem.IsWindows())
+        Directory.CreateSymbolicLink(Path.Combine(LocalAppData.ProfileDirectory(first), "link"), neighbor);
+    await Read(first);
+    using var cached = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllLines(Starts(first))[^1]));
+    await cli.DeleteLocalProfileAsync(first);
+    if (!cached.HasExited) throw new Exception("Profile removed before process exit");
+    if (Directory.Exists(LocalAppData.ProfileDirectory(first)) || !Directory.Exists(neighbor))
+        throw new Exception("Incorrect profile cleanup");
+    await cli.ReadUsageAsync(second, identity.Email);
+    await ResetTestDataAsync();
+    if (Directory.Exists(root)) throw new Exception("Reset left data behind");
+    Console.WriteLine("PASS cleanup, reset, login, usage, identity, logout, isolation, cancellation and retry");
+}
+finally
+{
+    await cli.SetReuseEnabledAsync(false);
+    await ResetTestDataAsync();
+}
+
+static async Task ResetTestDataAsync()
+{
+    // Windows may still hold the child working directory after process exit.
+    for (int attempt = 0; ; attempt++)
+    {
+        try { LocalAppData.Reset(); return; }
+        catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) == 32 && attempt < 8)
+        {
+            await Task.Delay(50);
+        }
+    }
+}
+
+namespace AIUsageMonitor.Services
+{
+    internal static class AppDataPaths
+    {
+        internal static string UserDataDirectory { get; } = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+        internal static string DataDirectory => Path.Combine(UserDataDirectory, "data");
+    }
+}

@@ -1,7 +1,7 @@
 # AIUsageMonitor
 
 See how much AI usage you have left and when it resets.<br>
-Monitor Antigravity, Codex, and Cursor accounts together in one Windows app.
+Monitor Antigravity and Codex accounts together in one Windows app.
 
 [한국어](README.kr.md) · [Visual guide](USAGE_GUIDE.md) · [Release notes](RELEASE_NOTES.md) · [Developer notes](DEVELOPMENT.md)
 
@@ -17,10 +17,10 @@ Monitor Antigravity, Codex, and Cursor accounts together in one Windows app.
 
 ## Preview
 
-The v1.3.0 workspace shows account limits and API projects side by side.<br>
+The workspace shows account limits and API projects side by side.<br>
 All data shown is fictional.
 
-![Workspace with circular usage gauges](Preview/Workspace.png)
+![Workspace with usage gauges](Preview/Workspace.png)
 
 Select a Codex card to see when each limit resets.
 
@@ -36,7 +36,6 @@ Select a Codex card to see when each limit resets.
 | --- | --- |
 | Antigravity | Google account |
 | Codex | Codex CLI and ChatGPT account |
-| Cursor | A signed-in Cursor desktop app on this PC |
 | Gemini API | Google AI Studio API key |
 | OpenAI API | Project ID and organization Admin API key |
 

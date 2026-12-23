@@ -5,8 +5,10 @@
     <BuildRoot>$(MSBuildThisFileDirectory)build\</BuildRoot>
     <BuildWorkRoot>$(BuildRoot)temp\msbuild\$(BuildLane)\$(MSBuildProjectName)\</BuildWorkRoot>
     <BaseIntermediateOutputPath>$(BuildWorkRoot)obj\</BaseIntermediateOutputPath>
-    <BaseOutputPath Condition="'$(BuildLane)' == 'development'">$(BuildRoot)development\$(MSBuildProjectName)\bin\</BaseOutputPath>
-    <BaseOutputPath Condition="'$(BuildLane)' != 'development'">$(BuildWorkRoot)bin\</BaseOutputPath>
+    <!-- On macOS only the main Release app lives outside the disposable tree. -->
+    <BaseOutputPath>$(BuildWorkRoot)bin\</BaseOutputPath>
+    <BaseOutputPath Condition="'$(BuildLane)' == 'development' and
+        (!$([MSBuild]::IsOSPlatform('OSX')) or ('$(MSBuildProjectName)' == 'AIUsageMonitor' and '$(Configuration)' == 'Release'))">$(BuildRoot)development\$(MSBuildProjectName)\bin\</BaseOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**;build\**;tempbin\**;tempobj\**</DefaultItemExcludes>
   </PropertyGroup>
 </Project>

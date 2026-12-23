@@ -1,13 +1,13 @@
 # AIUsageMonitor
 
 AI를 얼마나 더 쓸 수 있는지, 한도가 언제 다시 채워지는지 확인하세요.<br>
-Antigravity·Codex·Cursor 계정을 한 화면에서 볼 수 있는 Windows 앱입니다.
+Antigravity와 Codex 계정을 한 화면에서 볼 수 있는 Windows 앱입니다.
 
 [English](README.md) · [화면 가이드](USAGE_GUIDE.md#한국어) · [릴리스 노트](RELEASE_NOTES.md) · [개발 문서](DEVELOPMENT.kr.md)
 
 ## 주요 기능
 
-- 원형 게이지로 남은 한도를 확인하세요.
+- 게이지로 남은 한도를 확인하세요.
 - 서비스별로 계정을 묶거나 플랜과 남은 한도에 따라 정렬하세요.
 - 카드를 눌러 초기화 시각과 크레딧을 확인하세요.
 - Gemini API 키와 OpenAI API 프로젝트를 연결하세요.
@@ -17,10 +17,10 @@ Antigravity·Codex·Cursor 계정을 한 화면에서 볼 수 있는 Windows 앱
 
 ## 화면 미리보기
 
-v1.3.0 작업실에서 계정 한도와 API 프로젝트를 함께 볼 수 있습니다.<br>
+작업실에서 계정 한도와 API 프로젝트를 함께 볼 수 있습니다.<br>
 화면 속 계정과 수치는 모두 예시입니다.
 
-![원형 게이지로 남은 사용량을 표시하는 작업실](Preview/ko/Workspace.png)
+![게이지로 남은 사용량을 표시하는 작업실](Preview/ko/Workspace.png)
 
 Codex 카드를 누르면 5시간 한도와 주간 한도가 각각 언제 초기화되는지 볼 수 있습니다.
 
@@ -36,7 +36,6 @@ Codex 카드를 누르면 5시간 한도와 주간 한도가 각각 언제 초�
 | --- | --- |
 | Antigravity | Google 계정 |
 | Codex | Codex CLI와 ChatGPT 계정 |
-| Cursor | 같은 PC에서 로그인한 Cursor 데스크톱 앱 |
 | Gemini API | Google AI Studio API 키 |
 | OpenAI API | 프로젝트 ID와 조직 Admin API 키 |
 

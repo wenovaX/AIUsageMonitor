@@ -9,11 +9,13 @@ namespace AIUsageMonitor.Views;
 public sealed class WorkspaceDrawer : Border
 {
 #if WINDOWS
-    private readonly Windows.UI.ViewManagement.UISettings _settings = new();
     private Storyboard? _slide;
     private Storyboard? _contentTransition;
     private TaskCompletionSource? _slideCompletion;
-    public bool AnimationsEnabled => _settings.AnimationsEnabled;
+    public bool AnimationsEnabled => CardMotion.Enabled;
+#elif MACCATALYST
+    // Catalyst uses native transitions without the MAUI slide, snapshot or scroll animation.
+    public bool AnimationsEnabled => false;
 #else
     public bool AnimationsEnabled => true;
 #endif
@@ -184,6 +186,11 @@ public sealed class WorkspaceDrawer : Border
 
     internal Task SlideToAsync(double target, uint duration, bool opening, double? initialOffset = null)
     {
+#if MACCATALYST
+        if (!opening) return MacWorkspaceMotion.HideAsync(this, 7);
+        MacWorkspaceMotion.Reveal(this, CardMotion.DrawerOpen, 0, 12, .62f);
+        return Task.CompletedTask;
+#else
 #if WINDOWS
         if (Handler?.PlatformView is Microsoft.UI.Xaml.UIElement element)
         {
@@ -200,13 +207,14 @@ public sealed class WorkspaceDrawer : Border
         }
 #endif
         this.CancelAnimations();
-        TranslationY = initialOffset ?? TranslationY;
         if (!AnimationsEnabled)
         {
             TranslationY = target;
             return Task.CompletedTask;
         }
+        TranslationY = initialOffset ?? TranslationY;
         return this.TranslateToAsync(0, target, duration, opening ? Easing.CubicOut : Easing.CubicInOut);
+#endif
     }
 
 #if WINDOWS

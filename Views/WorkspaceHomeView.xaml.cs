@@ -26,15 +26,38 @@ public partial class WorkspaceHomeView : MainPageTabView
     private readonly DetailMetricView[] _detailMetrics;
     private readonly Label _detailMessage = DetailText("");
     private readonly IDispatcherTimer _resetCueTimer;
-#if DOCUMENTATION_PREVIEW
-    internal bool IsPreviewDetailOpen => DetailDock.IsVisible;
-    internal Task OpenPreviewDetailAsync() => SelectAccountAsync((AiProvider.Codex, "orbit"));
-#endif
+    private readonly IDispatcherTimer _searchTimer;
+    private string _appliedSearch = "";
 
     internal WorkspaceHomeView(WorkspaceHomeViewModel viewModel)
     {
         InitializeComponent();
         _viewModel = viewModel;
+#if MACCATALYST
+        ConfigureMacWorkspace();
+#else
+        Loaded += (_, _) => QueueViewportUpdate();
+#endif
+        AccountScroll.Scrolled += (_, _) => QueueViewportUpdate();
+        AccountScroll.SizeChanged += (_, _) => QueueViewportUpdate();
+        AccountSections.SizeChanged += (_, _) => QueueViewportUpdate();
+        Header.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        Header.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        Header.SizeChanged += (_, _) =>
+        {
+            bool stacked = Header.Width < 840;
+            SearchField.WidthRequest = Math.Clamp(Header.Width - 351, 150, 214);
+            if (Width > 0 && BindingContext is MainPage owner)
+            {
+                owner.DismissAccountMenu(restoreFocus: false);
+                DismissViewOptions(restoreFocus: false);
+            }
+            Grid.SetRow(ToolbarButtons, stacked ? 1 : 0);
+            Grid.SetColumn(ToolbarButtons, stacked ? 0 : 1);
+            Grid.SetColumnSpan(ToolbarButtons, stacked ? 2 : 1);
+            Grid.SetColumnSpan(WorkspaceTitle, stacked ? 2 : 1);
+            Header.RowSpacing = stacked ? 12 : 0;
+        };
         DetailPanel.SizeChanged += OnDetailPanelSizeChanged;
         _detailMetrics = [CreateDetailMetric(), CreateDetailMetric()];
         for (int column = 0; column < _detailMetrics.Length; column++)
@@ -46,18 +69,34 @@ public partial class WorkspaceHomeView : MainPageTabView
         }
         DetailQuotas.Add(_detailMessage, 0);
         Grid.SetColumnSpan(_detailMessage, _detailMetrics.Length);
+        _searchTimer = Dispatcher.CreateTimer();
+        _searchTimer.Interval = TimeSpan.FromMilliseconds(130);
+        _searchTimer.IsRepeating = false;
+        _searchTimer.Tick += (_, _) => ApplySearch();
         _resetCueTimer = Dispatcher.CreateTimer();
-        _resetCueTimer.Interval = TimeSpan.FromSeconds(30);
+        _resetCueTimer.Interval = QuotaWindows.CheckInterval;
         _resetCueTimer.Tick += (_, _) => RefreshResetCues();
-        Loaded += (_, _) =>
+        TabShown += (_, _) =>
         {
             if (_selected.HasValue)
                 RenderDetail();
-            RefreshResetCues();
-            _resetCueTimer.Start();
+            QueueViewportUpdate();
+#if MACCATALYST
+            foreach (var tile in _tiles.Values) tile.ResumeRefreshMotion();
+#endif
+            ResumeTimers();
         };
-        Unloaded += (_, _) =>
+        TabHidden += (_, _) =>
         {
+#if MACCATALYST
+            ClearMacHover();
+            foreach (var tile in _tiles.Values)
+            {
+                tile.StopRefreshMotion();
+                tile.ClearRefillMarks();
+            }
+#endif
+            _searchTimer.Stop();
             _resetCueTimer.Stop();
             ResetDetailStack();
             _presentedAccount = _selected;
@@ -67,6 +106,12 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     internal void ApplyTheme()
     {
+#if MACCATALYST
+        // UIKit can retain the previous button fill while this tab is detached.
+        AccountMenuButton.BackgroundColor = AppPalette.Get("ActionBackground");
+        AccountMenuButton.TextColor = AppPalette.Get("ActionText");
+        if (_scrambledName == null) EditAlias.TextColor = AppPalette.Get("TextPrimary");
+#endif
         foreach (var tile in _tiles.Values)
             tile.ApplyTheme();
 
@@ -87,7 +132,15 @@ public partial class WorkspaceHomeView : MainPageTabView
             _ = CloseDetailsAsync(restoreFocus: false);
         if (privacyChanged)
         {
+            // Never carry a real name into an anonymous screen or a shared screenshot.
+            _searchTimer.Stop();
+            _appliedSearch = "";
+            _filtersReady = false;
+            AccountSearch.Text = "";
+            ClearSearch.IsVisible = false;
+            _filtersReady = true;
             _editingAlias = false;
+            AliasInput.Text = "";
             ResetDetailStack();
             _presentedAccount = _selected;
         }
@@ -118,26 +171,11 @@ public partial class WorkspaceHomeView : MainPageTabView
     private void RenderTiles(bool resetScroll = false)
     {
         var now = DateTimeOffset.Now;
-        var rows = _viewModel.VisibleRows(AccountSearch.Text, now);
+        var rows = _viewModel.VisibleRows(_appliedSearch, now);
         if (_selected is { } selected && !rows.Any(row => Key(row.Account) == selected))
             _ = CloseDetailsAsync(restoreFocus: false);
 
-        foreach (var row in rows)
-        {
-            var key = Key(row.Account);
-            if (!_tiles.TryGetValue(key, out var tile))
-            {
-                tile = new WorkspaceGaugeTile(() => _ = SelectAccountAsync(key), e => OpenCardMenu(key, e));
-                _tiles[key] = tile;
-            }
-            tile.Update(row.Account, row.Name, row.Quotas, key == _selected, now);
-        }
-
-        var present = _viewModel.Accounts.Select(Key).ToHashSet();
-        foreach (var stale in _tiles.Keys.Where(key => !present.Contains(key)).ToArray())
-            _tiles.Remove(stale);
-
-        AttachVisibleTiles(rows);
+        UpdateVirtualRows(rows);
         if (_cardMenuAccount is { } menuAccount)
         {
             var target = rows.FirstOrDefault(row => Key(row.Account) == menuAccount)?.Account;
@@ -185,20 +223,35 @@ public partial class WorkspaceHomeView : MainPageTabView
             var overviewQuotas = ProviderQuotaSummary.OverviewQuotas(current);
             DetailStatus.Text = WorkspaceGaugeTile.GetStatus(current, overviewQuotas);
             DetailStatus.TextColor = AppPalette.Get(
-                !current.HasError && (current.RequiresSubscription || WorkspaceGaugeTile.IsAccountExhausted(current, overviewQuotas))
+                !current.HasError && (current.RequiresSubscription || QuotaPolicy.IsAccountExhausted(current, overviewQuotas))
                     ? "Danger" : "Warning");
         }
         else
         {
             DetailStatus.Text = "";
         }
-        DetailName.Text = account is null ? LocalizationManager.Text("workspace.quota_details") : DisplayName(account);
-        EditAlias.Text = DetailName.Text;
+        string name = account is null ? LocalizationManager.Text("workspace.quota_details") : DisplayName(account);
+#if MACCATALYST
+        if (_editingAlias || EditAlias.Text != name) StopNameScramble();
+        if (_scrambledName == null)
+#endif
+            DetailName.Text = name;
+        EditAlias.Text = name;
+        UpdateDetailSubscription(account, DateTimeOffset.Now);
         DetailEmail.Text = _viewModel.IsAnonymous ? null : account?.Email;
         DetailEmail.IsVisible = !string.IsNullOrWhiteSpace(DetailEmail.Text);
         DetailCreditsValue.Text = account?.CreditsDisplay;
-        DetailCredits.IsVisible = !string.IsNullOrEmpty(DetailCreditsValue.Text);
+        DetailCredits.IsVisible = !string.IsNullOrEmpty(DetailCreditsValue.Text) &&
+            (!OperatingSystem.IsMacCatalyst() || DetailCreditsValue.Text != "—");
         DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
+#if MACCATALYST
+        AgyConnect.IsVisible = account?.Provider == AiProvider.Antigravity;
+        AgyMetadata.IsVisible = AgyConnect.IsVisible && !DetailCredits.IsVisible &&
+            BindingContext is MainPage owner && owner.Accounts.Any(a => a.id == account!.Id && string.IsNullOrEmpty(a.refresh_token) && string.IsNullOrEmpty(a.access_token));
+        if (AgyConnect.IsVisible)
+            AgyConnect.Text = LocalizationManager.Text(AntigravityProfiles.Current.IsLinked(account!.Id)
+                ? "workspace.agy_relink" : "workspace.agy_link");
+#endif
         DetailNotice.IsVisible = account is not null &&
             (account.HasError || !string.IsNullOrWhiteSpace(account.Notice));
         if (DetailNotice.IsVisible)
@@ -212,6 +265,9 @@ public partial class WorkspaceHomeView : MainPageTabView
         AliasDisplay.IsVisible = !AliasEditor.IsVisible;
         EditAlias.IsVisible = account is not null && !_viewModel.IsAnonymous;
         DetailName.IsVisible = !EditAlias.IsVisible;
+#if MACCATALYST
+        if (_scrambledName != null) DetailName.IsVisible = true;
+#endif
         CopyApiCredential.IsVisible = account is { Provider: AiProvider.OpenAiApi or AiProvider.GeminiApi };
         SetDetailRefreshEnabled(account is { IsRefreshing: false });
         DeleteSelectedAccount.IsEnabled = account is not null;
@@ -228,6 +284,19 @@ public partial class WorkspaceHomeView : MainPageTabView
             var identity = WorkspaceProviderIdentity.For(account.Provider);
             UpdateDetailMetric(0, api.Label, api.Value, null, identity.ShortArc);
             UpdateDetailMetric(1, api.SecondaryLabel, api.SecondaryValue, null, identity.LongArc);
+#if WINDOWS
+            if (account.Provider == AiProvider.GeminiApi && account.LastUpdated is { } checkedAt)
+            {
+                var local = checkedAt.ToLocalTime();
+                var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
+                var stamp = _detailMetrics[1];
+                stamp.Value.Text = local.ToString("t", culture);
+                stamp.Value.TextColor = AppPalette.Get("TextStrong");
+                stamp.ResetTime.Text = local.ToString("D", culture);
+                stamp.ResetTime.TextColor = AppPalette.Get("TextSecondary");
+                stamp.ResetTime.IsVisible = true;
+            }
+#endif
             SetDetailContent(2, "workspace.no_snapshot");
             return;
         }
@@ -240,42 +309,28 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         if (account.Provider == AiProvider.Antigravity)
         {
+#if MACCATALYST
+            if (quotas.Count == 0 && !AntigravityProfiles.Current.IsLinked(account.Id))
+            {
+                SetDetailContent(0, "workspace.agy_instruction");
+                return;
+            }
+#endif
             RenderAntigravityDetails(quotas);
             return;
         }
 
-        int visibleQuotas = Math.Min(quotas.Count, _detailMetrics.Length - (account.Context is null ? 0 : 1));
-        var providerIdentity = WorkspaceProviderIdentity.For(account.Provider);
+        int visibleQuotas = Math.Min(quotas.Count, _detailMetrics.Length);
         for (int i = 0; i < visibleQuotas; i++)
         {
             var quota = quotas[i];
             string scope = WorkspaceGaugeTile.ScopeLabel(quota);
             string label = WorkspaceGaugeTile.RemainingLabel(quota);
-            var accent = WorkspaceGaugeDrawable.QuotaColor(quota, quotas.Count == 1 || i > 0 ? providerIdentity.LongArc : providerIdentity.ShortArc);
+            var accent = WorkspaceGaugeTile.QuotaInk(quota, i);
             UpdateDetailMetric(i, scope, label, quota, accent);
         }
 
-        int metricCount = visibleQuotas;
-        if (account.Context is { } context)
-        {
-            string scope = string.IsNullOrWhiteSpace(context.Name)
-                ? LocalizationManager.Text("cursor.composer_context")
-                : LocalizationManager.Format("cursor.context_usage_named", context.Name);
-            UpdateDetailMetric(metricCount, scope,
-                LocalizationManager.Format("workspace.percent_used", context.UsedPercent), null,
-                context.HitLimit ? AppPalette.Get("Danger") : providerIdentity.ShortArc);
-            var metric = _detailMetrics[metricCount++];
-            var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-            metric.ResetTime.Text = LocalizationManager.Text(context.HitLimit ? "cursor.bottom_hit" : "cursor.tracking");
-            metric.ResetTime.TextColor = AppPalette.Get(context.HitLimit ? "Danger" : "TextStrong");
-            metric.ResetTime.IsVisible = true;
-            metric.ResetDate.Text = context.ResetsAt is { } reset
-                ? LocalizationManager.Format("workspace.reset_at", reset.ToLocalTime().ToString("g", culture))
-                : LocalizationManager.Text("cursor.reset_unknown");
-            metric.ResetDate.TextColor = AppPalette.Get("TextSecondary");
-            metric.ResetDate.IsVisible = true;
-        }
-        SetDetailContent(metricCount, "workspace.no_snapshot");
+        SetDetailContent(visibleQuotas, "workspace.no_snapshot");
         RefreshDetailResetCues(DateTimeOffset.Now);
     }
 
@@ -284,7 +339,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (DetailPanel.Width <= 0)
             return;
 
-        bool compact = DetailPanel.Width < 620;
+        bool compact = DetailPanel.Width < (OperatingSystem.IsMacCatalyst() ? 510 : 620);
         if (_compactDetailLayout == compact)
             return;
 
@@ -296,7 +351,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         if (compact)
         {
-            DetailPanel.HeightRequest = 280;
+            DetailPanel.HeightRequest = OperatingSystem.IsMacCatalyst() ? 328 : 280;
             DetailContent.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
             DetailContent.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
             DetailContent.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -321,7 +376,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         }
         else
         {
-            DetailPanel.HeightRequest = 146;
+            DetailPanel.HeightRequest = 180;
             DetailContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.05, GridUnitType.Star) });
             DetailContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Absolute) });
             DetailContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
@@ -346,6 +401,11 @@ public partial class WorkspaceHomeView : MainPageTabView
         for (int index = 0; index < _detailMetrics.Length; index++)
         {
             var metric = _detailMetrics[index];
+#if MACCATALYST
+            Grid.SetColumnSpan(metric.Layout, 1);
+            Grid.SetColumn(metric.Layout, compact ? 0 : index);
+            Grid.SetRow(metric.Layout, compact ? index : 0);
+#else
             metric.Layout.RowDefinitions.Clear();
             if (compact)
             {
@@ -365,6 +425,7 @@ public partial class WorkspaceHomeView : MainPageTabView
                 Grid.SetColumn(metric.Layout, index);
                 Grid.SetRow(metric.Layout, 0);
             }
+#endif
         }
 
         if (_selected.HasValue)
@@ -377,6 +438,13 @@ public partial class WorkspaceHomeView : MainPageTabView
     {
         AntigravityDetailsScroll.IsVisible = false;
         DetailQuotas.IsVisible = true;
+#if MACCATALYST
+        if (!_compactDetailLayout)
+        {
+            DetailContent.ColumnDefinitions[0].Width = new GridLength(metricCount == 1 ? 2 : 1.3, GridUnitType.Star);
+            Grid.SetColumnSpan(_detailMetrics[0].Layout, metricCount == 1 ? 2 : 1);
+        }
+#endif
         _detailMessage.IsVisible = metricCount == 0;
         if (metricCount == 0)
             _detailMessage.Text = LocalizationManager.Text(emptyMessageKey);
@@ -384,49 +452,71 @@ public partial class WorkspaceHomeView : MainPageTabView
             _detailMetrics[index].Layout.IsVisible = index < metricCount;
     }
 
+    // Keep the native controls attached between selections. Only the group/row
+    // shape changes when a provider reports a different number of windows.
+    private T DetailRow<T>(int index, Func<T> create) where T : View
+    {
+        var rows = AntigravityDetailsRows.Children;
+        if (index < rows.Count && rows[index] is T existing) return existing;
+        var row = create();
+        if (index < rows.Count) rows.RemoveAt(index);
+        rows.Insert(index, row);
+        return row;
+    }
+
+#if MACCATALYST
+    private static Grid CreateQuotaRow()
+    {
+        var row = new Grid { ColumnSpacing = 6, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+        row.Add(new Label { FontSize = OperatingSystem.IsMacCatalyst() ? 16 : 13, FontAttributes = FontAttributes.Bold }, 0);
+        row.Add(new Label { FontSize = OperatingSystem.IsMacCatalyst() ? 14 : 10, VerticalOptions = LayoutOptions.Center }, 1);
+        return row;
+    }
+
     private void RenderAntigravityDetails(IReadOnlyList<ProviderQuota> quotas)
     {
+        bool mac = OperatingSystem.IsMacCatalyst();
         var identity = WorkspaceProviderIdentity.For(AiProvider.Antigravity);
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-        SetDetailContent(0, "workspace.no_snapshot");
+        if (quotas.Count == 0 || !AntigravityDetailsScroll.IsVisible)
+            SetDetailContent(0, "workspace.no_snapshot");
         if (quotas.Count == 0) return;
         DetailQuotas.IsVisible = false;
-        AntigravityDetailsRows.Children.Clear();
+        int index = 0;
         foreach (var group in quotas.GroupBy(q => q.Scope))
         {
             var accent = group.Key == "gemini" ? identity.ShortArc : identity.LongArc;
-            AntigravityDetailsRows.Children.Add(new Label
-            {
-                Text = WorkspaceGaugeTile.ScopeLabel(group.First()), FontSize = 11, TextColor = accent
-            });
+            var header = DetailRow(index++, static () => new Label());
+            header.Text = WorkspaceGaugeTile.ScopeLabel(group.First());
+            header.FontSize = mac ? 15 : 11;
+            header.TextColor = accent;
             foreach (var quota in group)
             {
-                var row = new Grid { ColumnSpacing = 6, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
-                var caption = new Label
-                {
-                    Text = WorkspaceGaugeTile.WindowLabel(quota) + " " + WorkspaceGaugeTile.RemainingLabel(quota),
-                    FontSize = 13, FontAttributes = FontAttributes.Bold, TextColor = accent
-                };
-                var reset = new Label
-                {
-                    Text = quota.ResetsAt?.ToLocalTime().ToString("g", culture) ?? "—",
-                    FontSize = 10, TextColor = AppPalette.Get("TextSecondary"), VerticalOptions = LayoutOptions.Center
-                };
-                row.Add(caption, 0);
-                row.Add(reset, 1);
-                AntigravityDetailsRows.Children.Add(row);
+                var row = DetailRow(index++, CreateQuotaRow);
+                var caption = (Label)row.Children[0];
+                var reset = (Label)row.Children[1];
+                caption.Text = $"{WorkspaceGaugeTile.WindowLabel(quota)} {WorkspaceGaugeTile.RemainingLabel(quota, windows: group)}".TrimEnd();
+                caption.TextColor = accent;
+                reset.Text = mac && quota.Disabled ? WorkspaceGaugeTile.DisabledWindowLabel(quota, group)
+                    : mac && quota.Limit <= 0 ? LocalizationManager.Text("workspace.missing_window_mac")
+                    : quota.ResetsAt?.ToLocalTime().ToString("g", culture) ?? "—";
+                reset.TextColor = AppPalette.Get("TextSecondary");
             }
             if (group.Key == "non_gemini" && group.Any(q => q.RequiresCredits != false))
-                AntigravityDetailsRows.Children.Add(new Label
-                {
-                    Text = LocalizationManager.Text(group.All(q => q.RequiresCredits == true)
-                        ? "workspace.external_credits_required" : "workspace.external_access_unknown"),
-                    FontSize = 10, TextColor = AppPalette.Get("Warning")
-                });
+            {
+                var note = DetailRow(index++, static () => new Label());
+                note.Text = LocalizationManager.Text(group.All(q => q.RequiresCredits == true)
+                    ? "workspace.external_credits_required" : "workspace.external_access_unknown");
+                note.FontSize = mac ? 14 : 10;
+                note.TextColor = AppPalette.Get("Warning");
+            }
         }
-        AntigravityDetailsScroll.HeightRequest = _compactDetailLayout ? 126 : 78;
+        while (AntigravityDetailsRows.Children.Count > index)
+            AntigravityDetailsRows.Children.RemoveAt(AntigravityDetailsRows.Children.Count - 1);
+        AntigravityDetailsScroll.HeightRequest = _compactDetailLayout ? (mac ? 148 : 126) : 114;
         AntigravityDetailsScroll.IsVisible = true;
     }
+#endif
 
     private void UpdateDetailMetric(int index, string scope, string value, ProviderQuota? quota, Color accent)
     {
@@ -448,20 +538,39 @@ public partial class WorkspaceHomeView : MainPageTabView
         metric.ResetTime.IsVisible = metric.ResetDate.IsVisible = local.HasValue;
     }
 
+    private void ResumeTimers()
+    {
+        if (_windowHidden || !IsVisible || !IsLoaded) return;
+        ApplySearch();
+        RefreshResetCues();
+        _resetCueTimer.Start();
+    }
+
     private void RefreshResetCues()
     {
         var now = DateTimeOffset.Now;
+        if (now >= _viewModel.NextSortAt)
+            RenderTiles();
         foreach (var tile in _tiles.Values)
             tile.UpdateResetCue(now);
         if (_selected.HasValue && _selected == _presentedAccount)
         {
             if (SelectedAccount() is { } account)
             {
+                UpdateDetailSubscription(account, now);
                 DetailStatus.Text = WorkspaceGaugeTile.GetStatus(account, ProviderQuotaSummary.OverviewQuotas(account), now);
                 DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
             }
             RefreshDetailResetCues(now);
         }
+    }
+
+    private void UpdateDetailSubscription(ProviderAccount? account, DateTimeOffset now)
+    {
+        var display = SubscriptionDisplay.For(account, now);
+        DetailSubscription.IsVisible = display.HasValue;
+        DetailSubscription.Text = display?.Detail;
+        if (display is { } value) DetailSubscription.TextColor = value.Ink;
     }
 
     private void SetDetailRefreshEnabled(bool enabled)
@@ -491,12 +600,12 @@ public partial class WorkspaceHomeView : MainPageTabView
         scope.LineBreakMode = LineBreakMode.TailTruncation;
         var resetTime = new Label
         {
-            FontSize = 13, FontAttributes = FontAttributes.Bold, TextColor = AppPalette.Get("TextStrong"),
+            FontSize = OperatingSystem.IsMacCatalyst() ? 16 : 13, FontAttributes = FontAttributes.Bold, TextColor = AppPalette.Get("TextStrong"),
             MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation
         };
         var resetDate = new Label
         {
-            FontSize = 10, TextColor = AppPalette.Get("TextSecondary"), MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation
+            FontSize = OperatingSystem.IsMacCatalyst() ? 14 : 10, TextColor = AppPalette.Get("TextSecondary"), MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation
         };
         var value = new Label
         {
@@ -508,7 +617,12 @@ public partial class WorkspaceHomeView : MainPageTabView
         var layout = new Grid
         {
             VerticalOptions = LayoutOptions.Center,
+#if MACCATALYST
+            RowDefinitions = { new(GridLength.Auto), new(GridLength.Auto), new(GridLength.Auto), new(GridLength.Auto) },
+            RowSpacing = 3
+#else
             RowDefinitions = { new(16), new(28), new(18), new(15) }
+#endif
         };
         layout.Add(scope, 0, 0);
         layout.Add(value, 0, 1);
@@ -519,7 +633,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private static Label DetailText(string text)
     {
-        var label = new Label { Text = text, FontSize = 11, LineBreakMode = LineBreakMode.WordWrap };
+        var label = new Label { Text = text, FontSize = OperatingSystem.IsMacCatalyst() ? 15 : 11, LineBreakMode = LineBreakMode.WordWrap };
         label.SetDynamicResource(Label.TextColorProperty, "TextSecondary");
         return label;
     }
@@ -627,8 +741,7 @@ public partial class WorkspaceHomeView : MainPageTabView
             return false;
 
         _cardMenuAccount = null;
-        CardMenu.CancelAnimations();
-        CardMenuOverlay.IsVisible = false;
+        _ = CardMenu.DismissAsync(CardMenuOverlay);
         if (restoreFocus && _tiles.TryGetValue(key, out var tile))
             tile.FocusTile();
         return true;
@@ -655,13 +768,17 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (_selected is { } previous && _tiles.TryGetValue(previous, out var previousTile))
             previousTile.SetSelected(false);
         _selected = key;
-        if (DetailDock.IsVisible && !DetailDock.InputTransparent)
+        if (DetailPanel.AnimationsEnabled && DetailDock.IsVisible && !DetailDock.InputTransparent)
             DetailPanel.InputTransparent = true;
         if (_tiles.TryGetValue(key, out var selectedTile))
             selectedTile.SetSelected(true);
 
+#if MACCATALYST
+        await PresentSelectionAsync(key);
+#else
         // Queue the panel work after committing the card's selection state.
         await Dispatcher.DispatchAsync(() => PresentSelectionAsync(key));
+#endif
     }
 
     private async Task PresentSelectionAsync((AiProvider Provider, string Id) key)
@@ -688,6 +805,9 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         _presentedAccount = key;
         RenderDetail();
+#if MACCATALYST
+        ScrambleDetailName();
+#endif
         DetailPanel.InputTransparent = false;
         if (opening)
         {
@@ -708,20 +828,38 @@ public partial class WorkspaceHomeView : MainPageTabView
         }
         else if (switching)
         {
-            int oldIndex = Array.FindIndex(_displayOrder, entry => entry.Account == previous);
-            int newIndex = Array.FindIndex(_displayOrder, entry => entry.Account == key);
+            int oldIndex = Array.FindIndex(_displayOrder, entry => entry == previous);
+            int newIndex = Array.FindIndex(_displayOrder, entry => entry == key);
             int direction = oldIndex >= 0 && newIndex >= 0 && newIndex < oldIndex ? -1 : 1;
+#if MACCATALYST
+            MacWorkspaceMotion.Reveal(DetailContent, CardMotion.DrawerSwitch, 5 * direction, 0, .72f);
+#else
             if (captured)
                 DetailPanel.TransitionStack(LiveDetailFace, PreviousDetailFace, direction);
             else
                 DetailPanel.TransitionContent(direction, AliasDisplay, DetailContent);
+#endif
         }
 
+        await EnsureDetailTileVisibleAsync(key);
+    }
+
+    private async Task EnsureDetailTileVisibleAsync((AiProvider Provider, string Id) key)
+    {
         if (_detailSlideFinished && _selected == key && _tiles.TryGetValue(key, out var tile) && GetTileTop(tile) is { } top)
         {
             double target = top + tile.Height - (AccountScroll.Height - _detailScrollInset);
             if (target > AccountScroll.ScrollY + 1)
+            {
+#if MACCATALYST
+                if (AccountScroll.Handler?.PlatformView is UIKit.UIScrollView scroll)
+                {
+                    scroll.SetContentOffset(new CoreGraphics.CGPoint(0, target), false);
+                    return;
+                }
+#endif
                 await AccountScroll.ScrollToAsync(0, target, animated: DetailPanel.AnimationsEnabled);
+            }
         }
     }
 
@@ -769,6 +907,9 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void ResetDetailStack()
     {
+#if MACCATALYST
+        StopNameScramble();
+#endif
         _detailSwapVersion++;
         DetailPanel.StopStackTransition(LiveDetailFace, PreviousDetailFace);
         DetailPanel.InputTransparent = false;
@@ -780,7 +921,12 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (_detailScrollInset == inset)
             return;
         _detailScrollInset = inset;
+#if MACCATALYST
+        // Changing a spacer height remeasures every account tile on each click.
+        if (AccountScroll.Handler?.PlatformView is UIKit.UIScrollView scroll) ApplyMacDetailInset(scroll);
+#else
         DetailScrollSpacer.HeightRequest = inset;
+#endif
     }
 
     private double? GetTileTop(WorkspaceGaugeTile tile)

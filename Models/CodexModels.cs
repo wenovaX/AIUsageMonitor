@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 
 namespace AIUsageMonitor.Models;
 
@@ -12,6 +13,7 @@ public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 	private string _email = string.Empty;
 	private string _planType = string.Empty;
 	private double _credits;
+    [JsonIgnore] public DateTimeOffset? SubscriptionUntil { get; set; }
     public DateTimeOffset? CreditsCheckedAt { get; set; }
     public bool CreditsStale { get; set; }
 	private bool _isAnonymous;
@@ -313,8 +315,7 @@ public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 	public bool IsRateLimited => IsSecondaryWindowExhausted || IsPrimaryWindowExhausted || IsTrialExpired;
 
 	[JsonIgnore]
-	public string PlanDisplay => string.IsNullOrEmpty(plan_type) ? "—" : 
-		System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(plan_type.Replace("_", " "));
+	public string PlanDisplay => ProviderPlans.Resolve(AiProvider.Codex, plan_type).Display;
 
 	[JsonIgnore]
 	public string CreditsDisplay => unlimited_credits ? LocalizationManager.Text("codex.unlimited") :

@@ -41,8 +41,9 @@ public class CodexAccountManagerService
                     var oldAccess = legacyTokens.AccessToken;
                     var oldRefresh = legacyTokens.RefreshToken;
                     needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
-                    if (acc.CliProfileId.HasValue)
+                    if (acc.CliProfileId is { } profileId)
                     {
+                        acc.SubscriptionUntil = await CodexCliService.ReadSubscriptionUntilAsync(profileId, acc.email, acc.plan_type);
                         Accounts.Add(acc);
                         continue;
                     }
@@ -217,17 +218,10 @@ public class CodexAccountManagerService
         }
     }
 
-    private int GetTierPriority(string? planType)
+    private static int GetTierPriority(string? planType)
     {
-        if (string.IsNullOrEmpty(planType)) return 99;
-        return planType.ToLower() switch
-        {
-            "plus" => 1,
-            "pro" => 1,
-            "team" => 1,
-            "free" => 2,
-            _ => 3
-        };
+        var tier = ProviderPlans.Classify(AiProvider.Codex, planType);
+        return ProviderPlans.IsPaid(tier) ? 1 : tier == ProviderPlanTier.Free ? 2 : 3;
     }
 
     private long GetResetTimestamp(CodexAccount acc)
@@ -238,8 +232,21 @@ public class CodexAccountManagerService
     }
 
     /// <summary>
-    /// Removes a specific OpenAI/Codex account from local storage and deletes its secure tokens.
+    /// Removes a specific OpenAI/Codex account from the saved list.
     /// </summary>
+#if MACCATALYST
+    internal async Task RemoveAccountEntryAsync(string accountId)
+    {
+        await _saveSemaphore.WaitAsync();
+        try
+        {
+            var account = Accounts.Single(a => a.id == accountId);
+            await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).ToList());
+            Accounts.Remove(account);
+        }
+        finally { _saveSemaphore.Release(); }
+    }
+#else
     public async Task RemoveAccountAsync(string accountId)
     {
         var acc = Accounts.FirstOrDefault(a => a.id == accountId);
@@ -250,6 +257,7 @@ public class CodexAccountManagerService
             await SaveAccountsAsync();
         }
     }
+#endif
 
     /// <summary>
     /// Imports OpenAI/Codex accounts from a JSON file at the specified path.

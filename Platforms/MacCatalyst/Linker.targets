@@ -1,0 +1,25 @@
+<Project>
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <MauiHybridWebViewSupported Condition="'$(MauiHybridWebViewSupported)' == ''">false</MauiHybridWebViewSupported>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Platforms/MacCatalyst/TrimHybridWebView.cs" />
+  </ItemGroup>
+
+  <!-- Run after the Apple SDK adds NSObject dependencies, before ILLink marks reachable code. -->
+  <Target Name="TrimUnusedHybridWebView" AfterTargets="_ComputeLinkerArguments"
+          Condition="'$(PublishAot)' == 'true' and '$(MauiHybridWebViewSupported)' == 'false' and '$(_UseDynamicDependenciesForMarkNSObjects)' == 'true'">
+    <PropertyGroup>
+      <MSBuildAllProjects>$(MSBuildAllProjects);$(MSBuildThisFileDirectory)TrimHybridWebView.cs</MSBuildAllProjects>
+      <_LinkTools>$([System.IO.Path]::GetDirectoryName('$(ILLinkTasksAssembly)'))</_LinkTools>
+      <_HybridStep>$(IntermediateOutputPath)TrimHybridWebView.dll</_HybridStep>
+    </PropertyGroup>
+    <Csc Sources="$(MSBuildThisFileDirectory)TrimHybridWebView.cs" TargetType="Library"
+         NoStandardLib="true" OutputAssembly="$(_HybridStep)"
+         References="@(ReferencePath);$(_LinkTools)/illink.dll;$(_LinkTools)/Mono.Cecil.dll" />
+    <ItemGroup>
+      <_TrimmerCustomSteps Include="$(_HybridStep)" BeforeStep="MarkStep" Type="TrimHybridWebView" />
+      <FileWrites Include="$(_HybridStep)" />
+    </ItemGroup>
+  </Target>
+</Project>
