@@ -1,7 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-using AIUsageMonitor.Localization;
 
 namespace AIUsageMonitor.Services;
 
@@ -43,15 +42,7 @@ public static class LocalOAuthCallbackListener
             Log.Info($"Opening {providerName} authorization URL.");
             await Browser.Default.OpenAsync(authUrl, BrowserLaunchMode.External);
 
-            var contextTask = listener.GetContextAsync();
-            var cancellationTask = Task.Delay(Timeout.Infinite, cancellationToken);
-            if (await Task.WhenAny(contextTask, cancellationTask) == cancellationTask)
-            {
-                listener.Stop();
-                throw new OperationCanceledException(cancellationToken);
-            }
-
-            var context = await contextTask;
+            var context = await listener.GetContextAsync().WaitAsync(cancellationToken);
             var request = context.Request;
             var returnedState = request.QueryString["state"];
             var code = request.QueryString["code"];
@@ -61,11 +52,11 @@ public static class LocalOAuthCallbackListener
             if (!string.Equals(returnedState, expectedState, StringComparison.Ordinal))
                 callbackError = "OAuth state validation failed.";
             else if (!string.IsNullOrWhiteSpace(providerError))
-                callbackError = providerError;
+                callbackError = "Authorization was declined.";
             else if (string.IsNullOrWhiteSpace(code))
                 callbackError = "No authorization code was received.";
 
-            await RespondAsync(context.Response, providerName, callbackError);
+            await RespondAsync(context.Response, providerName, callbackError is null);
 
             if (callbackError is not null)
                 throw new InvalidOperationException($"{providerName} OAuth callback failed: {callbackError}");
@@ -88,17 +79,16 @@ public static class LocalOAuthCallbackListener
         }
     }
 
-    private static async Task RespondAsync(HttpListenerResponse response, string providerName, string? error)
+    private static async Task RespondAsync(HttpListenerResponse response, string providerName, bool success)
     {
         using (response)
         {
-            var messageText = error is null
-                ? LocalizationManager.Format("oauth.callback_success", providerName)
-                : LocalizationManager.Format("oauth.callback_failed", error);
-            var messageColor = error is null ? "#10b981" : "#ef4444";
-            var message = $"<p style='color:{messageColor}'>{WebUtility.HtmlEncode(messageText)}</p>";
-            var html = $"<html><body style='font-family:sans-serif;text-align:center;padding-top:50px'>" +
-                       $"<h1>AIUsageMonitor</h1>{message}</body></html>";
+            string nonce = CreateState();
+            response.Headers["Cache-Control"] = "no-store";
+            response.Headers["Referrer-Policy"] = "no-referrer";
+            response.Headers["Content-Security-Policy"] =
+                $"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; img-src data:; frame-ancestors 'none'; base-uri 'none'";
+            var html = OAuthResultPage.Render(providerName, success, nonce);
             var buffer = Encoding.UTF8.GetBytes(html);
             response.ContentType = "text/html; charset=utf-8";
             response.ContentLength64 = buffer.Length;

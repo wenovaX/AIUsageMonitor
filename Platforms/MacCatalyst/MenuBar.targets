@@ -1,0 +1,13 @@
+<Project>
+  <Target Name="BuildMacMenuBar" BeforeTargets="_CodesignAppBundle"
+          Condition="'$(TargetPlatformIdentifier)' == 'maccatalyst'">
+    <PropertyGroup>
+      <MenuLibrary>$(AppBundleDir)/Contents/Frameworks/AIUsageMenu.dylib</MenuLibrary>
+      <MenuSigningKey Condition="'$(_CodeSigningKey)' != ''">$(_CodeSigningKey)</MenuSigningKey>
+      <MenuSigningKey Condition="'$(MenuSigningKey)' == ''">-</MenuSigningKey>
+    </PropertyGroup>
+    <MakeDir Directories="$(AppBundleDir)/Contents/Frameworks" />
+    <Exec Command="xcrun --sdk macosx clang -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -framework AppKit -install_name @rpath/AIUsageMenu.dylib &quot;$(MSBuildThisFileDirectory)MenuBar.m&quot; -o &quot;$(MenuLibrary)&quot;" />
+    <Exec Command="codesign --force --sign &quot;$(MenuSigningKey)&quot; &quot;$(MenuLibrary)&quot;" />
+  </Target>
+</Project>

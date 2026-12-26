@@ -10,7 +10,30 @@ public class TokenStorageService
     private const string FileName = "tokens.json";
     private const string ProtectionPurpose = "AIUsageMonitor.Tokens.v1";
     private readonly string _filePath = AppDataPaths.GetDataFilePath(FileName);
+    // ForceYielding keeps vault operations off the UI thread even when the
+    // semaphore is uncontended and the following file read completes inline.
     private readonly SemaphoreSlim _fileSemaphore = new(1, 1);
+    private static readonly JsonSerializerOptions StoreOptions = new() { WriteIndented = true };
+
+    // Accessed only under _fileSemaphore. Do not prolong the lifetime of a plaintext
+    // credential. A changed disk record or a collected value requires verification.
+    private readonly Dictionary<(string Id, bool Refresh), (string Stored, WeakReference<string> Value)> _verified = new();
+
+    private void Remember(string id, StoredTokenSet stored, string? access, string? refresh)
+    {
+        RememberField(false, stored.AccessToken, access);
+        RememberField(true, stored.RefreshToken, refresh);
+
+        void RememberField(bool isRefresh, string cipher, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || !cipher.StartsWith(ProtectedSecret.Prefix, StringComparison.Ordinal))
+                return;
+            if (_verified.TryGetValue((id, isRefresh), out var entry) && entry.Stored == cipher)
+                entry.Value.SetTarget(value);
+            else
+                _verified[(id, isRefresh)] = (cipher, new(value));
+        }
+    }
 
     /// <summary>
     /// Saves the access and refresh tokens for a specific account without expiration information.
@@ -27,25 +50,28 @@ public class TokenStorageService
     /// </summary>
     public async Task SaveTokensAsync(string accountId, string? accessToken, string? refreshToken, int? expiresInSeconds)
     {
-        await _fileSemaphore.WaitAsync();
+        await _fileSemaphore.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
             var tokens = await LoadStoreAsync();
+            tokens.TryGetValue(accountId, out var previous);
             tokens[accountId] = new StoredTokenSet
             {
-                AccessToken = LocalDataProtector.Protect(accessToken, ProtectionPurpose),
-                RefreshToken = LocalDataProtector.Protect(refreshToken, ProtectionPurpose),
+                AccessToken = Merge(accountId, false, previous?.AccessToken, accessToken),
+                RefreshToken = Merge(accountId, true, previous?.RefreshToken, refreshToken),
                 ExpiresAt = expiresInSeconds.HasValue
                     ? DateTime.UtcNow.AddSeconds(expiresInSeconds.Value)
                     : null
             };
 
             await SaveStoreAsync(tokens);
-            RemoveLegacySecureStorageTokens(accountId);
+            Remember(accountId, tokens[accountId], accessToken, refreshToken);
+            TryRemoveMigratedTokens(accountId);
         }
         catch (Exception ex)
         {
-            Log.Error("Failed to save tokens", ex);
+            Log.Error($"Failed to save tokens ({ex.GetType().Name})");
+            throw;
         }
         finally
         {
@@ -53,7 +79,43 @@ public class TokenStorageService
         }
     }
 
-    // Returns (access, refresh, expiresAt) – expiresAt may be null if not stored
+    // Serialize both writes against refresh. Restore the previous encrypted record on list failure.
+    internal async Task CommitLoginAsync(string id, string access, string? refresh, Func<Task> commit)
+    {
+        await _fileSemaphore.WaitAsync();
+        try
+        {
+            // Return to the caller's context for the account-list callback.
+            var (store, old) = await StageLoginAsync(id, access, refresh);
+            try { await commit(); }
+            catch
+            {
+                if (old == null) store.Remove(id);
+                else store[id] = old;
+                await SaveStoreAsync(store);
+                throw;
+            }
+            Remember(id, store[id], access, refresh);
+        }
+        finally { _fileSemaphore.Release(); }
+    }
+
+    private async Task<(Dictionary<string, StoredTokenSet> Store, StoredTokenSet? Old)> StageLoginAsync(
+        string id, string access, string? refresh)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        var store = await LoadStoreAsync();
+        store.TryGetValue(id, out var old);
+        store[id] = new StoredTokenSet
+        {
+            AccessToken = LocalDataProtector.Protect(access, ProtectionPurpose),
+            RefreshToken = string.IsNullOrWhiteSpace(refresh) ? old?.RefreshToken ?? "" :
+                LocalDataProtector.Protect(refresh, ProtectionPurpose)
+        };
+        await SaveStoreAsync(store);
+        return (store, old);
+    }
+
     /// <summary>
     /// Loads the access and refresh tokens, as well as the expiration time, for a specific account.
     /// </summary>
@@ -71,7 +133,7 @@ public class TokenStorageService
         if (ids.Length == 0)
             return result;
 
-        await _fileSemaphore.WaitAsync();
+        await _fileSemaphore.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
             var tokens = await LoadStoreAsync();
@@ -86,6 +148,18 @@ public class TokenStorageService
                             LocalDataProtector.Unprotect(stored.AccessToken, ProtectionPurpose),
                             LocalDataProtector.Unprotect(stored.RefreshToken, ProtectionPurpose),
                             stored.ExpiresAt);
+                        if (NeedsUpgrade(stored.AccessToken) || NeedsUpgrade(stored.RefreshToken))
+                        {
+                            // Both fields must round-trip before replacing a legacy record.
+                            var loaded = result[id];
+                            var access = Upgrade(loaded.AccessToken);
+                            var refresh = Upgrade(loaded.RefreshToken);
+                            tokens[id] = new StoredTokenSet
+                            {
+                                AccessToken = access, RefreshToken = refresh, ExpiresAt = stored.ExpiresAt
+                            };
+                            migrated.Add(id);
+                        }
                         continue;
                     }
 
@@ -96,8 +170,8 @@ public class TokenStorageService
                         continue;
                     tokens[id] = new StoredTokenSet
                     {
-                        AccessToken = LocalDataProtector.Protect(legacy.AccessToken, ProtectionPurpose),
-                        RefreshToken = LocalDataProtector.Protect(legacy.RefreshToken, ProtectionPurpose),
+                        AccessToken = Upgrade(legacy.AccessToken),
+                        RefreshToken = Upgrade(legacy.RefreshToken),
                         ExpiresAt = legacy.ExpiresAt
                     };
                     migrated.Add(id);
@@ -111,8 +185,11 @@ public class TokenStorageService
             {
                 await SaveStoreAsync(tokens);
                 foreach (string id in migrated)
-                    RemoveLegacySecureStorageTokens(id);
+                    TryRemoveMigratedTokens(id);
             }
+            foreach (var (id, loaded) in result)
+                if (tokens.TryGetValue(id, out var record))
+                    Remember(id, record, loaded.AccessToken, loaded.RefreshToken);
         }
         catch (Exception ex)
         {
@@ -130,7 +207,13 @@ public class TokenStorageService
     /// </summary>
     public async Task RemoveTokensAsync(string accountId)
     {
-        await _fileSemaphore.WaitAsync();
+        try { await RemoveTokensCheckedAsync(accountId); }
+        catch (Exception ex) { Log.Error("Failed to remove tokens", ex); }
+    }
+
+    internal async Task RemoveTokensCheckedAsync(string accountId)
+    {
+        await _fileSemaphore.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
             var tokens = await LoadStoreAsync();
@@ -139,11 +222,9 @@ public class TokenStorageService
                 await SaveStoreAsync(tokens);
             }
 
+            _verified.Remove((accountId, false));
+            _verified.Remove((accountId, true));
             RemoveLegacySecureStorageTokens(accountId);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Failed to remove tokens", ex);
         }
         finally
         {
@@ -153,11 +234,13 @@ public class TokenStorageService
 
     private async Task<Dictionary<string, StoredTokenSet>> LoadStoreAsync()
     {
-        if (!File.Exists(_filePath))
-            return new Dictionary<string, StoredTokenSet>();
-
-        return await JsonFileUtility.ReadAsync<Dictionary<string, StoredTokenSet>>(_filePath)
-            ?? new Dictionary<string, StoredTokenSet>();
+        if (new FileInfo(_filePath).LinkTarget != null) throw new IOException();
+        try
+        {
+            return await JsonFileUtility.ReadAsync<Dictionary<string, StoredTokenSet>>(_filePath)
+                ?? throw new InvalidDataException();
+        }
+        catch (FileNotFoundException) { return new(); }
     }
 
     internal async Task SaveAccountTokensAsync(
@@ -166,32 +249,36 @@ public class TokenStorageService
         if (accounts.Count == 0)
             return;
 
-        await _fileSemaphore.WaitAsync();
+        await _fileSemaphore.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
             var tokens = await LoadStoreAsync();
-            var changed = new List<string>();
+            Dictionary<string, (string? Access, string? Refresh)>? changed = null;
             foreach (var account in accounts)
             {
                 tokens.TryGetValue(account.AccountId, out var stored);
-                if (stored is not null && TokenMatches(stored.AccessToken, account.AccessToken) &&
-                    TokenMatches(stored.RefreshToken, account.RefreshToken))
-                    continue;
-
+                // A missing token on import, refresh or vault read failure is not a logout.
+                if (string.IsNullOrEmpty(account.AccessToken) && string.IsNullOrEmpty(account.RefreshToken)) continue;
+                var access = Merge(account.AccountId, false, stored?.AccessToken, account.AccessToken);
+                var refresh = Merge(account.AccountId, true, stored?.RefreshToken, account.RefreshToken);
+                if (access == stored?.AccessToken && refresh == stored?.RefreshToken) continue;
                 tokens[account.AccountId] = new StoredTokenSet
                 {
-                    AccessToken = LocalDataProtector.Protect(account.AccessToken, ProtectionPurpose),
-                    RefreshToken = LocalDataProtector.Protect(account.RefreshToken, ProtectionPurpose),
+                    AccessToken = access,
+                    RefreshToken = refresh,
                     ExpiresAt = stored?.ExpiresAt
                 };
-                changed.Add(account.AccountId);
+                changed ??= new(StringComparer.Ordinal);
+                changed[account.AccountId] = (account.AccessToken, account.RefreshToken);
             }
 
-            if (changed.Count == 0)
-                return;
+            if (changed == null) return;
             await SaveStoreAsync(tokens);
-            foreach (var accountId in changed)
-                RemoveLegacySecureStorageTokens(accountId);
+            foreach (var (id, values) in changed)
+            {
+                Remember(id, tokens[id], values.Access, values.Refresh);
+                TryRemoveMigratedTokens(id);
+            }
         }
         finally
         {
@@ -199,21 +286,27 @@ public class TokenStorageService
         }
     }
 
-    private static bool TokenMatches(string stored, string? current)
+    private static bool NeedsUpgrade(string value) =>
+        !string.IsNullOrEmpty(value) && !value.StartsWith(ProtectedSecret.Prefix, StringComparison.Ordinal);
+
+    private static string Upgrade(string? value)
     {
-        if (string.IsNullOrEmpty(stored))
-            return string.IsNullOrEmpty(current);
-        if (!stored.StartsWith("enc1:", StringComparison.Ordinal))
-            return false;
-        try
-        {
-            return LocalDataProtector.Unprotect(stored, ProtectionPurpose) == current;
-        }
-        catch (Exception ex) when (ex is FormatException or System.Security.Cryptography.CryptographicException)
-        {
-            // Keep an unreadable record until a replacement credential is provided.
-            return string.IsNullOrEmpty(current);
-        }
+        if (string.IsNullOrEmpty(value)) return "";
+        var encrypted = LocalDataProtector.Protect(value, ProtectionPurpose);
+        if (LocalDataProtector.Unprotect(encrypted, ProtectionPurpose) != value)
+            throw new InvalidDataException("Credential migration verification failed.");
+        return encrypted;
+    }
+
+    private string Merge(string id, bool refresh, string? stored, string? current)
+    {
+        if (string.IsNullOrWhiteSpace(current)) return stored ?? "";
+        if (_verified.TryGetValue((id, refresh), out var entry) && entry.Stored == stored &&
+            entry.Value.TryGetTarget(out var known) && known == current)
+            return stored;
+        if (!string.IsNullOrEmpty(stored) && LocalDataProtector.Unprotect(stored, ProtectionPurpose) == current)
+            return stored;
+        return LocalDataProtector.Protect(current, ProtectionPurpose);
     }
 
     private async Task SaveStoreAsync(Dictionary<string, StoredTokenSet> tokens)
@@ -221,11 +314,12 @@ public class TokenStorageService
         await JsonFileUtility.WriteAsync(
             _filePath,
             tokens,
-            new JsonSerializerOptions { WriteIndented = true });
+            StoreOptions);
     }
 
     private async Task<(string? AccessToken, string? RefreshToken, DateTime? ExpiresAt)> LoadLegacySecureStorageTokensAsync(string accountId)
     {
+        if (OperatingSystem.IsMacCatalyst()) return default;
         var accessToken = await SecureStorage.Default.GetAsync($"{accountId}{AccessTokenSuffix}");
         var refreshToken = await SecureStorage.Default.GetAsync($"{accountId}{RefreshTokenSuffix}");
         var expiresStr = await SecureStorage.Default.GetAsync($"{accountId}_expires_at");
@@ -240,14 +334,22 @@ public class TokenStorageService
         return (accessToken, refreshToken, expiresAt);
     }
 
+    private static void TryRemoveMigratedTokens(string accountId)
+    {
+        try { RemoveLegacySecureStorageTokens(accountId); }
+        catch (Exception ex) { Log.Error($"Legacy storage cleanup failed ({ex.GetType().Name})"); }
+    }
+
     private static void RemoveLegacySecureStorageTokens(string accountId)
     {
+        // The Mac port has no legacy Keychain entries or shared access group.
+        if (OperatingSystem.IsMacCatalyst()) return;
         SecureStorage.Default.Remove($"{accountId}{AccessTokenSuffix}");
         SecureStorage.Default.Remove($"{accountId}{RefreshTokenSuffix}");
         SecureStorage.Default.Remove($"{accountId}_expires_at");
     }
 
-    private sealed class StoredTokenSet
+    internal sealed class StoredTokenSet
     {
         public string AccessToken { get; set; } = "";
         public string RefreshToken { get; set; } = "";

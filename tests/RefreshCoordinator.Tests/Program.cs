@@ -7,11 +7,192 @@ await Task.Factory.StartNew(RunAsync, CancellationToken.None, TaskCreationOption
 
 static async Task RunAsync()
 {
+    CheckFullRefreshOrder();
+    CheckNetworkWatcher();
+    await CheckScheduleAsync();
+    await RecoverInterruptedAsync();
+    await PauseAndCancelAsync();
     await JoinAndPriorityAsync();
     await StaggerBackgroundAsync();
     await ExclusiveAndShutdownAsync();
     await RetryAfterCleanupAsync();
-    Console.WriteLine("PASS: single-flight join, manual priority, automatic limit, provider idle, exclusive cancellation, shutdown drain, and retry cleanup.");
+    await SerializeAntigravityAsync();
+    await ParallelIsolatedAsync();
+    Console.WriteLine("PASS: single-flight join, manual priority, automatic limit, Mac agy scheduling, provider idle, exclusive cancellation, shutdown drain, and retry cleanup.");
+}
+
+static async Task CheckScheduleAsync()
+{
+    int runs = 0;
+    var started = Signal();
+    var release = Signal();
+    var waits = new Queue<(TimeSpan Interval, TaskCompletionSource Alarm)>();
+    var schedule = new RefreshSchedule(() =>
+    {
+        if (++runs != 2) return Task.CompletedTask;
+        started.SetResult();
+        return release.Task;
+    }, (interval, token) =>
+    {
+        var alarm = Signal();
+        waits.Enqueue((interval, alarm));
+        token.Register(() => alarm.TrySetCanceled(token));
+        return alarm.Task;
+    });
+    schedule.Set(TimeSpan.FromMinutes(120), immediate: true);
+    schedule.Set(TimeSpan.FromMinutes(30));
+    schedule.Set(TimeSpan.FromMinutes(5));
+    schedule.Set(TimeSpan.FromMinutes(5));
+    Check(runs == 1 && waits.Count == 3 && waits.Dequeue().Alarm.Task.IsCanceled &&
+        waits.Dequeue().Alarm.Task.IsCanceled, "Changes did not replace the previous wait.");
+    waits.Dequeue().Alarm.SetResult();
+    await started.Task;
+    schedule.Set(TimeSpan.FromMinutes(2));
+    waits.Dequeue().Alarm.SetResult();
+    await Task.Yield();
+    Check(runs == 2, "Overlapping refresh passes.");
+    release.SetResult();
+    while (waits.Count == 0) await Task.Yield();
+    var latest = waits.Dequeue();
+    Check(runs == 3 && latest.Interval == TimeSpan.FromMinutes(2), "Latest interval was ignored.");
+    schedule.Set(null);
+    Check(latest.Alarm.Task.IsCanceled && waits.Count == 0, "Stopped scheduler still ticking.");
+    Console.WriteLine("PASS interval replacement, debounce, serialization and stop");
+}
+
+static void CheckNetworkWatcher()
+{
+    bool online = false;
+    var events = new List<bool>();
+    var timers = new Queue<Action>();
+    var polls = new Queue<Action>();
+    var watcher = new NetworkWatcher(() => online, (delay, tick) =>
+    {
+        if (delay == TimeSpan.FromSeconds(30)) { polls.Enqueue(tick); return; }
+        Check(delay == TimeSpan.FromSeconds(3), "Reconnect delay changed.");
+        timers.Enqueue(tick);
+    }, events.Add);
+    watcher.Check();
+    online = true;
+    watcher.Check();
+    watcher.Check();
+    watcher.Observe(false);
+    watcher.Check();
+    timers.Dequeue()();
+    Check(events.SequenceEqual([true]) && timers.Count == 1, "A stale callback resumed work.");
+    online = false;
+    timers.Dequeue()();
+    Check(events.Count == 1, "Lost connection during stabilization.");
+    Check(polls.Count == 1, "Duplicate offline polling.");
+    polls.Dequeue()();
+    online = true; // No connectivity event.
+    polls.Dequeue()();
+    timers.Dequeue()();
+    polls.Dequeue()();
+    Check(polls.Count == 0, "Polling continued after recovery.");
+    Check(events.SequenceEqual([true, false]), "Expected exactly one resume.");
+    watcher.Observe(false);
+    watcher.Check();
+    watcher.Stop();
+    polls.Dequeue()();
+    timers.Dequeue()();
+    Check(events.Count == 3, "A stopped watcher resumed work.");
+}
+
+static async Task RecoverInterruptedAsync()
+{
+    var queue = new RefreshCoordinator(2);
+    int interrupted = 0, succeeded = 0, pending = 0;
+    var release = Signal();
+    var paused = Signal();
+    var started = Signal();
+    var request = Request("interrupted", async _ =>
+    {
+        if (++interrupted == 1)
+        {
+            started.SetResult();
+            await release.Task;
+            throw new HttpRequestException();
+        }
+    }) with { OnPhaseChanged = (phase, _) => { if (phase == RefreshPhase.Paused) paused.TrySetResult(); } };
+    var first = queue.Enqueue(request, RefreshPriority.Background);
+    var second = queue.Enqueue(Request("succeeded", async _ => { succeeded++; await release.Task; }), RefreshPriority.Manual);
+    await started.Task;
+    await Task.Yield();
+    queue.SetOffline(true);
+    release.SetResult();
+    await Task.WhenAll(paused.Task, second);
+    var third = queue.Enqueue(Request("pending", _ => { pending++; return Task.CompletedTask; }), RefreshPriority.Background);
+    Check(first == queue.Enqueue(request, RefreshPriority.Manual), "Offline promotion duplicated the account.");
+    Check(!first.IsCompleted && pending == 0 && interrupted == 1, "Work ran offline.");
+    queue.SetOffline(false);
+    queue.SetOffline(false);
+    await Task.WhenAll(first, third);
+    Check(interrupted == 2 && succeeded == 1 && pending == 1, "Incorrect resume set.");
+
+    int calls = 0;
+    await queue.Enqueue(Request("late", _ =>
+    {
+        if (++calls == 1)
+        {
+            queue.SetOffline(true);
+            queue.SetOffline(false);
+            throw new TimeoutException();
+        }
+        return Task.CompletedTask;
+    }), RefreshPriority.Manual);
+    Check(calls == 2, "Failure after reconnect was lost.");
+}
+
+static async Task PauseAndCancelAsync()
+{
+    var queue = new RefreshCoordinator(1);
+    int calls = 0;
+    try
+    {
+        await queue.Enqueue(Request("auth", _ =>
+        {
+            calls++;
+            queue.SetOffline(true);
+            throw new HttpRequestException("auth", null, System.Net.HttpStatusCode.Unauthorized);
+        }) with { Attempts = 3 }, RefreshPriority.Manual);
+        throw new Exception("Auth failure lost.");
+    }
+    catch (HttpRequestException) { }
+    Check(calls == 1, "Authentication must not be retried as transport failure.");
+    var initial = Request("after-save", _ => throw new Exception("Ran offline"));
+    var firstRead = queue.Enqueue(initial, RefreshPriority.Manual);
+    bool removed = false;
+    await queue.RunExclusiveAsync(initial.Key, () => { removed = true; return Task.CompletedTask; });
+    Check(removed && firstRead.IsCanceled, "Pending first refresh prevented removal.");
+    Console.WriteLine("PASS offline first refresh cancellation and removal");
+    var background = queue.Enqueue(Request("hidden", _ => throw new Exception()), RefreshPriority.Background);
+    var manual = queue.Enqueue(Request("exit", _ => throw new Exception()), RefreshPriority.Manual);
+    queue.CancelBackground();
+    Check(background.IsCanceled && !manual.IsCompleted, "Tray policy lost.");
+    await queue.StopAsync();
+    Check(manual.IsCanceled, "Shutdown left an offline task pending.");
+}
+
+static void CheckFullRefreshOrder()
+{
+    static int[] Order(int agy, int codex, int slots = 2, bool mac = true,
+        RefreshPriority priority = RefreshPriority.Manual)
+    {
+        var jobs = Enumerable.Range(0, agy + codex)
+            .Select(i => (Provider: i < agy ? AiProvider.Antigravity : AiProvider.Codex, Account: i)).ToArray();
+        new RefreshCoordinator(slots, limitAntigravity: mac).OrderFullRefresh(jobs, priority);
+        Check(jobs.All(j => j.Provider == (j.Account < agy ? AiProvider.Antigravity : AiProvider.Codex)),
+            "A provider must stay paired with its original account.");
+        return jobs.Select(j => j.Account).ToArray();
+    }
+
+    Check(Order(4, 7).SequenceEqual(new[] { 0, 4, 5, 1, 2, 3, 6, 7, 8, 9, 10 }),
+        "Stagger the first two agy reads without changing order within a provider.");
+    Check(Order(2, 2).SequenceEqual(new[] { 0, 2, 1, 3 }), "Reserve a short read for the tail.");
+    foreach (var original in new[] { Order(4, 7, 1), Order(4, 7, 3), Order(4, 7, mac: false),
+        Order(4, 7, priority: RefreshPriority.Background), Order(0, 5), Order(1, 5), Order(3, 0), Order(2, 1) })
+        Check(original.SequenceEqual(Enumerable.Range(0, original.Length)), "Unexpected batch reordering.");
 }
 
 static async Task JoinAndPriorityAsync()
@@ -98,6 +279,73 @@ static async Task ExclusiveAndShutdownAsync()
     await Task.WhenAll(exclusive, stopped);
     Check(coordinator.Enqueue(Request("after", _ => Task.CompletedTask), RefreshPriority.Manual).IsCanceled,
         "Shutdown must close admission.");
+}
+
+static async Task SerializeAntigravityAsync()
+{
+    var coordinator = new RefreshCoordinator(2, limitAntigravity: true);
+    var started = Signal();
+    var ranSecond = Signal();
+    var firstKey = new RefreshKey(AiProvider.Antigravity, "first");
+    var first = coordinator.Enqueue(Request("first", async token =>
+    {
+        started.SetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+    }) with { Key = firstKey }, RefreshPriority.Manual);
+    var second = coordinator.Enqueue(Request("second", _ =>
+    {
+        ranSecond.SetResult();
+        return Task.CompletedTask;
+    }) with { Key = new(AiProvider.Antigravity, "second") }, RefreshPriority.Manual);
+    await started.Task;
+    await coordinator.Enqueue(Request("codex", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(!ranSecond.Task.IsCompleted, "Codex must bypass the queued second agy job.");
+    await coordinator.CancelAsync(firstKey);
+    await second;
+    Check(first.IsCanceled && ranSecond.Task.IsCompleted, "Canceling agy must release its slot.");
+}
+
+static async Task ParallelIsolatedAsync()
+{
+    var coordinator = new RefreshCoordinator(4, limitAntigravity: true);
+    var two = Signal();
+    var release = Signal();
+    int active = 0, peak = 0;
+    RefreshRequest Job(string id) => Request(id, async token =>
+    {
+        peak = Math.Max(peak, ++active);
+        if (active == 2) two.TrySetResult();
+        await release.Task.WaitAsync(token);
+        active--;
+    }) with { Key = new(AiProvider.Antigravity, id), IsolatedAntigravity = true };
+    var jobs = Enumerable.Range(1, 4).Select(i =>
+        coordinator.Enqueue(Job(i.ToString()), RefreshPriority.Manual)).ToArray();
+    await two.Task;
+    await coordinator.Enqueue(Request("codex", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(peak == 2, "Only two isolated manual reads may run together.");
+    var background = coordinator.Enqueue(Job("background"), RefreshPriority.Background);
+    await coordinator.Enqueue(Request("bypass", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(peak == 2, "Background work must not overlap manual agy jobs.");
+    release.SetResult();
+    await Task.WhenAll(jobs.Append(background));
+    Check(peak == 2 && active == 0, "All slots should drain.");
+
+    var automatic = Signal();
+    var hold = Signal();
+    var running = coordinator.Enqueue(Job("auto") with
+    {
+        ExecuteAsync = async token =>
+        {
+            automatic.SetResult();
+            await hold.Task.WaitAsync(token);
+        }
+    }, RefreshPriority.Background);
+    await automatic.Task;
+    var manual = coordinator.Enqueue(Job("manual"), RefreshPriority.Manual);
+    await coordinator.Enqueue(Request("unrelated", _ => Task.CompletedTask), RefreshPriority.Manual);
+    Check(!manual.IsCompleted, "Manual agy must wait for a running background read.");
+    hold.SetResult();
+    await Task.WhenAll(running, manual);
 }
 
 static async Task RetryAfterCleanupAsync()

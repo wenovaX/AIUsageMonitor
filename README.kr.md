@@ -1,51 +1,28 @@
 # AIUsageMonitor
 
-AI를 얼마나 더 쓸 수 있는지, 한도가 언제 다시 채워지는지 확인하세요.<br>
-Antigravity·Codex·Cursor 계정을 한 화면에서 볼 수 있는 Windows 앱입니다.
+**지금 쓸 수 있는 계정과 한도가 다시 채워지는 시간을 한눈에 확인하세요.**<br>
+Windows와 macOS에서 Antigravity와 Codex 계정을 함께 볼 수 있습니다.
 
-[English](README.md) · [화면 가이드](USAGE_GUIDE.md#한국어) · [릴리스 노트](RELEASE_NOTES.md) · [개발 문서](DEVELOPMENT.kr.md)
+[English](README.md) · [사용 가이드](USAGE_GUIDE.md#한국어) · [업데이트 내역](RELEASE_NOTES.md) · [개발 문서](DEVELOPMENT.kr.md)
 
-## 주요 기능
-
-- 원형 게이지로 남은 한도를 확인하세요.
-- 서비스별로 계정을 묶거나 플랜과 남은 한도에 따라 정렬하세요.
-- 카드를 눌러 초기화 시각과 크레딧을 확인하세요.
-- Gemini API 키와 OpenAI API 프로젝트를 연결하세요.
-- 자동 새로고침과 Slack 알림을 설정하세요.
-- 다크 테마와 라이트 테마를 선택하세요.
-- 화면을 공유할 때는 익명 표시를 켜세요.
-
-## 화면 미리보기
-
-v1.3.0 작업실에서 계정 한도와 API 프로젝트를 함께 볼 수 있습니다.<br>
-화면 속 계정과 수치는 모두 예시입니다.
-
-![원형 게이지로 남은 사용량을 표시하는 작업실](Preview/ko/Workspace.png)
-
-Codex 카드를 누르면 5시간 한도와 주간 한도가 각각 언제 초기화되는지 볼 수 있습니다.
-
-![계정 상세와 초기화 시각](Preview/ko/Account-Details.png)
+![작업실에서 계정별 플랜과 남은 한도를 비교하는 화면](Preview/ko/Workspace.png)
 
 ## 시작하기
 
-1. [GitHub Releases](https://github.com/wenovaX/AIUsageMonitor/releases)에서 ZIP을 다운로드합니다.
-2. 압축을 풀고 `AIUsageMonitor.exe`를 실행합니다.
-3. **계정 관리 → 계정 추가**에서 서비스를 고르고 로그인합니다.
+1. **Windows**에서는 [릴리스](https://github.com/wenovaX/AIUsageMonitor/releases)에서 ZIP을 받아 압축을 풀고 `AIUsageMonitor.exe`를 실행하세요.<br>
+   **Mac**에서는 [Mac 빌드 가이드](MAC_PORT.kr.md)를 따라 앱을 실행하세요.
+2. **계정 관리 → 계정 추가**에서 서비스를 선택하고 로그인하세요. Codex는 Codex CLI가 필요합니다.
+3. 카드를 누르면 한도별 초기화 시각과 서비스가 제공한 크레딧 잔액을 볼 수 있습니다.
 
-| 서비스 | 준비할 것 |
-| --- | --- |
-| Antigravity | Google 계정 |
-| Codex | Codex CLI와 ChatGPT 계정 |
-| Cursor | 같은 PC에서 로그인한 Cursor 데스크톱 앱 |
-| Gemini API | Google AI Studio API 키 |
-| OpenAI API | 프로젝트 ID와 조직 Admin API 키 |
+![Codex 카드에서 5시간 한도와 주간 한도의 초기화 시각을 확인하는 화면](Preview/ko/Account-Details.png)
 
-## 알아둘 점
+## 자주 쓰는 기능
 
-- Antigravity 카드에는 Gemini의 5시간 한도와 주간 한도 중 확인된 값만 표시됩니다.<br>
-  외부 모델 한도는 카드를 눌러 확인하세요.
-- 구독 한도와 크레딧은 따로 표시합니다.
-- 계정과 설정, Codex 로그인 정보는 실행 파일 옆 `userdata`에 저장됩니다.<br>
-  앱을 옮기거나 백업할 때 이 폴더도 안전하게 보관하세요.
+- **보기 옵션**에서 유료 계정만 보거나 남은 한도순으로 정렬하세요. 검색어를 제외한 보기 설정은 저장됩니다.
+- **설정**에서 자동 새로고침 주기와 Slack 알림을 선택하세요.
+- **익명 표시**를 켜면 화면을 공유할 때 계정 이름과 이메일을 숨길 수 있습니다.
 
-[MIT 라이선스](LICENSE)
+Windows에서는 Gemini API 키와 OpenAI API 프로젝트도 연결할 수 있습니다.<br>
+업데이트할 때는 실행 파일 옆의 `userdata` 폴더를 그대로 두세요. 로그인 정보가 있어 공유하면 안 됩니다.
+
+화면은 Windows에서 예시 계정으로 촬영했습니다. · [MIT 라이선스](LICENSE)

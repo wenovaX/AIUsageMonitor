@@ -21,7 +21,7 @@ public static class Log
     public static void Error(string message, Exception? ex = null, [CallerFilePath] string filePath = "")
     {
         string tag = Path.GetFileNameWithoutExtension(filePath);
-        string exMsg = ex != null ? $" | Exception: {ex.Message}" : "";
+        string exMsg = ex != null ? $" | Exception: {ex.GetType().Name}" : "";
         Debug.WriteLine($"[{tag}][ERROR] {message}{exMsg}");
     }
 

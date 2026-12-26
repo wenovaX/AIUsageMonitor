@@ -1,6 +1,8 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using AIUsageMonitor.Models;
@@ -8,11 +10,16 @@ using System.Text;
 
 namespace AIUsageMonitor.Services;
 
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(TokenResponse))]
+[JsonSerializable(typeof(UserInfo))]
+internal partial class GoogleResponseJson : JsonSerializerContext;
+
 public class GoogleApiService
 {
     private readonly HttpClient _httpClient;
 
-    // Obfuscated credentials to avoid GitHub secret scanning
+    // Desktop OAuth client registration is public. Each authorization is bound to its PKCE proof.
     private static readonly byte[] _cid = { 49, 48, 55, 49, 48, 48, 54, 48, 54, 48, 53, 57, 49, 45, 116, 109, 104, 115, 115, 105, 110, 50, 104, 50, 49, 108, 99, 114, 101, 50, 51, 53, 118, 116, 111, 108, 111, 106, 104, 52, 103, 52, 48, 51, 101, 112, 46, 97, 112, 112, 115, 46, 103, 111, 111, 103, 108, 101, 117, 115, 101, 114, 99, 111, 110, 116, 101, 110, 116, 46, 99, 111, 109 };
     private static readonly byte[] _csc = { 71, 79, 67, 83, 80, 88, 45, 75, 53, 56, 70, 87, 82, 52, 56, 54, 76, 100, 76, 74, 49, 109, 76, 66, 56, 115, 88, 67, 52, 122, 54, 113, 68, 65, 102 };
 
@@ -43,7 +50,7 @@ public class GoogleApiService
     /// <summary>
     /// Generates the Google OAuth 2.0 authorization URL using predefined scopes.
     /// </summary>
-    public string GetAuthUrl(string redirectUri, string state)
+    public string GetAuthUrl(string redirectUri, string state, string challenge)
     {
         var scopes = new[]
         {
@@ -57,7 +64,7 @@ public class GoogleApiService
         return $"https://accounts.google.com/o/oauth2/v2/auth?" +
                $"client_id={ClientId}&" +
                $"redirect_uri={Uri.EscapeDataString(redirectUri)}&" +
-               $"response_type=code&" +
+               $"response_type=code&code_challenge_method=S256&code_challenge={challenge}&" +
                $"scope={Uri.EscapeDataString(string.Join(" ", scopes))}&" +
                $"access_type=offline&" +
                $"prompt=consent&" +
@@ -68,20 +75,21 @@ public class GoogleApiService
     /// <summary>
     /// Exchanges the OAuth authorization code for Google access and refresh tokens.
     /// </summary>
-    public async Task<TokenResponse> ExchangeCodeAsync(string code, string redirectUri)
+    public async Task<TokenResponse> ExchangeCodeAsync(string code, string redirectUri, string verifier, CancellationToken token)
     {
-        var content = new FormUrlEncodedContent(new[]
+        using var content = new FormUrlEncodedContent(new[]
         {
             new KeyValuePair<string, string>("client_id", ClientId),
             new KeyValuePair<string, string>("client_secret", ClientSecret),
             new KeyValuePair<string, string>("code", code),
+            new KeyValuePair<string, string>("code_verifier", verifier),
             new KeyValuePair<string, string>("redirect_uri", redirectUri),
             new KeyValuePair<string, string>("grant_type", "authorization_code")
         });
 
-        var response = await _httpClient.PostAsync(TokenUrl, content);
+        using var response = await _httpClient.PostAsync(TokenUrl, content, token);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<TokenResponse>() ?? throw new Exception("Failed to parse token response");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse) ?? throw new Exception("Failed to parse token response");
     }
 
     /// <summary>
@@ -89,7 +97,7 @@ public class GoogleApiService
     /// </summary>
     public async Task<TokenResponse> RefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default)
     {
-        var content = new FormUrlEncodedContent(new[]
+        using var content = new FormUrlEncodedContent(new[]
         {
             new KeyValuePair<string, string>("client_id", ClientId),
             new KeyValuePair<string, string>("client_secret", ClientSecret),
@@ -99,7 +107,7 @@ public class GoogleApiService
 
         var response = await _httpClient.PostAsync(TokenUrl, content, cancellationToken);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken: cancellationToken) ?? throw new Exception("Failed to parse token response");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse, cancellationToken) ?? throw new Exception("Failed to parse token response");
     }
 
     /// <summary>
@@ -112,16 +120,16 @@ public class GoogleApiService
 
         var response = await _httpClient.SendAsync(request);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<UserInfo>() ?? throw new Exception("Failed to parse user info");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.UserInfo) ?? throw new Exception("Failed to parse user info");
     }
 
-    private async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
+    internal async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
             var request = new HttpRequestMessage(HttpMethod.Post, LoadProjectUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Content = JsonContent.Create(new { metadata = new { ideType = "ANTIGRAVITY" } });
+            request.Content = new StringContent("""{"metadata":{"ideType":"ANTIGRAVITY"}}""", Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) return (null, null);
@@ -154,7 +162,7 @@ public class GoogleApiService
         {
             var request = new HttpRequestMessage(HttpMethod.Post, CreditsUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Content = JsonContent.Create(new { });
+            request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode)
@@ -184,7 +192,7 @@ public class GoogleApiService
         var (projectId, tier) = await FetchProjectContextAsync(accessToken, cancellationToken);
         var result = new QuotaData { PlanType = tier ?? "" };
 
-        var payload = projectId != null ? new { project = projectId } : (object)new { };
+        var payload = projectId != null ? new JsonObject { ["project"] = projectId }.ToJsonString() : "{}";
         var successfulEndpointCount = 0;
 
         foreach (var endpoint in QuotaEndpoints)
@@ -193,7 +201,7 @@ public class GoogleApiService
             {
                 var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-                request.Content = JsonContent.Create(payload);
+                request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
                 using var response = await _httpClient.SendAsync(request, cancellationToken);
                 if (!response.IsSuccessStatusCode) continue;
@@ -227,7 +235,7 @@ public class GoogleApiService
                                     System.Globalization.DateTimeStyles.AssumeUniversal, out var resetAt) ? resetAt : null,
                                 ModelId = modelName,
                                 WindowDurationSeconds = quotaInfo.TryGetProperty("windowDurationSeconds", out var duration) &&
-                                    duration.ValueKind == JsonValueKind.Number && duration.TryGetInt32(out int seconds) && seconds > 0
+                                    int.TryParse(duration.ToString(), out int seconds) && seconds > 0
                                     ? seconds : null,
                                 RequiresCredits = info.TryGetProperty("requiresCredits", out var creditGate) &&
                                     creditGate.ValueKind is JsonValueKind.True or JsonValueKind.False

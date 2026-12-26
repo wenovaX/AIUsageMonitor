@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../../Services/QuotaWindows.cs" />
+    <AssemblyMetadata Include="ApplicationDisplayVersion" Value="1.0.0" />
+    <Compile Include="../../Services/LocalAppData.cs;../../Services/CodexCliService.cs;../../Services/CodexExecutable.cs;../../Services/CodexApiService.cs;../../Services/LogService.cs;../../Services/AppRelease.cs" />
+    <Compile Include="../../Localization/LocalizationManager.cs" Link="LocalizationManager.cs" />
+    <EmbeddedResource Include="../../Resources/Strings/*.json"
+                      LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)"
+                      WithCulture="false" />
+  </ItemGroup>
+</Project>

@@ -1,51 +1,28 @@
 # AIUsageMonitor
 
-See how much AI usage you have left and when it resets.<br>
-Monitor Antigravity, Codex, and Cursor accounts together in one Windows app.
+**See which accounts you can use now and when their limits reset.**<br>
+Track Antigravity and Codex together on Windows and macOS.
 
-[한국어](README.kr.md) · [Visual guide](USAGE_GUIDE.md) · [Release notes](RELEASE_NOTES.md) · [Developer notes](DEVELOPMENT.md)
+[한국어](README.kr.md) · [User guide](USAGE_GUIDE.md) · [Release notes](RELEASE_NOTES.md) · [Developer guide](DEVELOPMENT.md)
 
-## Features
-
-- See your remaining limits at a glance.
-- Find and sort accounts by service, plan, or remaining usage.
-- Click a card for reset times and available credit information.
-- Connect Gemini API keys and OpenAI API projects.
-- Refresh accounts automatically and receive optional Slack alerts.
-- Choose a light or dark theme.
-- Turn on Anonymous when sharing your screen.
-
-## Preview
-
-The v1.3.0 workspace shows account limits and API projects side by side.<br>
-All data shown is fictional.
-
-![Workspace with circular usage gauges](Preview/Workspace.png)
-
-Select a Codex card to see when each limit resets.
-
-![Account details and reset times](Preview/Account-Details.png)
+![Workspace comparing plans and remaining limits across accounts](Preview/Workspace.png)
 
 ## Get started
 
-1. Download the ZIP from [GitHub Releases](https://github.com/wenovaX/AIUsageMonitor/releases).
-2. Extract it and open `AIUsageMonitor.exe`.
-3. In **Manage accounts → Add account**, choose a service and follow the sign-in steps.
+1. **Windows** — Download the ZIP from [Releases](https://github.com/wenovaX/AIUsageMonitor/releases), extract it, and run `AIUsageMonitor.exe`.<br>
+   **Mac** — Follow the [Mac build guide](MAC_PORT.kr.md) (in Korean).
+2. Open **Manage accounts → Add Account**, choose a service, and sign in. Codex requires the Codex CLI.
+3. Click a card to see each reset time and any credit balance the service reports.
 
-| Service | What you need |
-| --- | --- |
-| Antigravity | Google account |
-| Codex | Codex CLI and ChatGPT account |
-| Cursor | A signed-in Cursor desktop app on this PC |
-| Gemini API | Google AI Studio API key |
-| OpenAI API | Project ID and organization Admin API key |
+![Codex account details with separate five-hour and weekly reset times](Preview/Account-Details.png)
 
-## Good to know
+## Everyday controls
 
-- Antigravity cards show the 5-hour and weekly limits that Gemini reports.<br>
-  Select a card to see limits for other models.
-- Credits and included usage are shown separately.
-- Your accounts, settings, and Codex profiles are stored in `userdata` beside the executable.<br>
-  Keep this folder safe when moving or backing up the app.
+- Open **View** to show paid plans or sort by remaining quota. Your view is saved, except for search text.
+- Choose an automatic refresh interval and optional Slack alerts in **Settings**.
+- Turn on **Anonymous** to hide account names and email addresses before sharing your screen.
 
-[MIT License](LICENSE)
+On Windows, you can also connect Gemini API keys and OpenAI API projects.<br>
+When updating, keep the `userdata` folder beside the EXE. It contains sign-in data, so keep it private.
+
+Screenshots show sample accounts on Windows. · [MIT License](LICENSE)

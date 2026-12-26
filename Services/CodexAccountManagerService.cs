@@ -8,6 +8,12 @@ public class CodexAccountManagerService
 {
     private const string FileName = "codex_accounts.json";
     private readonly string _filePath;
+    private bool _readFailed;
+    private void EnsureWritable()
+    {
+        if (_readFailed) throw new InvalidDataException("Account data could not be loaded.");
+    }
+
     private readonly TokenStorageService _tokenStorage;
     private readonly SemaphoreSlim _saveSemaphore = new SemaphoreSlim(1, 1);
     public ObservableCollection<CodexAccount> Accounts { get; } = new();
@@ -28,53 +34,63 @@ public class CodexAccountManagerService
         {
             var json = await JsonFileUtility.ReadTextAsync(_filePath);
             var list = JsonFileUtility.Deserialize<List<CodexAccount>>(json);
-            if (list != null)
+            if (list == null) throw new InvalidDataException();
+            using var doc = JsonDocument.Parse(json);
+            Accounts.Clear();
+            bool needsRewrite = false;
+            var storedTokens = await _tokenStorage.LoadAccountTokensAsync(
+                list.Where(account => !account.CliProfileId.HasValue).Select(account => account.id));
+            foreach (var acc in list)
             {
-                using var doc = JsonDocument.Parse(json);
-                Accounts.Clear();
-                bool needsRewrite = false;
-                var storedTokens = await _tokenStorage.LoadAccountTokensAsync(
-                    list.Where(account => !account.CliProfileId.HasValue).Select(account => account.id));
-                foreach (var acc in list)
+                var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
+                var oldAccess = legacyTokens.AccessToken;
+                var oldRefresh = legacyTokens.RefreshToken;
+                needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
+                if (acc.CliProfileId is { } profileId)
                 {
-                    var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
-                    var oldAccess = legacyTokens.AccessToken;
-                    var oldRefresh = legacyTokens.RefreshToken;
-                    needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
-                    if (acc.CliProfileId.HasValue)
-                    {
-                        Accounts.Add(acc);
-                        continue;
-                    }
-
-                    // Migration logic
-                    var (storedAccess, storedRefresh, _) = storedTokens.GetValueOrDefault(acc.id);
-                    
-                    Log.Info($"Migration: Acc: {acc.email ?? acc.name} | JSON(acc:{!string.IsNullOrEmpty(oldAccess)}, ref:{!string.IsNullOrEmpty(oldRefresh)}) | Local(acc:{!string.IsNullOrEmpty(storedAccess)}, ref:{!string.IsNullOrEmpty(storedRefresh)})");
-
-                    if (string.IsNullOrEmpty(storedAccess) && (!string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh)))
-                    {
-                        Log.Info($"Migration: -> MIGRATING old tokens to local token storage for {acc.email ?? acc.name}");
-                        acc.access_token = oldAccess ?? "";
-                        acc.refresh_token = oldRefresh ?? "";
-                    }
-                    else
-                    {
-                        Log.Info($"Migration: -> KEEPING local tokens for {acc.email ?? acc.name}");
-                        acc.access_token = storedAccess ?? "";
-                        acc.refresh_token = storedRefresh ?? "";
-                    }
+                    acc.SubscriptionUntil = await CodexCliService.ReadSubscriptionUntilAsync(profileId, acc.email, acc.plan_type);
                     Accounts.Add(acc);
+                    continue;
                 }
 
-                if (needsRewrite)
-                    await SaveAccountsAsync();
+                var (storedAccess, storedRefresh, _) = storedTokens.GetValueOrDefault(acc.id);
+                acc.access_token = string.IsNullOrEmpty(storedAccess) ? oldAccess ?? "" : storedAccess;
+                acc.refresh_token = string.IsNullOrEmpty(storedRefresh) ? oldRefresh ?? "" : storedRefresh;
+                Accounts.Add(acc);
             }
+
+            if (needsRewrite)
+                await SaveAccountsAsync();
         }
         catch (Exception ex)
         {
-            Log.Error("Failed to load codex accounts", ex);
+            _readFailed = true;
+            Log.Error($"Failed to load codex accounts ({ex.GetType().Name})");
         }
+    }
+
+    internal async Task SaveCliLoginAsync(CodexAccount account, Guid profile, string plan)
+    {
+        EnsureWritable();
+        await _saveSemaphore.WaitAsync();
+        try
+        {
+            // Do not attach an uncommitted CLI profile to a live account.
+            var staged = JsonFileUtility.Deserialize<List<CodexAccount>>(
+                JsonFileUtility.Serialize(new List<CodexAccount> { account }))!.Single();
+            void Attach(CodexAccount row)
+            {
+                row.CliProfileId = profile;
+                row.login_method = "cli";
+                row.plan_type = plan;
+                row.access_token = row.refresh_token = string.Empty;
+            }
+            Attach(staged);
+            await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).Append(staged).ToList());
+            Attach(account);
+            if (!Accounts.Contains(account)) Accounts.Add(account);
+        }
+        finally { _saveSemaphore.Release(); }
     }
 
     /// <summary>
@@ -82,6 +98,7 @@ public class CodexAccountManagerService
     /// </summary>
     public async Task SaveAccountsAsync()
     {
+        EnsureWritable();
         await _saveSemaphore.WaitAsync();
         try
         {
@@ -90,10 +107,6 @@ public class CodexAccountManagerService
                 .Select(account => (account.id, (string?)account.access_token, (string?)account.refresh_token)).ToArray());
 
             await JsonFileUtility.WriteAsync(_filePath, Accounts.ToList());
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Failed to save codex accounts", ex);
         }
         finally
         {
@@ -112,7 +125,7 @@ public class CodexAccountManagerService
             if (existing.CliProfileId.HasValue)
                 return;
 
-            existing.access_token = account.access_token;
+            if (!string.IsNullOrEmpty(account.access_token)) existing.access_token = account.access_token;
             if (!string.IsNullOrWhiteSpace(account.refresh_token))
                 existing.refresh_token = account.refresh_token;
             existing.name = account.name;
@@ -217,17 +230,10 @@ public class CodexAccountManagerService
         }
     }
 
-    private int GetTierPriority(string? planType)
+    private static int GetTierPriority(string? planType)
     {
-        if (string.IsNullOrEmpty(planType)) return 99;
-        return planType.ToLower() switch
-        {
-            "plus" => 1,
-            "pro" => 1,
-            "team" => 1,
-            "free" => 2,
-            _ => 3
-        };
+        var tier = ProviderPlans.Classify(AiProvider.Codex, planType);
+        return ProviderPlans.IsPaid(tier) ? 1 : tier == ProviderPlanTier.Free ? 2 : 3;
     }
 
     private long GetResetTimestamp(CodexAccount acc)
@@ -238,17 +244,19 @@ public class CodexAccountManagerService
     }
 
     /// <summary>
-    /// Removes a specific OpenAI/Codex account from local storage and deletes its secure tokens.
+    /// Removes a specific OpenAI/Codex account from the saved list.
     /// </summary>
-    public async Task RemoveAccountAsync(string accountId)
+    internal async Task RemoveAccountEntryAsync(string accountId)
     {
-        var acc = Accounts.FirstOrDefault(a => a.id == accountId);
-        if (acc != null)
+        EnsureWritable();
+        await _saveSemaphore.WaitAsync();
+        try
         {
-            Accounts.Remove(acc);
-            await _tokenStorage.RemoveTokensAsync(accountId);
-            await SaveAccountsAsync();
+            var account = Accounts.Single(a => a.id == accountId);
+            await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).ToList());
+            Accounts.Remove(account);
         }
+        finally { _saveSemaphore.Release(); }
     }
 
     /// <summary>
@@ -260,27 +268,25 @@ public class CodexAccountManagerService
         {
             var json = await JsonFileUtility.ReadTextAsync(sourcePath);
             var list = JsonFileUtility.Deserialize<List<CodexAccount>>(json);
-            if (list != null)
+            if (list == null) throw new InvalidDataException();
+            using var doc = JsonDocument.Parse(json);
+            foreach (var acc in list)
             {
-                using var doc = JsonDocument.Parse(json);
-                foreach (var acc in list)
+                if (acc.CliProfileId.HasValue)
                 {
-                    if (acc.CliProfileId.HasValue)
-                    {
-                        if (FindMatchingAccount(acc) is null)
-                            AddOrUpdateAccount(acc);
-                        continue;
-                    }
-
-                    var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
-                    if (!string.IsNullOrEmpty(legacyTokens.AccessToken))
-                        acc.access_token = legacyTokens.AccessToken;
-                    if (!string.IsNullOrEmpty(legacyTokens.RefreshToken))
-                        acc.refresh_token = legacyTokens.RefreshToken;
-                    AddOrUpdateAccount(acc);
+                    if (FindMatchingAccount(acc) is null)
+                        AddOrUpdateAccount(acc);
+                    continue;
                 }
-                await SaveAccountsAsync();
+
+                var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
+                if (!string.IsNullOrEmpty(legacyTokens.AccessToken))
+                    acc.access_token = legacyTokens.AccessToken;
+                if (!string.IsNullOrEmpty(legacyTokens.RefreshToken))
+                    acc.refresh_token = legacyTokens.RefreshToken;
+                AddOrUpdateAccount(acc);
             }
+            await SaveAccountsAsync();
         }
         catch (Exception ex)
         {

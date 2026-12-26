@@ -25,7 +25,7 @@
         <Setter Property="BorderWidth" Value="0"/>
         <Setter Property="CornerRadius" Value="8"/>
         <Setter Property="Padding" Value="{OnPlatform Default='14,10', WinUI='14,4'}"/>
-        <Setter Property="MinimumHeightRequest" Value="{OnPlatform Default=44, WinUI=32}"/>
+        <Setter Property="MinimumHeightRequest" Value="{OnPlatform Default=44, WinUI=32, MacCatalyst=32}"/>
         <Setter Property="MinimumWidthRequest" Value="44"/>
         <Setter Property="VisualStateManager.VisualStateGroups">
             <VisualStateGroupList>
@@ -201,7 +201,7 @@
                     <VisualState x:Name="Normal" />
                     <VisualState x:Name="PointerOver">
                         <VisualState.Setters>
-                            <Setter Property="BackgroundColor" Value="{DynamicResource WorkspaceSelection}" />
+                            <Setter Property="BackgroundColor" Value="{DynamicResource SwitchHover}" />
                         </VisualState.Setters>
                     </VisualState>
                     <VisualState x:Name="Disabled">
@@ -218,7 +218,7 @@
                     </VisualState>
                     <VisualState x:Name="Off">
                         <VisualState.Setters>
-                            <Setter Property="ThumbColor" Value="{DynamicResource OutlineStrong}" />
+                            <Setter Property="ThumbColor" Value="{DynamicResource SwitchThumbOff}" />
                         </VisualState.Setters>
                     </VisualState>
                 </VisualStateGroup>

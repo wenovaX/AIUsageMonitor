@@ -1,5 +1,21 @@
 # Release Notes
 
+## v1.4.0
+
+### English
+
+- See remaining limits and reset countdowns together on Windows and Mac. Plan colors help distinguish accounts.
+- Pick up where you left off. Filters, sorting, and grouping are saved, and refreshes resume after a connection loss.
+- Sign in to Codex again without losing the previous session if the new sign-in fails.
+- On Windows, opening the app again brings the existing window forward. Cursor monitoring has been removed.
+
+### 한국어
+
+- Windows와 Mac에서 남은 한도와 초기화까지 남은 시간을 한눈에 볼 수 있습니다. 플랜마다 게이지 색상이 다릅니다.
+- 필터, 정렬, 서비스별 보기 설정을 기억합니다. 인터넷이 다시 연결되면 멈췄던 갱신을 이어갑니다.
+- Codex 재로그인에 실패해도 기존 로그인 정보를 유지합니다.
+- Windows에서 앱을 다시 실행하면 기존 창이 앞으로 나옵니다. Cursor 모니터링 지원은 종료했습니다.
+
 ## v1.3.0
 
 ### English

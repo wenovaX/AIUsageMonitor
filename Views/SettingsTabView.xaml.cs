@@ -8,8 +8,13 @@ public partial class SettingsTabView : MainPageTabView
     public SettingsTabView()
     {
         InitializeComponent();
-        AntigravityCliRow.IsVisible = OperatingSystem.IsWindows();
-        Loaded += async (_, _) =>
+#if MACCATALYST
+        ConfigureMacSettings();
+#else
+        AdditionalSettings.Expanded = true;
+#endif
+        AntigravityCliRow.IsVisible = OperatingSystem.IsWindows() || OperatingSystem.IsMacCatalyst();
+        TabShown += async (_, _) =>
         {
             ApplyTheme();
             if (AntigravityCliRow.IsVisible)
@@ -17,9 +22,9 @@ public partial class SettingsTabView : MainPageTabView
         };
     }
 
-    private async void OnAntigravityCliCheckClicked(object? sender, EventArgs e) => await UpdateAntigravityCliStatusAsync();
+    private async void OnAntigravityCliCheckClicked(object? sender, EventArgs e) => await UpdateAntigravityCliStatusAsync(refreshMatched: true);
 
-    private async Task UpdateAntigravityCliStatusAsync()
+    private async Task UpdateAntigravityCliStatusAsync(bool refreshMatched = false)
     {
         if (!AntigravityCliCheckButton.IsEnabled)
             return;
@@ -34,6 +39,16 @@ public partial class SettingsTabView : MainPageTabView
             AntigravityCliStatusLabel.Text = status.Version is { } version
                 ? LocalizationManager.Format("settings.agy_installed", version)
                 : LocalizationManager.Text(status.Found ? "settings.agy_version_unavailable" : "settings.agy_missing");
+#if MACCATALYST
+            if (status.Version != null && BindingContext is MainPage owner)
+            {
+                var accounts = owner.Accounts.ToArray();
+                int linked = accounts.Count(a => AntigravityProfiles.Current.IsLinked(a.id));
+                AntigravityCliStatusLabel.Text += "\n" + LocalizationManager.Format("settings.agy_profiles", linked, accounts.Length);
+                if (refreshMatched)
+                    await Task.WhenAll(accounts.Select(a => owner.RefreshWorkspaceAccountAsync(AiProvider.Antigravity, a.id)));
+            }
+#endif
             AntigravityCliGuideButton.IsVisible = !status.Found;
         }
         finally
@@ -43,7 +58,7 @@ public partial class SettingsTabView : MainPageTabView
     }
 
     private async void OnAntigravityCliGuideClicked(object? sender, EventArgs e) =>
-        await Launcher.Default.OpenAsync("https://antigravity.google/docs/getting-started/?tab=cli#download-and-install");
+        await Launcher.Default.OpenAsync(AntigravityCliStatus.InstallGuide);
 
     private void OnThemeButtonClicked(object? sender, EventArgs e)
     {
@@ -54,11 +69,39 @@ public partial class SettingsTabView : MainPageTabView
         }
     }
 
+    private async void OnOpenDataClicked(object? sender, EventArgs e)
+    {
+#if MACCATALYST
+        try { await LocalAppData.ShowInFinderAsync(); }
+        catch (Exception ex)
+        {
+            Log.Error("Unable to open app data", ex);
+            if (BindingContext is MainPage owner)
+                await owner.DisplayAlertAsync(LocalizationManager.Text("errors.open_folder_failed_title"),
+                    AppDataPaths.DataDirectory, LocalizationManager.Text("common.ok"));
+        }
+#else
+        await Task.CompletedTask;
+#endif
+    }
+
+    private async void OnResetDataClicked(object? sender, EventArgs e)
+    {
+#if MACCATALYST
+        if (BindingContext is MainPage owner) await owner.ResetLocalDataAsync();
+#else
+        await Task.CompletedTask;
+#endif
+    }
+
     private void ApplyTheme()
     {
         if (BindingContext is not MainPage owner)
             return;
 
+        ThemeDetail.Text = LocalizationManager.Text(AppPalette.OverrideFailed ? "settings.theme_invalid" :
+            AppPalette.HasOverrides ? "settings.theme_custom" : "settings.theme_detail");
+        ThemeDetail.TextColor = AppPalette.Get(AppPalette.OverrideFailed ? "Warning" : "TextSecondary");
         string theme = owner.NotificationSettings.ThemeCode;
         foreach (var button in new[] { DarkThemeButton, LightThemeButton })
         {
@@ -70,6 +113,5 @@ public partial class SettingsTabView : MainPageTabView
                 ? LocalizationManager.Format("workspace.selected_filter", button.Text)
                 : button.Text);
         }
-        LanguagePicker.BackgroundColor = AppPalette.Get("SurfaceInset");
     }
 }

@@ -45,7 +45,8 @@ public partial class WorkspaceHomeView
             ServiceJumpGutter.Width = gutterWidth;
 
         var viewport = AccountScroll.Height;
-        var overflow = AccountScroll.ContentSize.Height - _detailScrollInset - viewport;
+        var overflow = AccountScroll.ContentSize.Height - viewport;
+        if (!OperatingSystem.IsMacCatalyst()) overflow -= _detailScrollInset;
         ServiceJumpRail.IsVisible = hasDestinations && viewport > 0 && overflow >= Math.Max(88, viewport * 0.15);
     }
 }

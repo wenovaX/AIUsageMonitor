@@ -9,6 +9,8 @@ namespace AIUsageMonitor.Services;
 
 internal static class AntigravityCliStatus
 {
+    internal const string InstallGuide = "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install";
+
     // A located executable with a null version could not be queried successfully.
     internal readonly record struct Result(bool Found, string? Version);
 
@@ -16,12 +18,12 @@ internal static class AntigravityCliStatus
 
     private static async Task<Result> CheckInstalledCliAsync()
     {
-        if (!OperatingSystem.IsWindows() || FindExecutable() is not { } executable)
+        if (FindExecutable() is not { } executable)
             return new(false, null);
 
         var start = new ProcessStartInfo(executable)
         {
-            WorkingDirectory = Path.GetDirectoryName(executable)!,
+            WorkingDirectory = OperatingSystem.IsMacCatalyst() ? Path.GetTempPath() : Path.GetDirectoryName(executable)!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -68,7 +70,7 @@ internal static class AntigravityCliStatus
     {
         if (FindExecutable() is not { } executable) return null;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        try { return await RunAsync(executable, timeout.Token, "login", "--status"); }
+        try { return await RunAsync(executable, null, timeout.Token, "login", "--status"); }
         catch (Exception ex) when (ex is OperationCanceledException or Win32Exception or IOException or InvalidOperationException) { return null; }
     }
 
@@ -81,70 +83,29 @@ internal static class AntigravityCliStatus
         if (batchLogin is not null && !MatchesAccount(await batchLogin.WaitAsync(cancellationToken), email))
             return [];
 
+        return await ReadVerifiedUsageAsync(executable, null, email, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<ModelQuotaInfo>> ReadVerifiedUsageAsync(
+        string executable, string? home, string email, CancellationToken cancellationToken)
+    {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            var before = await RunAsync(executable, deadline.Token, "login", "--status");
+            var before = await RunAsync(executable, home, deadline.Token, "login", "--status");
             if (!MatchesAccount(before, email))
                 return [];
 
-            var output = await RunAsync(executable, deadline.Token, "usage", "--json");
+            var output = await RunAsync(executable, home, deadline.Token, "usage", "--json");
             if (output is null)
                 return [];
 
-            var after = await RunAsync(executable, deadline.Token, "login", "--status");
+            var after = await RunAsync(executable, home, deadline.Token, "login", "--status");
             if (!MatchesAccount(after, email))
                 return [];
 
-            using var json = JsonDocument.Parse(output);
-            if (json.RootElement.ValueKind != JsonValueKind.Object ||
-                !json.RootElement.TryGetProperty("response", out var response) ||
-                response.ValueKind != JsonValueKind.String)
-                return [];
-
-            var quotas = new Dictionary<(string SourceGroup, int Window), ModelQuotaInfo>();
-            foreach (string line in response.GetString()!.Split('\n'))
-            {
-                var cells = line.TrimEnd('\r').Split('\t');
-                if (cells.Length != 4)
-                    continue;
-
-                string sourceGroup = cells[0].Trim();
-                // CLI wording can change or add model families. Keep the workspace's
-                // Gemini / external split without whitelisting exact display strings.
-                string normalizedGroup = Regex.Replace(sourceGroup, "[^a-z0-9]", "", RegexOptions.IgnoreCase);
-                string? family = string.IsNullOrWhiteSpace(normalizedGroup)
-                    ? null
-                    : normalizedGroup.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
-                      !normalizedGroup.Contains("nongemini", StringComparison.OrdinalIgnoreCase)
-                        ? "gemini" : "external";
-                int window = cells[1].Trim() switch
-                {
-                    "Five Hour Limit Remaining" => 18000,
-                    "Weekly Limit Remaining" => 604800,
-                    _ => 0
-                };
-                var remaining = cells[2].Trim();
-                bool disabled = string.Equals(remaining, "disabled", StringComparison.OrdinalIgnoreCase);
-                int percentage = 0;
-                if (family is null || window == 0 || (!disabled && (!remaining.EndsWith('%') ||
-                    !int.TryParse(remaining.AsSpan(0, remaining.Length - 1), NumberStyles.None,
-                        CultureInfo.InvariantCulture, out percentage) || percentage is < 0 or > 100)))
-                    continue;
-
-                quotas[(sourceGroup, window)] = new ModelQuotaInfo
-                {
-                    ModelId = $"agy-{family}",
-                    display_name = sourceGroup,
-                    WindowDurationSeconds = window,
-                    percentage = percentage,
-                    Disabled = disabled,
-                    ResetAt = DateTimeOffset.TryParse(cells[3], CultureInfo.InvariantCulture,
-                        DateTimeStyles.AssumeUniversal, out var reset) ? reset : null
-                };
-            }
-            return quotas.Values.ToArray();
+            return ParseUsage(output);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -156,15 +117,84 @@ internal static class AntigravityCliStatus
         }
     }
 
-    private static bool MatchesAccount(string? status, string email) =>
-        string.Equals(status?.Trim(), $"Signed in as {email.Trim()} (Google OAuth).",
-            StringComparison.OrdinalIgnoreCase);
+    internal static bool IsWindowQuota(ModelQuotaInfo quota) =>
+        quota.ModelId is ("agy-gemini" or "agy-external") &&
+        quota.WindowDurationSeconds is QuotaWindows.FiveHourWindow or QuotaWindows.WeeklyWindow;
 
-    private static async Task<string?> RunAsync(string executable, CancellationToken token, params string[] args)
+    internal static IReadOnlyList<ModelQuotaInfo> ParseUsage(string output)
+    {
+        using var json = JsonDocument.Parse(output);
+        if (json.RootElement.ValueKind != JsonValueKind.Object ||
+            !json.RootElement.TryGetProperty("response", out var response) ||
+            response.ValueKind != JsonValueKind.String)
+            return [];
+
+        var quotas = new Dictionary<(string SourceGroup, int Window), ModelQuotaInfo>();
+        foreach (string line in response.GetString()!.Split('\n'))
+        {
+            var cells = line.TrimEnd('\r').Split('\t');
+            if (cells.Length != 4)
+                continue;
+
+            string sourceGroup = cells[0].Trim();
+            // CLI wording can change or add model families. Keep the workspace's
+            // Gemini / external split without whitelisting exact display strings.
+            string normalizedGroup = Regex.Replace(sourceGroup, "[^a-z0-9]", "", RegexOptions.IgnoreCase);
+            string? family = string.IsNullOrWhiteSpace(normalizedGroup)
+                ? null
+                : normalizedGroup.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
+                  !normalizedGroup.Contains("nongemini", StringComparison.OrdinalIgnoreCase)
+                    ? "gemini" : "external";
+            int window = cells[1].Trim() switch
+            {
+                "Five Hour Limit Remaining" => QuotaWindows.FiveHourWindow,
+                "Weekly Limit Remaining" => QuotaWindows.WeeklyWindow,
+                _ => 0
+            };
+            var remaining = cells[2].Trim();
+            bool disabled = string.Equals(remaining, "disabled", StringComparison.OrdinalIgnoreCase);
+            int percentage = 0;
+            if (family is null || window == 0 || (!disabled && (!remaining.EndsWith('%') ||
+                !int.TryParse(remaining.AsSpan(0, remaining.Length - 1), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out percentage) || percentage is < 0 or > 100)))
+                continue;
+
+            quotas[(sourceGroup, window)] = new ModelQuotaInfo
+            {
+                ModelId = $"agy-{family}",
+                display_name = sourceGroup,
+                WindowDurationSeconds = window,
+                percentage = percentage,
+                Disabled = disabled,
+                ResetAt = DateTimeOffset.TryParse(cells[3], CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out var reset) ? reset : null
+            };
+        }
+        return quotas.Values.ToArray();
+    }
+
+    internal static string? SignedInEmail(string? status)
+    {
+        const string prefix = "Signed in as ", suffix = " (Google OAuth).";
+        var line = status?.Trim();
+        if (line is null || line.Length <= prefix.Length + suffix.Length ||
+            !line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !line.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var email = line[prefix.Length..^suffix.Length];
+        return !email.Any(char.IsWhiteSpace) && System.Net.Mail.MailAddress.TryCreate(email, out var address)
+            && address.Address == email ? email : null;
+    }
+
+    internal static bool MatchesAccount(string? status, string email) =>
+        !string.IsNullOrWhiteSpace(email) &&
+        string.Equals(SignedInEmail(status), email.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task<string?> RunAsync(string executable, string? home, CancellationToken token, params string[] args)
     {
         var start = new ProcessStartInfo(executable)
         {
-            WorkingDirectory = Path.GetDirectoryName(executable)!,
+            WorkingDirectory = OperatingSystem.IsMacCatalyst() ? Path.GetTempPath() : Path.GetDirectoryName(executable)!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -177,6 +207,19 @@ internal static class AntigravityCliStatus
         start.Environment.Remove("GOOGLE_API_KEY");
         start.Environment.Remove("AGY_ADC_AUTH");
 
+        if (home is not null)
+        {
+            start.WorkingDirectory = home;
+            start.Environment["HOME"] = home;
+            var temp = Directory.CreateDirectory(Path.Combine(home, "tmp")).FullName;
+            start.Environment["TMPDIR"] = start.Environment["TMP"] = start.Environment["TEMP"] = temp;
+            start.Environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
+            start.Environment["XDG_CONFIG_HOME"] = Path.Combine(home, ".config");
+            start.Environment["XDG_DATA_HOME"] = Path.Combine(home, ".local", "share");
+            start.Environment["XDG_CACHE_HOME"] = Path.Combine(home, ".cache");
+            start.Environment.Remove("GOOGLE_APPLICATION_CREDENTIALS");
+        }
+        token.ThrowIfCancellationRequested();
         using var process = Process.Start(start);
         if (process is null)
             return null;
@@ -191,13 +234,34 @@ internal static class AntigravityCliStatus
         catch (OperationCanceledException)
         {
             if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (PlatformNotSupportedException) { process.Kill(); }
+                await process.WaitForExitAsync();
+            }
             throw;
         }
     }
 
-    private static string? FindExecutable()
+    internal static string? FindExecutable()
     {
+#if MACCATALYST
+        var bundled = Path.Combine(Foundation.NSBundle.MainBundle.BundlePath, "Contents", "Helpers", "agy");
+        if (File.Exists(bundled)) return bundled;
+#endif
+        if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS())
+        {
+            string[] paths = ["/opt/homebrew/bin", "/usr/local/bin",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin")];
+            foreach (var directory in paths.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)))
+            {
+                if (!Path.IsPathFullyQualified(directory)) continue;
+                var binary = Path.Combine(directory, "agy");
+                if (File.Exists(binary)) return binary;
+            }
+            return null;
+        }
+        if (!OperatingSystem.IsWindows()) return null;
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);

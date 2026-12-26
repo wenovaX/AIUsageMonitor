@@ -2,43 +2,27 @@
 
 [한국어](DEVELOPMENT.kr.md) · [User README](README.md)
 
-## Stack
-
-.NET 10 · .NET MAUI · Windows / WinUI 3<br>
-H.NotifyIcon for the tray, SQLite for Cursor's local status database.
-
 ## Architecture
 
-| Area | Main files |
+The app uses .NET 10 and .NET MAUI with WinUI 3 on Windows and [Mac Catalyst](MAC_PORT.kr.md) on macOS.
+
+| Area | Entry points |
 | --- | --- |
-| Startup and DI | `MauiProgram.cs`, `MainPage.xaml.cs` |
-| Account workflow | `MainPage.Workspace.cs`, `MainPage.ApiProjects.cs`, `AccountFileService` |
-| Refresh queue | `MainPage.Refresh.cs`, `RefreshCoordinator` |
-| Provider access | `GoogleApiService`, `GoogleRadarService`, `AntigravityCliStatus`, `CodexCliService`, `CursorApiService`, `ApiProjectUsageService` |
-| Account storage | `*AccountManagerService`, `TokenStorageService`, `AppDataPaths` |
-| Workspace model | `ProviderAccountCatalog`, `ProviderQuotaSummary`, `WorkspaceHomeViewModel` |
-| UI | `WorkspaceHomeView`, `WorkspaceGaugeTile`, `WorkspaceGaugeDrawable`, `AppPalette` |
-| Notifications | `AccountDigestCoordinator`, `NotificationService` |
+| Startup and accounts | `MauiProgram.cs`, `MainPage.xaml.cs`, `MainPage.Workspace.cs` |
+| Refresh | `MainPage.Refresh.cs`, `RefreshSchedule`, `RefreshCoordinator`, `NetworkWatcher` |
+| Providers | `GoogleRadarService`, `AntigravityCliStatus`, `CodexCliService`, `ApiProjectUsageService` |
+| Storage | `AppDataPaths`, `TokenStorageService`, `NotificationService`, `WorkspaceViewOptionsStore` |
+| UI | `WorkspaceHomeViewModel`, `WorkspaceGaugeTile`, `WorkspaceGaugeDrawable`, [themes](Resources/Themes/README.md) |
 
-Services live for the app lifetime.<br>
-Workspace views and their ViewModel belong to the window.<br>
-Keep UI state local, reuse the shared gauge, and preserve control positions during refresh or detail transitions.
+## Sign-in and refresh
 
-## Usage and refresh
-
-- Antigravity reads account limits from the Google API.<br>
-  CLI quota applies only when the CLI login matches the monitored account.<br>
-  Merge results by group and time window.
-- The Gemini card uses 5-hour and weekly windows when reported.<br>
-  Keep unknown periods and other model data in the detail view.<br>
-  Preserve valid cached data when no usable quota arrives.
-- Codex reads account identity and limits through its account-specific CLI profile.<br>
-  The legacy HTTP path supports older accounts.
-- API projects use separate cards and provider credentials.<br>
-  A Gemini API key can list models.<br>
-  OpenAI Admin API access can report project usage and cost.
-- `RefreshCoordinator` combines duplicate requests for each account, prioritizes manual refreshes, and limits concurrency.<br>
-  Save successful results once the provider queue drains.
+- Codex signs in with a fresh CLI profile. The old profile is replaced only after identity verification and a successful save.
+- Save the account before queuing its first refresh. Users can manage accounts while the queue is offline.
+- `RefreshSchedule` combines edits within 300 ms and waits for an active pass before starting another.
+- `RefreshCoordinator` joins duplicate requests per account and prioritizes manual work. The queue resumes after three seconds of stable connectivity.
+- Merge Antigravity CLI data only for a matching account. Keep the last valid quota if a response has no usable limits.
+- Call `Invalidate(account)` for a changed snapshot or `Clear()` for a changed list.
+- Windows shares a timer across visible cards. Mac uses Core Animation and Metal.
 
 ## Local data
 
@@ -46,21 +30,40 @@ Keep UI state local, reuse the shared gauge, and preserve control positions duri
 userdata/data/
   accounts.json
   codex_accounts.json
-  cursor_accounts.json
   api-projects.json
   account_aliases.json
   tokens.json
   notification_settings.json
+  workspace_view.json
   codex-profiles/
 ```
 
-- Keep runtime files beside the executable.<br>
+- `NotificationService` retries a failed write twice. It warns once and keeps the latest settings for the next edit or shutdown.
+- `workspace_view.json` saves filters, sort order and grouping. Search text stays in memory.
+- Windows stores runtime files beside the executable. Mac uses the app’s Application Support folder.<br>
   Credentials are stored separately from normal account exports and encrypted where applicable.
+- App tokens and Slack secrets use Windows user protection or a key stored in Mac Keychain.<br>
+  Existing tokens migrate after verification. Do not share the data folder with older versions.
+- Slack alerts use account numbers and omit email addresses and nicknames.
+- The Device build runs verify-bundle.ps1 before creating the ZIP.
 - Each Codex CLI profile uses its own `CODEX_HOME` and temporary directory.<br>
   A missing profile requires sign-in.
 - Local encryption helps prevent accidental exposure.<br>
   Protect the OS account and the entire `userdata` directory.
 - Exclude private notes, credentials, logs, runtime files, and build outputs from Git and release packages.
+
+### Windows session logs
+
+The app keeps the last 10 runs in `userdata/diagnostics/`.<br>
+The queue pauses offline and resumes pending work after three seconds of stable connectivity.<br>
+Batch logs show completed and total requests. Failed, deferred and slow requests (at least five seconds) include the provider and elapsed time.<br>
+Diagnostics use UTC timestamps, build IDs, fixed events, exit and error codes, and numeric app frame locations.<br>
+Logs omit account details, paths, exception messages, and response bodies.
+
+- `active.log` tracks the current run.
+- `exit.log` records a process exit. Window and tray exit requests have separate events.
+- `fault.log` records an observed unhandled exception followed by process exit.
+- `unknown.log` marks an unfinished session found on the next launch. It cannot distinguish a forced stop from a crash.
 
 ## Build and clean
 
@@ -73,7 +76,11 @@ Requires the .NET 10 SDK and MAUI Windows workload.
 | Microsoft Store | `./build.ps1 -Target Store` | `build/store/` |
 | Preview | `./build.ps1 -Target Preview` | `build/temp/preview/` |
 
-The Device build produces a standalone EXE and a ZIP.
+Device replaces `build/device/AIUsageMonitor.exe` and `AIUsageMonitor.zip` in place.<br>
+The ZIP contains only the EXE. Keep a separate copy before building if you need an older release.
+
+Run `./run-build.ps1 -Target Device` to extract native files under `build/temp/runtime/`.<br>
+Opening the EXE directly uses the Windows temporary folder.
 
 - Intermediate files go in `build/temp/msbuild/`.
 - Build jobs use `build/temp/jobs/`.
@@ -87,19 +94,26 @@ Before submission, adapt runtime data paths for the packaged app and verify the 
 ./clean-build.ps1 -Target Legacy -WhatIf
 dotnet run --project tests/Localization.Tests/Localization.Tests.csproj -c Release
 dotnet run --project tests/RefreshCoordinator.Tests/RefreshCoordinator.Tests.csproj -c Release
+dotnet run --project tests/SessionLog.Tests -c Release
+dotnet run --project tests/Privacy.Tests -c Release
+dotnet run --project tests/AccountCleanup.Tests -c Release
 ```
 
-Use `Device`, `Store`, or `All` to clean those output folders.<br>
-Folders holding `userdata` are preserved.<br>
+`Cache` clears development builds, temporary files and unused app extractions under the user's temp folders.<br>
+`Runtime` targets only Windows temp extractions. `Legacy` targets old dated build folders.<br>
+`Device`, `Store` and `All` also remove the selected outputs. Preview the list with `-WhatIf` first.<br>
+Folders holding `userdata` and active app caches are preserved.<br>
 The entire `build/` tree is excluded from Git and publish inputs.
 
-## Screenshots and diagnostics
+## Documentation screenshots
 
-Build with `./build.ps1 -Target Preview`.<br>
-In the output folder, run `.\AIUsageMonitor.exe --capture`.<br>
-The app saves three sample screens in `documentation-preview-data/` and exits.<br>
-Copy the PNGs before running again with `--capture --ko` for Korean.<br>
-For one screen, launch without `--capture` and press **F8**.
+Capture the isolated sample accounts. Copy the PNGs before changing languages.
 
-Debug-only Codex HTTP response logging is available with `AIUSAGEMONITOR_CODEX_RAW_LOG=1`.<br>
-Keep raw logs local.
+```powershell
+./build.ps1 -Target Preview
+./run-build.ps1 -Target Preview -AppArgs '--capture','--guide'
+./run-build.ps1 -Target Preview -AppArgs '--capture','--guide','--default','--light'
+```
+
+Append `,'--ko'` for Korean.<br>
+Find the images in `build/temp/preview/documentation-preview-data/`.

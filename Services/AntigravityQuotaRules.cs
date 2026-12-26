@@ -2,6 +2,12 @@ namespace AIUsageMonitor.Services;
 
 internal static class AntigravityQuotaRules
 {
+    // A disabled 5h row explains a blocked window. An isolated disabled row
+    // must not displace an otherwise usable API snapshot for that family.
+    internal static IReadOnlyList<Models.ModelQuotaInfo> UsableWindows(IReadOnlyList<Models.ModelQuotaInfo> rows) =>
+        rows.Where(row => !row.Disabled || rows.Any(other => !other.Disabled &&
+            other.ModelId == row.ModelId && other.WindowDurationSeconds != row.WindowDurationSeconds)).ToArray();
+
     internal static bool IsGemini(string? id, string name)
     {
         if (id == "agy-external") return false;

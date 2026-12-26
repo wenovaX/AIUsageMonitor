@@ -4,22 +4,21 @@ using System.Text.Json.Serialization;
 
 namespace AIUsageMonitor.Services;
 
+[JsonSerializable(typeof(CodexApiService.CodexUsageResponse))]
+internal partial class CodexUsageJson : JsonSerializerContext;
+
 public class CodexApiService
 {
 	private const string UsageEndpoint = "https://chatgpt.com/backend-api/wham/usage";
-	private const string RawUsageLogEnvironmentVariable = "AIUSAGEMONITOR_CODEX_RAW_LOG";
 	private readonly HttpClient _httpClient = new();
-
-	private static bool IsRawUsageLoggingEnabled =>
-		string.Equals(
-			Environment.GetEnvironmentVariable(RawUsageLogEnvironmentVariable),
-			"1",
-			StringComparison.OrdinalIgnoreCase);
 
 	public class CodexUsageResponse
 	{
 		[JsonPropertyName("account_id")]
 		public string AccountId { get; set; } = "";
+
+		[JsonIgnore]
+		public DateTimeOffset? SubscriptionUntil { get; set; }
 
 		[JsonPropertyName("plan_type")]
 		public string PlanType { get; set; } = "";
@@ -110,34 +109,14 @@ public class CodexApiService
 				throw new HttpRequestException("Token expired or unauthorized. Please re-login.", null, response.StatusCode);
 
 			if (!response.IsSuccessStatusCode)
-				throw new Exception($"Usage API error ({response.StatusCode}): {json}");
+				throw new Exception($"Usage API error ({response.StatusCode})");
 
-			if (IsRawUsageLoggingEnabled)
-			{
-				Log.Info($"[RAW USAGE JSON]\n{FormatJsonForDiagnostics(json)}");
-			}
-
-			return JsonSerializer.Deserialize<CodexUsageResponse>(json);
+			return JsonSerializer.Deserialize(json, CodexUsageJson.Default.CodexUsageResponse);
 		}
 		catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
 		{
 			Log.Error("Network request failed in FetchUsageAsync", ex);
 			throw;
-		}
-	}
-
-	private static string FormatJsonForDiagnostics(string json)
-	{
-		try
-		{
-			using var document = JsonDocument.Parse(json);
-			return JsonSerializer.Serialize(
-				document.RootElement,
-				new JsonSerializerOptions { WriteIndented = true });
-		}
-		catch
-		{
-			return json;
 		}
 	}
 
@@ -161,21 +140,10 @@ public class CodexApiService
 	public static string FormatWindowName(int windowSeconds)
 	{
 		if (windowSeconds <= 0) return LocalizationManager.Text("codex.usage_limit");
-		if (windowSeconds == 604800) return "Weekly";
+		if (windowSeconds == QuotaWindows.WeeklyWindow) return "Weekly";
 		if (windowSeconds % 86400 == 0) return LocalizationManager.Format("codex.window_days", windowSeconds / 86400);
 		if (windowSeconds % 3600 == 0) return $"{windowSeconds / 3600}h";
 		if (windowSeconds % 60 == 0) return $"{windowSeconds / 60}m";
 		return $"{windowSeconds}s";
 	}
-
-	/// <summary>
-	/// Formats the Unix timestamp of reset time into a specific date-time representation (MM/dd HH:mm).
-	/// </summary>
-	public static string FormatResetDate(long unixTimestamp)
-	{
-		if (unixTimestamp == 0) return "—";
-		var resetTime = DateTimeOffset.FromUnixTimeSeconds(unixTimestamp).LocalDateTime;
-		return resetTime.ToString("MM/dd HH:mm");
-	}
-
 }

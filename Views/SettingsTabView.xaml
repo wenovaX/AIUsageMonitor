@@ -10,7 +10,7 @@
                 <!-- Title -->
                 <VerticalStackLayout Spacing="6">
                     <Label Text="{loc:Loc Key=settings.title}" FontSize="26" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                    <Label Text="{loc:Loc Key=settings.description}" FontSize="13" TextColor="{DynamicResource TextSecondary}" />
+                    <Label Text="{loc:Loc Key=settings.description}" FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextSecondary}" />
                 </VerticalStackLayout>
 
                 <BoxView HeightRequest="1" BackgroundColor="{DynamicResource Outline}" Margin="0,4" />
@@ -19,8 +19,8 @@
                         StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                         <VerticalStackLayout VerticalOptions="Center">
-                            <Label Text="{loc:Loc Key=settings.theme}" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                            <Label Text="{loc:Loc Key=settings.theme_detail}" FontSize="12" TextColor="{DynamicResource TextSecondary}" />
+                            <Label Text="{loc:Loc Key=settings.theme}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                            <Label x:Name="ThemeDetail" Text="{loc:Loc Key=settings.theme_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
                         </VerticalStackLayout>
                         <Border Grid.Column="1" Padding="3" StrokeThickness="0" StrokeShape="RoundRectangle 10"
                                 BackgroundColor="{DynamicResource SurfaceInset}" VerticalOptions="Center">
@@ -38,15 +38,38 @@
 
                 <!-- App Behavior -->
                 <VerticalStackLayout Spacing="12">
-                    <Label Text="{loc:Loc Key=settings.app_behavior}" FontSize="11" FontAttributes="Bold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" />
+                    <Label Text="{loc:Loc Key=settings.app_behavior}" FontSize="{StaticResource CaptionSize}" FontAttributes="Bold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" />
 
                     <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
                         <VerticalStackLayout Spacing="16">
+                            <VerticalStackLayout IsVisible="{OnPlatform Default=False, MacCatalyst=True}" Spacing="16">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <VerticalStackLayout VerticalOptions="Center" Spacing="3">
+                                        <Label Text="{loc:Loc Key=settings.launch_at_login}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                                        <Label x:Name="LoginItemDetail" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                                        <Button x:Name="LoginItemSettings" Text="{loc:Loc Key=settings.login_open}" HorizontalOptions="Start"
+                                                Style="{StaticResource UtilityButtonStyle}" IsVisible="False" />
+                                    </VerticalStackLayout>
+                                    <Switch x:Name="LoginItemSwitch" Grid.Column="1" VerticalOptions="Center"
+                                            SemanticProperties.Description="{loc:Loc Key=settings.launch_at_login}" />
+                                </Grid>
+                                <BoxView HeightRequest="1" Color="{DynamicResource Outline}" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <VerticalStackLayout VerticalOptions="Center" Spacing="3">
+                                        <Label Text="{loc:Loc Key=settings.hide_dock}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                                        <Label Text="{loc:Loc Key=settings.hide_dock_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                                    </VerticalStackLayout>
+                                    <Switch Grid.Column="1" VerticalOptions="Center" IsToggled="{Binding NotificationSettings.HideDockOnClose, Mode=TwoWay}"
+                                            SemanticProperties.Description="{loc:Loc Key=settings.hide_dock}" />
+                                </Grid>
+                                <BoxView HeightRequest="1" Color="{DynamicResource Outline}" />
+                            </VerticalStackLayout>
+
                             <!-- Enable Auto Refresh -->
                             <Grid ColumnDefinitions="*, Auto">
                                 <VerticalStackLayout VerticalOptions="Center">
-                                    <Label Text="{loc:Loc Key=settings.background_refresh}" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                                    <Label Text="{loc:Loc Key=settings.background_refresh_detail}" FontSize="12" TextColor="{DynamicResource TextSecondary}" />
+                                    <Label Text="{loc:Loc Key=settings.background_refresh}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                                    <Label Text="{OnPlatform Default={loc:Loc Key=settings.background_refresh_detail}, MacCatalyst={loc:Loc Key=settings.mac_background}}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
                                 </VerticalStackLayout>
                                 <Switch Grid.Column="1" IsToggled="{Binding NotificationSettings.EnableBackgroundRefresh}" OnColor="{DynamicResource Accent}" VerticalOptions="Center" />
                             </Grid>
@@ -56,23 +79,23 @@
                             <!-- Refresh Interval -->
                             <VerticalStackLayout Spacing="8" IsEnabled="{Binding NotificationSettings.EnableBackgroundRefresh}">
                                 <Grid ColumnDefinitions="*, Auto">
-                                    <Label Text="{loc:Loc Key=settings.refresh_interval}" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource TextSecondary}" />
-                                    <Label Grid.Column="1" Text="{Binding NotificationSettings.RefreshIntervalDisplay}" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource Accent}" />
+                                    <Label Text="{loc:Loc Key=settings.refresh_interval}" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource TextSecondary}" />
+                                    <Label Grid.Column="1" Text="{Binding NotificationSettings.RefreshIntervalDisplay}" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource Accent}" />
                                 </Grid>
                                 <Slider Minimum="5" Maximum="120" Value="{Binding NotificationSettings.RefreshIntervalMinutes}" MinimumTrackColor="{DynamicResource Accent}" />
-                                <Label Text="{loc:Loc Key=settings.refresh_interval_detail}" FontSize="11" TextColor="{DynamicResource TextMuted}" />
+                                <Label Text="{loc:Loc Key=settings.refresh_interval_detail}" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextMuted}" />
                             </VerticalStackLayout>
 
                             <BoxView HeightRequest="1" BackgroundColor="{DynamicResource Outline}" />
 
                             <Grid ColumnDefinitions="*, Auto" ColumnSpacing="12">
                                 <VerticalStackLayout Spacing="4" VerticalOptions="Center">
-                                    <Label Text="{loc:Loc Key=settings.refresh_concurrency}" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource TextSecondary}" />
-                                    <Label Text="{loc:Loc Key=settings.refresh_concurrency_detail}" FontSize="11" TextColor="{DynamicResource TextMuted}" />
+                                    <Label Text="{loc:Loc Key=settings.refresh_concurrency}" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource TextSecondary}" />
+                                    <Label Text="{loc:Loc Key=settings.refresh_concurrency_detail}" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextMuted}" />
                                 </VerticalStackLayout>
                                 <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Center">
                                     <Button Text="-" Clicked="OnDecreaseRefreshConcurrencyClicked" IsEnabled="{Binding NotificationSettings.CanDecreaseMaxConcurrentRefreshes}" Style="{StaticResource ConcurrencyAdjustButtonStyle}" SemanticProperties.Description="{loc:Loc Key=settings.refresh_concurrency_decrease}" ToolTipProperties.Text="{loc:Loc Key=settings.refresh_concurrency_decrease}" />
-                                    <Label Text="{Binding NotificationSettings.MaxConcurrentRefreshesDisplay}" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource Accent}" HorizontalTextAlignment="Center" VerticalTextAlignment="Center" WidthRequest="104" />
+                                    <Label Text="{Binding NotificationSettings.MaxConcurrentRefreshesDisplay}" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource Accent}" HorizontalTextAlignment="Center" VerticalTextAlignment="Center" WidthRequest="104" />
                                     <Button Text="+" Clicked="OnIncreaseRefreshConcurrencyClicked" IsEnabled="{Binding NotificationSettings.CanIncreaseMaxConcurrentRefreshes}" Style="{StaticResource ConcurrencyAdjustButtonStyle}" SemanticProperties.Description="{loc:Loc Key=settings.refresh_concurrency_increase}" ToolTipProperties.Text="{loc:Loc Key=settings.refresh_concurrency_increase}" />
                                 </HorizontalStackLayout>
                             </Grid>
@@ -84,9 +107,9 @@
                         StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                         <VerticalStackLayout Spacing="4" VerticalOptions="Center">
-                            <Label Text="Antigravity CLI" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                            <Label Text="Antigravity CLI" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
                             <Label x:Name="AntigravityCliStatusLabel" Text="{loc:Loc Key=settings.agy_checking}"
-                                   FontSize="12" TextColor="{DynamicResource TextSecondary}" />
+                                   FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
                         </VerticalStackLayout>
                         <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Center">
                             <Button x:Name="AntigravityCliGuideButton" Text="{loc:Loc Key=settings.agy_install_guide}"
@@ -97,53 +120,62 @@
                     </Grid>
                 </Border>
 
-                <views:NotificationSettingsSection />
+                <Border IsVisible="{OnPlatform Default=False, MacCatalyst=True}" BackgroundColor="{DynamicResource Surface}"
+                        StrokeShape="RoundRectangle 8" Stroke="{DynamicResource Outline}" Padding="18">
+                    <VerticalStackLayout Spacing="10">
+                        <Label Text="{loc:Loc Key=settings.app_data}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                        <Label Text="{loc:Loc Key=settings.data_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                        <HorizontalStackLayout Spacing="12">
+                            <Button Text="{loc:Loc Key=settings.open_data}" Clicked="OnOpenDataClicked" Style="{StaticResource UtilityButtonStyle}" />
+                            <Button Text="{loc:Loc Key=settings.reset_data}" Clicked="OnResetDataClicked" TextColor="{DynamicResource Danger}" Style="{StaticResource UtilityButtonStyle}" />
+                        </HorizontalStackLayout>
+                    </VerticalStackLayout>
+                </Border>
 
-                <!-- App Settings -->
-                <VerticalStackLayout Spacing="12">
-                    <Label Text="{loc:Loc Key=settings.app_settings}" FontSize="11" FontAttributes="Bold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" />
+                <views:DeferredSettingsSection x:Name="AdditionalSettings">
+                    <DataTemplate x:DataType="local:MainPage">
+                        <VerticalStackLayout Spacing="24">
+                            <views:NotificationSettingsSection />
 
-                    <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <VerticalStackLayout VerticalOptions="Center">
-                                <Label Text="{loc:Loc Key=settings.minimize_to_tray}" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                                <Label Text="{loc:Loc Key=settings.minimize_to_tray_detail}" FontSize="12" TextColor="{DynamicResource TextSecondary}" />
+                            <!-- App Settings -->
+                            <VerticalStackLayout Spacing="12">
+                                <Label Text="{loc:Loc Key=settings.app_settings}" FontSize="{StaticResource CaptionSize}" FontAttributes="Bold" TextColor="{DynamicResource Accent}" CharacterSpacing="1" />
+
+                                <Border IsVisible="{Binding SupportsTray}" BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
+                                    <Grid ColumnDefinitions="*, Auto">
+                                        <VerticalStackLayout VerticalOptions="Center">
+                                            <Label Text="{loc:Loc Key=settings.minimize_to_tray}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                                            <Label Text="{loc:Loc Key=settings.minimize_to_tray_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                                        </VerticalStackLayout>
+                                        <Switch Grid.Column="1" IsToggled="{Binding MinimizeToTray}" OnColor="{DynamicResource Accent}" VerticalOptions="Center" />
+                                    </Grid>
+                                </Border>
+
+                                <Border IsVisible="{Binding SupportsTray}" BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
+                                    <Grid ColumnDefinitions="*, Auto">
+                                        <VerticalStackLayout VerticalOptions="Center">
+                                            <Label Text="{loc:Loc Key=settings.remember_close_choice}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                                            <Label Text="{loc:Loc Key=settings.remember_close_choice_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                                        </VerticalStackLayout>
+                                        <Switch Grid.Column="1" IsToggled="{Binding RememberCloseChoice}" OnColor="{DynamicResource Accent}" VerticalOptions="Center" />
+                                    </Grid>
+                                </Border>
+
+                                <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
+                                    <Grid ColumnDefinitions="*, Auto">
+                                        <VerticalStackLayout VerticalOptions="Center">
+                                            <Label Text="{loc:Loc Key=settings.language}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
+                                            <Label Text="{loc:Loc Key=settings.language_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                                        </VerticalStackLayout>
+                                        <Picker BackgroundColor="{DynamicResource SurfaceInset}" Grid.Column="1" ItemsSource="{Binding LanguageOptions}" SelectedIndex="{Binding LanguageSelectionIndex, Mode=OneWay}" SelectedIndexChanged="OnLanguageSelectionChanged" TextColor="{DynamicResource TextPrimary}" WidthRequest="170" VerticalOptions="Center" />
+                                    </Grid>
+                                </Border>
+
                             </VerticalStackLayout>
-                            <Switch Grid.Column="1" IsToggled="{Binding MinimizeToTray}" OnColor="{DynamicResource Accent}" VerticalOptions="Center" />
-                        </Grid>
-                    </Border>
 
-                    <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <VerticalStackLayout VerticalOptions="Center">
-                                <Label Text="{loc:Loc Key=settings.remember_close_choice}" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                                <Label Text="{loc:Loc Key=settings.remember_close_choice_detail}" FontSize="12" TextColor="{DynamicResource TextSecondary}" />
-                            </VerticalStackLayout>
-                            <Switch Grid.Column="1" IsToggled="{Binding RememberCloseChoice}" OnColor="{DynamicResource Accent}" VerticalOptions="Center" />
-                        </Grid>
-                    </Border>
-
-                    <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <VerticalStackLayout VerticalOptions="Center">
-                                <Label Text="{loc:Loc Key=settings.language}" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                                <Label Text="{loc:Loc Key=settings.language_detail}" FontSize="12" TextColor="{DynamicResource TextSecondary}" />
-                            </VerticalStackLayout>
-                            <Picker x:Name="LanguagePicker" Grid.Column="1" ItemsSource="{Binding LanguageOptions}" SelectedIndex="{Binding LanguageSelectionIndex, Mode=OneWay}" SelectedIndexChanged="OnLanguageSelectionChanged" TextColor="{DynamicResource TextPrimary}" WidthRequest="170" VerticalOptions="Center" />
-                        </Grid>
-                    </Border>
-
-                    <Border BackgroundColor="{DynamicResource Surface}" StrokeShape="RoundRectangle 8" StrokeThickness="1" Stroke="{DynamicResource Outline}" Padding="18">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <VerticalStackLayout VerticalOptions="Center" Spacing="4">
-                                <Label Text="{loc:Loc Key=settings.cursor_storage_folder}" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
-                                <Label Text="{Binding CursorStoragePath}" FontSize="11" TextColor="{DynamicResource TextSecondary}" LineBreakMode="TailTruncation" />
-                            </VerticalStackLayout>
-                            <Button Grid.Column="1" Text="{loc:Loc Key=settings.open_folder}" Clicked="OnOpenCursorStorageFolderClicked" Style="{StaticResource UtilityButtonStyle}" VerticalOptions="Center" />
-                        </Grid>
-                    </Border>
-                </VerticalStackLayout>
-
+                        </VerticalStackLayout>
+                    </DataTemplate>
+                </views:DeferredSettingsSection>
             </VerticalStackLayout>
         </ScrollView>
 </views:MainPageTabView>

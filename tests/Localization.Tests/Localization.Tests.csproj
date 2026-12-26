@@ -7,6 +7,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../Services/OAuthResultPage.cs" Link="OAuthResultPage.cs" />
+    <EmbeddedResource Include="../../Resources/Images/workspace_flight.svg" LogicalName="AIUsageMonitor.WorkspaceFlight" />
     <Compile Include="../../Localization/LocalizationManager.cs" Link="LocalizationManager.cs" />
     <EmbeddedResource Include="../../Resources/Strings/*.json"
                       LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)"

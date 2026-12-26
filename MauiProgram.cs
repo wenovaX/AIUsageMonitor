@@ -1,9 +1,13 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using CommunityToolkit.Maui;
+#if WINDOWS
 using H.NotifyIcon;
+#endif
 using AIUsageMonitor.PlatformAbstractions;
+#if WINDOWS || MACCATALYST
 using AIUsageMonitor.PlatformImplementations;
+#endif
 using AIUsageMonitor.Services;
 using AIUsageMonitor.Views;
 
@@ -17,14 +21,23 @@ namespace AIUsageMonitor
             builder
                 .UseMauiApp<App>()
                 .UseMauiCommunityToolkit()
+#if WINDOWS
                 .UseNotifyIcon()
+#endif
                 .ConfigureFonts(fonts =>
                 {
                     fonts.AddFont("OpenSans-Regular.ttf", "OpenSansRegular");
                     fonts.AddFont("OpenSans-Semibold.ttf", "OpenSansSemibold");
                 });
 
+#if WINDOWS
+            builder.Services.AddScoped<Microsoft.Maui.Animations.ITicker, WindowAnimationTicker>();
             builder.Services.AddSingleton<IPlatformController, WindowsController>();
+#elif MACCATALYST
+            builder.ConfigureMauiHandlers(handlers =>
+                handlers.AddHandler<WorkspaceNavButton, WorkspaceNavButtonHandler>());
+            builder.Services.AddSingleton<IPlatformController, MacCatalystController>();
+#endif
             builder.Services.AddSingleton<PlatformManager>();
             builder.Services.AddSingleton<TokenStorageService>();
             builder.Services.AddSingleton<NotificationService>();
@@ -34,13 +47,10 @@ namespace AIUsageMonitor
                 new WorkspaceHomeViewModel(services.GetRequiredService<WorkspaceAliases>()));
             builder.Services.AddSingleton<AccountManagerService>();
             builder.Services.AddSingleton<CodexAccountManagerService>();
-            builder.Services.AddSingleton<CursorAccountManagerService>();
             builder.Services.AddSingleton<AccountFileService>();
-            builder.Services.AddSingleton<CursorDbTokenService>();
             builder.Services.AddSingleton<OpenAIAuthService>();
             builder.Services.AddSingleton<CodexApiService>();
             builder.Services.AddSingleton<CodexCliService>();
-            builder.Services.AddSingleton<CursorApiService>();
             builder.Services.AddSingleton<GoogleApiService>();
             builder.Services.AddSingleton<OAuthService>();
             builder.Services.AddSingleton<GoogleRadarService>();
@@ -55,12 +65,9 @@ namespace AIUsageMonitor
                 serviceProvider.GetRequiredService<WorkspaceHomeViewModel>(),
                 serviceProvider.GetRequiredService<AccountManagerService>(),
                 serviceProvider.GetRequiredService<CodexAccountManagerService>(),
-                serviceProvider.GetRequiredService<CursorAccountManagerService>(),
-                serviceProvider.GetRequiredService<CursorDbTokenService>(),
                 serviceProvider.GetRequiredService<OpenAIAuthService>(),
                 serviceProvider.GetRequiredService<CodexApiService>(),
                 serviceProvider.GetRequiredService<CodexCliService>(),
-                serviceProvider.GetRequiredService<CursorApiService>(),
                 serviceProvider.GetRequiredService<GoogleRadarService>(),
                 serviceProvider.GetRequiredService<ApiProjectUsageService>()));
 

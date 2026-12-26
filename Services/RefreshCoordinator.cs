@@ -2,7 +2,7 @@ namespace AIUsageMonitor.Services;
 
 internal readonly record struct RefreshKey(AiProvider Provider, string? AccountId);
 internal enum RefreshPriority { Background, Manual }
-internal enum RefreshPhase { Queued, Running, Idle }
+internal enum RefreshPhase { Queued, Running, Paused, Idle }
 
 internal sealed record RefreshRequest(
     RefreshKey Key,
@@ -11,11 +11,12 @@ internal sealed record RefreshRequest(
     TimeSpan Timeout,
     Action<RefreshPhase, Exception?> OnPhaseChanged,
     Func<Exception, CancellationToken, Task<bool>>? RecoverAsync = null,
-    Func<Exception, bool>? ShouldRetry = null);
+    Func<Exception, bool>? ShouldRetry = null,
+    bool IsolatedAntigravity = false);
 
 // The window owns this coordinator and calls it only on the UI thread. Awaiting provider
 // operations keeps the UI responsive while their results and queue state stay ordered.
-internal sealed class RefreshCoordinator(int maxConcurrency)
+internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravity = false)
 {
     private sealed class Job(RefreshRequest request, RefreshPriority priority)
     {
@@ -25,6 +26,7 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal LinkedListNode<Job>? Pending { get; set; }
         internal bool StartedInBackground { get; set; }
+        internal bool CanOverlap => Priority == RefreshPriority.Manual && Request.IsolatedAntigravity;
     }
 
     private readonly Dictionary<RefreshKey, Job> _jobs = new();
@@ -34,7 +36,22 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
     private int _maxConcurrency = maxConcurrency;
     private int _active;
     private int _activeBackground;
+    private const int ManualAntigravityLimit = 2;
+    private int _activeAntigravity;
+    private bool _exclusiveAntigravity;
     private bool _stopped;
+    private int _networkGeneration;
+    internal bool IsOffline { get; private set; }
+
+    internal void SetOffline(bool offline)
+    {
+        if (_stopped || IsOffline == offline) return;
+        IsOffline = offline;
+        if (offline) _networkGeneration++;
+        foreach (var job in _jobs.Values.Where(j => j.Pending != null).ToArray())
+            job.Request.OnPhaseChanged(offline ? RefreshPhase.Paused : RefreshPhase.Queued, null);
+        if (!offline) Pump();
+    }
 
     internal event Action<AiProvider>? ProviderIdle;
 
@@ -42,6 +59,28 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
     {
         _maxConcurrency = value;
         Pump();
+    }
+
+    // Mac full refreshes arrive grouped by provider. With two slots, start
+    // the second agy read about half a cycle later using short Codex reads.
+    // Leave enough Codex work to fill the first slot when it finishes early.
+    internal void OrderFullRefresh<T>((AiProvider Provider, T Account)[] batch, RefreshPriority priority)
+    {
+        if (!limitAntigravity || priority != RefreshPriority.Manual || _maxConcurrency != 2)
+            return;
+
+        int firstCodex = Array.FindIndex(batch, item => item.Provider == AiProvider.Codex);
+        if (firstCodex < 2)
+            return;
+
+        const int maxLeadReads = 2;
+        int lead = Math.Min(maxLeadReads, (batch.Length - firstCodex) / 2);
+        for (int i = 0; i < lead; i++)
+        {
+            var next = batch[firstCodex + i];
+            Array.Copy(batch, 1 + i, batch, 2 + i, firstCodex - 1);
+            batch[1 + i] = next;
+        }
     }
 
     internal Task Enqueue(RefreshRequest request, RefreshPriority priority)
@@ -67,7 +106,7 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         var job = new Job(request, priority);
         _jobs.Add(request.Key, job);
         job.Pending = (priority == RefreshPriority.Manual ? _manual : _background).AddLast(job);
-        request.OnPhaseChanged(RefreshPhase.Queued, null);
+        request.OnPhaseChanged(IsOffline ? RefreshPhase.Paused : RefreshPhase.Queued, null);
         Pump();
         return job.Completion.Task;
     }
@@ -143,18 +182,35 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         }
     }
 
+    // Only verified, separate homes may overlap. Keep automatic and shared-home
+    // reads exclusive, and let other providers bypass blocked agy work.
+    private LinkedListNode<Job>? NextReady(LinkedList<Job> queue)
+    {
+        var node = queue.First;
+        while (limitAntigravity && _activeAntigravity > 0 &&
+               node?.Value.Request.Key.Provider == AiProvider.Antigravity &&
+               (_exclusiveAntigravity || !node.Value.CanOverlap || _activeAntigravity >= ManualAntigravityLimit))
+            node = node.Next;
+        return node;
+    }
+
     private void Pump()
     {
         // Refreshes requested by the user take the next free slot. Automatic work
         // is staggered to keep CLI startup and quota rendering from spiking together.
-        while (!_stopped && _active < _maxConcurrency &&
-               (_manual.First ?? (_activeBackground == 0 ? _background.First : null)) is { } node)
+        while (!_stopped && !IsOffline && _active < _maxConcurrency &&
+               (NextReady(_manual) ?? (_activeBackground == 0 ? NextReady(_background) : null)) is { } node)
         {
             node.List!.Remove(node);
             var job = node.Value;
             job.Pending = null;
             job.StartedInBackground = job.Priority == RefreshPriority.Background;
             _active++;
+            if (limitAntigravity && job.Request.Key.Provider == AiProvider.Antigravity)
+            {
+                _activeAntigravity++;
+                _exclusiveAntigravity = !job.CanOverlap;
+            }
             if (job.StartedInBackground)
                 _activeBackground++;
             _ = RunAsync(job);
@@ -163,6 +219,7 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
 
     private async Task RunAsync(Job job)
     {
+        int generation = _networkGeneration;
         // Always yield before starting so enqueueing a batch registers every key
         // before completion can notify the provider's persistence callback.
         await Task.Yield();
@@ -173,18 +230,18 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         try
         {
             token.ThrowIfCancellationRequested();
+            if (IsOffline) return;
             request.OnPhaseChanged(RefreshPhase.Running, null);
             try
             {
-                await ExecuteWithRetryAsync(request, token);
+                succeeded = await ExecuteWithRetryAsync(request, generation, token);
             }
-            catch (Exception ex) when (!token.IsCancellationRequested && request.RecoverAsync is not null)
+            catch (Exception ex) when (!IsOffline && !token.IsCancellationRequested && request.RecoverAsync is not null)
             {
                 if (!await request.RecoverAsync(ex, token))
                     throw;
-                await ExecuteWithRetryAsync(request with { Attempts = 1 }, token);
+                succeeded = await ExecuteWithRetryAsync(request with { Attempts = 1 }, generation, token);
             }
-            succeeded = true;
         }
         catch (Exception ex)
         {
@@ -193,9 +250,20 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
         finally
         {
             _active--;
+            if (limitAntigravity && job.Request.Key.Provider == AiProvider.Antigravity && --_activeAntigravity == 0)
+                _exclusiveAntigravity = false;
             if (job.StartedInBackground)
                 _activeBackground--;
-            Finish(job, failure, succeeded);
+            // Keep the same completion and account key across an outage. A successful
+            // in-flight result wins even when the network changed while awaiting it.
+            if (!succeeded && !token.IsCancellationRequested && !_stopped &&
+                (failure is null || (generation != _networkGeneration && CanRetry(request, failure))))
+            {
+                job.Pending = (job.Priority == RefreshPriority.Manual ? _manual : _background).AddFirst(job);
+                request.OnPhaseChanged(IsOffline ? RefreshPhase.Paused : RefreshPhase.Queued, null);
+            }
+            else
+                Finish(job, failure, succeeded);
             Pump();
         }
     }
@@ -225,20 +293,27 @@ internal sealed class RefreshCoordinator(int maxConcurrency)
             job.Completion.TrySetResult();
     }
 
-    private static async Task ExecuteWithRetryAsync(RefreshRequest request, CancellationToken token)
+    private static bool CanRetry(RefreshRequest request, Exception error) =>
+        error is not UnauthorizedAccessException &&
+        error is not HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden } &&
+        (request.ShouldRetry?.Invoke(error) ?? true);
+
+    private async Task<bool> ExecuteWithRetryAsync(RefreshRequest request, int generation, CancellationToken token)
     {
         for (int attempt = 1; ; attempt++)
         {
             token.ThrowIfCancellationRequested();
+            if (IsOffline || generation != _networkGeneration) return false;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(request.Timeout);
             try
             {
                 await request.ExecuteAsync(deadline.Token);
-                return;
+                return true;
             }
-            catch (Exception ex) when (!token.IsCancellationRequested && (request.ShouldRetry?.Invoke(ex) ?? true))
+            catch (Exception ex) when (!token.IsCancellationRequested && CanRetry(request, ex))
             {
+                if (generation != _networkGeneration) return false;
                 if (attempt == request.Attempts)
                 {
                     if (ex is OperationCanceledException && deadline.IsCancellationRequested)

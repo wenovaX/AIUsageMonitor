@@ -1,6 +1,7 @@
 using AIUsageMonitor.Models;
 using AIUsageMonitor.Localization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AIUsageMonitor.Services;
 
@@ -8,7 +9,14 @@ public class NotificationService
 {
     private const string FileName = "notification_settings.json";
     private readonly string _filePath;
-    private readonly HttpClient _httpClient = new();
+    private readonly HttpClient _httpClient = new(new HttpClientHandler { AllowAutoRedirect = false });
+    private bool _loadFailed;
+
+    internal static bool IsWebhook(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+        uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.Host == "hooks.slack.com" &&
+        uri.AbsolutePath.StartsWith("/services/", StringComparison.Ordinal) &&
+        uri.Query.Length == 0 && uri.Fragment.Length == 0;
     private string _lastDigestHash = string.Empty;
     public NotificationSettings Settings { get; private set; } = new();
 
@@ -19,9 +27,14 @@ public class NotificationService
         
         Settings.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is not (nameof(NotificationSettings.SlackStatus) or nameof(NotificationSettings.SlackStatusColor) or
-                nameof(NotificationSettings.ScheduledStatus) or nameof(NotificationSettings.ScheduledStatusColor)))
-                SaveSettings();
+            if (e.PropertyName is nameof(Settings.EnableBackgroundRefresh) or nameof(Settings.RefreshIntervalMinutes)
+                or nameof(Settings.MaxConcurrentRefreshes) or nameof(Settings.LanguageCode) or nameof(Settings.ThemeCode)
+                or nameof(Settings.EnableSlackNotifications) or nameof(Settings.SlackWebhookUrl)
+                or nameof(Settings.EnableScheduledAlerts) or nameof(Settings.SlackBotToken) or nameof(Settings.SlackChannelId)
+#if MACCATALYST
+                or nameof(Settings.HideDockOnClose)
+#endif
+                ) QueueSave();
         };
     }
 
@@ -31,25 +44,92 @@ public class NotificationService
         {
             if (File.Exists(_filePath))
             {
-                var settings = JsonFileUtility.Read<NotificationSettings>(_filePath);
-                if (settings != null) Settings = settings;
+                var json = JsonFileUtility.ReadText(_filePath);
+                Settings = JsonFileUtility.Deserialize<NotificationSettings>(json) ?? throw new InvalidDataException();
+                using var document = JsonDocument.Parse(json);
+                bool Legacy(string property) =>
+                    document.RootElement.TryGetProperty(property, out var item) &&
+                    item.GetString() is { Length: > 0 } value &&
+                    !value.StartsWith(ProtectedSecret.Prefix, StringComparison.Ordinal);
+                if (Legacy(nameof(Settings.SlackWebhookUrl)) || Legacy(nameof(Settings.SlackBotToken)))
+                    QueueSave();
             }
         }
         catch (Exception ex)
         {
-            Log.Error($"Failed to load notification settings: {ex.Message}");
+            _loadFailed = true;
+            Log.Error($"Failed to load notification settings: {ex.GetType().Name}");
         }
     }
 
-    private void SaveSettings()
+    private readonly object _saveGate = new();
+    private NotificationSettings? _pending;
+    private Task<bool>? _writer;
+    private bool _saveWarning;
+    internal event Action? SaveFailed;
+
+    private void QueueSave()
     {
-        try
+        lock (_saveGate)
         {
-            JsonFileUtility.Write(_filePath, Settings);
+            if (!_loadFailed)
+            {
+                _pending = Settings.Snapshot();
+                _writer ??= Task.Run(WritePendingAsync);
+                return;
+            }
+            if (_saveWarning) return;
+            _saveWarning = true;
         }
-        catch (Exception ex)
+        SaveFailed?.Invoke();
+    }
+
+    internal Task<bool> FlushAsync()
+    {
+        lock (_saveGate)
         {
-            Log.Error($"Failed to save notification settings: {ex.Message}");
+            if (_pending != null) _writer ??= Task.Run(WritePendingAsync);
+            return _writer ?? Task.FromResult(!_saveWarning);
+        }
+    }
+
+    private async Task<bool> WritePendingAsync()
+    {
+        int failures = 0;
+        while (true)
+        {
+            await Task.Delay(80 << failures).ConfigureAwait(false);
+            NotificationSettings snapshot;
+            lock (_saveGate) snapshot = _pending!;
+            bool saved = false;
+            try
+            {
+                await JsonFileUtility.WriteAsync(_filePath, snapshot).ConfigureAwait(false);
+                saved = true;
+            }
+            catch (Exception ex) { Log.Error($"Failed to save notification settings: {ex.GetType().Name}"); }
+            lock (_saveGate)
+            {
+                // A concurrent edit supersedes every older snapshot, including a failed one.
+                if (!ReferenceEquals(snapshot, _pending))
+                {
+                    failures = 0;
+                    continue;
+                }
+                if (!saved && ++failures < 3) continue;
+                _writer = null;
+                if (saved)
+                {
+                    _pending = null;
+                    _saveWarning = false;
+                    return true;
+                }
+                // Retain the latest snapshot for the next edit or explicit flush.
+                if (_saveWarning) return false;
+                _saveWarning = true;
+            }
+            SaveFailed?.Invoke();
+            return false;
         }
     }
 
@@ -72,8 +152,6 @@ public class NotificationService
         if (digestHash == _lastDigestHash)
             return;
 
-        _lastDigestHash = digestHash;
-
         // 메시지 구성
         var lines = new List<string> { "*[AIUsageMonitor] Available Accounts*" };
         foreach (var group in available.GroupBy(e => e.Provider))
@@ -85,7 +163,8 @@ public class NotificationService
             }
         }
 
-        await SendSlackMessageAsync("Available Accounts Digest", string.Join("\n", lines));
+        if (await SendSlackMessageAsync("Available Accounts Digest", string.Join("\n", lines)))
+            _lastDigestHash = digestHash;
     }
 
     /// <summary>
@@ -100,7 +179,7 @@ public class NotificationService
             return;
         }
 
-        if (!Settings.SlackWebhookUrl.StartsWith("https://hooks.slack.com/"))
+        if (!IsWebhook(Settings.SlackWebhookUrl))
         {
             Settings.SlackStatus = LocalizationManager.Text("notifications.webhook_invalid");
             Settings.SlackStatusTone = NotificationTone.Warning;
@@ -112,26 +191,34 @@ public class NotificationService
         await SendSlackMessageAsync("AIUsageMonitor Test", "✅ Slack integration is working! You will receive alerts here.");
     }
 
-    private async Task SendSlackMessageAsync(string title, string message)
+    private async Task<bool> SendSlackMessageAsync(string title, string message)
     {
         try
         {
-            var payload = new
+            var endpoint = Settings.SlackWebhookUrl;
+            if (!IsWebhook(endpoint))
             {
-                text = $"*[{title}]*\n{message}"
+                Settings.SlackStatus = LocalizationManager.Text("notifications.webhook_invalid");
+                Settings.SlackStatusTone = NotificationTone.Warning;
+                return false;
+            }
+            var payload = new JsonObject
+            {
+                ["text"] = $"*[{title}]*\n{message}"
             };
-            var json = JsonSerializer.Serialize(payload);
-            var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+            var json = payload.ToJsonString();
+            using var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
             
-            var response = await _httpClient.PostAsync(Settings.SlackWebhookUrl, content);
+            using var response = await _httpClient.PostAsync(endpoint, content);
             if (response.IsSuccessStatusCode)
             {
                 Settings.SlackStatus = LocalizationManager.Format("notifications.sent_at", DateTime.Now.ToString("HH:mm:ss"));
                 Settings.SlackStatusTone = NotificationTone.Success;
+                return true;
             }
             else
             {
-                var errorBody = await response.Content.ReadAsStringAsync();
+                var errorBody = response.StatusCode.ToString();
                 Settings.SlackStatus = LocalizationManager.Format("notifications.send_error", response.StatusCode, errorBody);
                 Settings.SlackStatusTone = NotificationTone.Error;
                 Log.Error($"Slack Notification Failed: {response.StatusCode} - {errorBody}");
@@ -139,10 +226,11 @@ public class NotificationService
         }
         catch (Exception ex)
         {
-            Settings.SlackStatus = LocalizationManager.Format("notifications.send_exception", ex.Message);
+            Settings.SlackStatus = LocalizationManager.Format("notifications.send_exception", ex.GetType().Name);
             Settings.SlackStatusTone = NotificationTone.Error;
-            Log.Error($"Slack Error: {ex.Message}");
+            Log.Error($"Slack Error: {ex.GetType().Name}");
         }
+        return false;
     }
 
     // ═══════════════════════════════════════════
@@ -237,20 +325,20 @@ public class NotificationService
     {
         try
         {
-            var payload = new
+            var payload = new JsonObject
             {
-                channel = Settings.SlackChannelId,
-                text = message,
-                post_at = postAt
+                ["channel"] = Settings.SlackChannelId,
+                ["text"] = message,
+                ["post_at"] = postAt
             };
-            var json = JsonSerializer.Serialize(payload);
-            var request = new HttpRequestMessage(HttpMethod.Post, "https://slack.com/api/chat.scheduleMessage")
+            var json = payload.ToJsonString();
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://slack.com/api/chat.scheduleMessage")
             {
                 Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
             };
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Settings.SlackBotToken);
 
-            var response = await _httpClient.SendAsync(request);
+            using var response = await _httpClient.SendAsync(request);
             var responseBody = await response.Content.ReadAsStringAsync();
 
             using var doc = JsonDocument.Parse(responseBody);
@@ -264,6 +352,7 @@ public class NotificationService
             else
             {
                 string error = doc.RootElement.TryGetProperty("error", out var errProp) ? errProp.GetString() ?? "unknown" : "unknown";
+                if (error.Length > 64 || error.Any(c => !char.IsAsciiLetterLower(c) && c != '_')) error = "unknown";
                 Settings.ScheduledStatus = LocalizationManager.Format("notifications.schedule_error", error);
                 Settings.ScheduledStatusTone = NotificationTone.Error;
                 Log.Error($"Slack Schedule Failed: {error}");
@@ -272,9 +361,9 @@ public class NotificationService
         }
         catch (Exception ex)
         {
-            Settings.ScheduledStatus = LocalizationManager.Format("notifications.schedule_exception", ex.Message);
+            Settings.ScheduledStatus = LocalizationManager.Format("notifications.schedule_exception", ex.GetType().Name);
             Settings.ScheduledStatusTone = NotificationTone.Error;
-            Log.Error($"Slack Schedule Error: {ex.Message}");
+            Log.Error($"Slack Schedule Error: {ex.GetType().Name}");
             return false;
         }
     }

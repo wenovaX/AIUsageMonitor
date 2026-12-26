@@ -17,9 +17,25 @@ public class NotificationSettings : INotifyPropertyChanged
     private string _slackStatus = string.Empty;
     private NotificationTone _slackStatusTone;
 
-    private bool _enableBackgroundRefresh = false;
+    private bool _enableBackgroundRefresh = OperatingSystem.IsMacCatalyst();
     private int _refreshIntervalMinutes = 30;
     private int _maxConcurrentRefreshes = 2;
+
+    private bool _hideDockOnClose = true;
+
+#if !MACCATALYST
+    [JsonIgnore]
+#endif
+    public bool HideDockOnClose
+    {
+        get => _hideDockOnClose;
+        set
+        {
+            if (_hideDockOnClose == value) return;
+            _hideDockOnClose = value;
+            OnPropertyChanged();
+        }
+    }
 
     public bool EnableBackgroundRefresh
     {
@@ -87,6 +103,7 @@ public class NotificationSettings : INotifyPropertyChanged
         set { _enableSlackNotifications = value; OnPropertyChanged(); }
     }
 
+    [JsonConverter(typeof(SlackSecretConverter))]
     public string SlackWebhookUrl
     {
         get => _slackWebhookUrl;
@@ -122,6 +139,7 @@ public class NotificationSettings : INotifyPropertyChanged
         set { _enableScheduledAlerts = value; OnPropertyChanged(); }
     }
 
+    [JsonConverter(typeof(SlackSecretConverter))]
     public string SlackBotToken
     {
         get => _slackBotToken;
@@ -165,6 +183,14 @@ public class NotificationSettings : INotifyPropertyChanged
         _ => "TextMuted"
     });
 
+    // Persisted fields are values or immutable strings. Never retain UI subscribers.
+    internal NotificationSettings Snapshot()
+    {
+        var copy = (NotificationSettings)MemberwiseClone();
+        copy.PropertyChanged = null;
+        return copy;
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -174,7 +200,7 @@ public class NotificationSettings : INotifyPropertyChanged
 /// Slack 다이제스트에 전달할 계정 상태 요약 항목
 /// </summary>
 public record AccountDigestEntry(
-    string Provider,        // "Codex", "Google", "Cursor"
+    string Provider,        // "Codex", "Google"
     string AccountName,     // 이메일 또는 계정 식별자
     int UsagePercent,       // 현재 사용량 (%)
     bool IsAvailable,       // 사용 가능 여부

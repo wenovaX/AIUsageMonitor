@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 
 var root = FindRepositoryRoot();
 var errors = new List<string>();
@@ -51,10 +52,24 @@ else
 
 if (errors.Count == 0)
 {
+    foreach (var language in new[] { "ko", "en" })
+    {
+        LocalizationManager.Initialize(language);
+        foreach (bool success in new[] { true, false })
+        {
+            string html = OAuthResultPage.Render("Google", success, "preview");
+            if (!html.Contains($"lang=\"{language}\"") || !html.Contains("class=\"plane\"") ||
+                !html.Contains(LocalizationManager.Text(success ? "oauth.return" : "oauth.retry")) ||
+                html.Contains("https://") || OAuthResultPage.Render("<test>", success, "preview").Contains("<test>"))
+                errors.Add($"Invalid OAuth callback page ({language}, {success})");
+            if (args is ["--preview", var output])
+                File.WriteAllText(Path.Combine(output, $"{language}-{success}.html"), html);
+        }
+    }
     LocalizationManager.Initialize("ko-KR");
     if (LocalizationManager.ActiveLanguage != "ko" || LocalizationManager.Text("common.ok") != "확인")
         errors.Add("Korean language selection did not load the expected catalog.");
-    if (LocalizationManager.Format("cursor.context_remaining", 12.5) != "12.5% 남음")
+    if (LocalizationManager.Format("tray.remaining", 12.5) != "12.5 남음")
         errors.Add("Localized format strings did not resolve correctly.");
     if (LocalizationManager.Text("codex.account_default") != "Codex 계정" ||
         LocalizationManager.Format("codex.anonymous_user", 1) != "사용자 1")
@@ -65,7 +80,7 @@ if (errors.Count == 0)
     {
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
         LocalizationManager.Initialize("en");
-        if (LocalizationManager.Format("cursor.context_remaining", 12.5) != "12.5% left")
+        if (LocalizationManager.Format("tray.remaining", 12.5) != "12.5 left")
             errors.Add("Number formatting did not follow the selected language.");
     }
     finally

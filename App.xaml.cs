@@ -21,6 +21,7 @@ namespace AIUsageMonitor
 #if DOCUMENTATION_PREVIEW
             languageCode = Environment.GetCommandLineArgs().Contains("--ko") ? "ko" : "en";
             notificationSettings.LanguageCode = languageCode;
+            notificationSettings.ThemeCode = Environment.GetCommandLineArgs().Contains("--light") ? "light" : "dark";
 #endif
             LocalizationManager.Initialize(languageCode);
             InitializeComponent();

@@ -21,13 +21,25 @@ internal sealed class WorkspaceAliases
     public string? Read(ProviderAccount account) =>
         _names.TryGetValue(Key(account), out var alias) && !string.IsNullOrWhiteSpace(alias) ? alias : null;
 
-    public void Save(ProviderAccount account, string alias)
+    public void Save(ProviderAccount account, string alias) => Save(Key(account), alias);
+
+    public void Remove(AiProvider provider, string id)
+    {
+        var key = $"{provider}:{id}";
+        // A failed initial load must not make deletion silently succeed.
+        if (new FileInfo(_path).LinkTarget != null) throw new IOException();
+        try { _names = JsonFileUtility.Read<Dictionary<string, string>>(_path) ?? throw new InvalidDataException(); }
+        catch (FileNotFoundException) { _names.Clear(); }
+        if (_names.ContainsKey(key)) Save(key, string.Empty);
+    }
+
+    private void Save(string key, string alias)
     {
         var updated = new Dictionary<string, string>(_names, StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(alias))
-            updated.Remove(Key(account));
+            updated.Remove(key);
         else
-            updated[Key(account)] = alias;
+            updated[key] = alias;
 
         var temporary = $"{_path}.{Guid.NewGuid():N}.tmp";
         try

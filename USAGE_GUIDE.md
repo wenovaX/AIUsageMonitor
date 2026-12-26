@@ -1,81 +1,57 @@
-# Usage Guide
+# Using AIUsageMonitor
 
-[English README](README.md) · [한국어 README](README.kr.md)
+[English README](README.md) · [한국어](#한국어) · [한국어 README](README.kr.md)
 
-## Workspace
+## Read a card
 
-| Action | How |
+On the [Cedar card](Preview/Account-Details.png), **78%** of the five-hour limit remains. **42m** means it resets in 42 minutes.<br>
+Click a card for the exact reset times and any available credits.
+
+- **Antigravity** shows Gemini limits. Open the card for other models and credit requirements.
+- **Codex** shows the limits reported for that account. **D-3** means the current subscription period ends in three days according to the CLI. Check your provider for billing details.
+- **API cards on Windows** show the model count for a Gemini API key or the requests and cost for an OpenAI project. OpenAI requires a project ID and an organization Admin API key.
+
+## Manage accounts
+
+| To | Do this |
 | --- | --- |
-| Add or import accounts | Manage accounts |
-| See account details | Click a card |
-| Refresh one account | Right-click the card → Refresh |
-| Refresh all accounts | Manage accounts → Refresh all accounts |
-| Find an account | Search, Filter, or Sort |
-| Hide account details | Enable Anonymous |
-
-Exhausted accounts appear at the end of their service group.<br>
-Gemini API and OpenAI API cards appear alongside their related services.
-
-## Reading the gauges
-
-- Antigravity shows Gemini quota.<br>
-  The details include other model quotas when available.
-- Codex shows the time windows reported by the service.
-- Cursor shows monthly requests.
-- Gemini API cards show how many models the key lists.
-- OpenAI API cards show project usage and costs.
-
-0% means you have used up the limit for that period.<br>
-Credits are shown separately when the service returns a balance.
+| Add an account | Open **Manage accounts → Add Account**. |
+| Find an account | Search by name or service. Open **View** to filter, sort, or group. |
+| Refresh | Click **↻** for all accounts or right-click one card. |
+| Remove an account | Right-click the card, choose removal, and confirm. |
+| Sign in to Codex again | Open the card, select **!**, and sign in with the same account. |
 
 ## Settings
 
-Choose your theme, automatic refresh interval, and optional Slack alerts.<br>
-Use **Antigravity CLI → Check again** to check the installed CLI version.
+Choose a theme, set a refresh interval, or enable Slack alerts.<br>
+If you go offline, pending refreshes resume when the connection stabilizes.
 
-![Settings in v1.3.0 with sample data](Preview/Guide/Settings.png)
-
-## Trouble signing in?
-
-Open **About** for connection steps.<br>
-If a Codex sign-in expires, open the affected account and select **!** to see the error and sign in again.
+![Windows settings for the theme and automatic refresh](Preview/Guide/Settings.png)
 
 ## 한국어
 
-### 작업실
+### 카드 읽는 법
 
-| 기능 | 사용 방법 |
+[Cedar 카드](Preview/ko/Account-Details.png)의 **78%**는 5시간 한도 중 남은 비율입니다. **42m**은 42분 뒤에 한도가 다시 채워진다는 뜻입니다.<br>
+카드를 누르면 정확한 초기화 시각과 확인된 크레딧 잔액을 볼 수 있습니다.
+
+- **Antigravity**에는 Gemini 한도가 표시됩니다. 다른 모델의 한도와 크레딧 필요 여부는 상세에서 확인하세요.
+- **Codex**에는 계정별 한도가 표시됩니다. **D-3**은 CLI에 기록된 구독 기간이 3일 남았다는 뜻입니다. 결제일은 구독 서비스에서 확인하세요.
+- **Windows의 API 카드**에는 Gemini API 키로 조회한 모델 수나 OpenAI 프로젝트의 요청 수와 비용이 표시됩니다. OpenAI는 프로젝트 ID와 조직 Admin API 키가 필요합니다.
+
+### 계정 관리
+
+| 할 일 | 방법 |
 | --- | --- |
-| 계정 추가·가져오기 | 계정 관리 |
-| 상세 정보 | 카드 클릭 |
-| 개별 새로고침 | 카드 우클릭 → 새로고침 |
-| 전체 새로고침 | 계정 관리 → 모든 계정 새로고침 |
-| 계정 찾기 | 검색·필터·정렬 |
-| 계정 정보 숨기기 | 익명 표시 켜기 |
-
-한도를 다 쓴 계정은 각 서비스 목록의 뒤에 표시됩니다.<br>
-Gemini API와 OpenAI API 카드는 관련 서비스 목록에서 함께 볼 수 있습니다.
-
-### 게이지 읽기
-
-- Antigravity는 Gemini 한도를 표시합니다.<br>
-  외부 모델 정보는 상세에서 확인할 수 있습니다.
-- Codex는 서비스에서 제공하는 기간별 한도를 표시합니다.
-- Cursor는 월간 요청 수를 표시합니다.
-- Gemini API 카드에는 조회된 모델 수가 표시됩니다.
-- OpenAI API 카드에는 프로젝트 사용량과 비용이 표시됩니다.
-
-남은 한도가 0%이면 해당 한도를 모두 사용한 상태입니다.<br>
-크레딧은 서비스가 잔액을 제공할 때 따로 표시됩니다.
+| 계정 추가 | **계정 관리 → 계정 추가**에서 서비스를 선택하세요. |
+| 계정 찾기 | 이름이나 서비스를 검색하세요. 필터와 정렬은 **보기 옵션**에 있습니다. |
+| 새로고침 | 전체는 **↻**를 누르고, 한 계정만 갱신하려면 카드를 우클릭하세요. |
+| 계정 삭제 | 카드를 우클릭한 뒤 삭제를 선택하고 확인하세요. |
+| Codex 다시 로그인 | 카드 상세에서 **!**를 누르고 같은 계정으로 로그인하세요. |
 
 ### 설정
 
-테마, 자동 새로고침 주기, Slack 알림을 설정할 수 있습니다.<br>
-**Antigravity CLI → 다시 확인**을 누르면 설치된 CLI와 버전을 확인할 수 있습니다.
+테마와 자동 새로고침 주기를 고르고 Slack 알림을 켤 수 있습니다.<br>
+인터넷이 끊기면 갱신을 잠시 멈췄다가 연결이 안정되면 이어갑니다.
 
-![v1.3.0 설정 화면 예시](Preview/ko/Settings.png)
-
-### 로그인에 문제가 있다면?
-
-**정보**에서 서비스 연결 방법을 확인하세요.<br>
-Codex 로그인이 만료되면 해당 계정 상세의 **!** 버튼으로 오류를 확인하고 다시 로그인할 수 있습니다.
+![Windows에서 테마와 자동 새로고침 주기를 설정하는 화면](Preview/ko/Settings.png)

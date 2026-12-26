@@ -1,6 +1,6 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Cache', 'Device', 'Store', 'Legacy', 'All')]
+    [ValidateSet('Cache', 'Device', 'Store', 'Legacy', 'Runtime', 'All')]
     [string]$Target = 'Cache'
 )
 
@@ -9,7 +9,13 @@ $root = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $buildRoot = Join-Path $root 'build'
 $paths = [System.Collections.Generic.List[string]]::new()
 
-if ($Target -in @('Cache', 'All')) {
+if ($IsMacOS -and $Target -in @('Cache', 'All')) {
+    $preview = if ($WhatIfPreference) { @('--dry-run') } else { @() }
+    if ($WhatIfPreference -or $PSCmdlet.ShouldProcess((Join-Path $buildRoot 'temp'), 'Remove Mac build cache')) {
+        & python3 (Join-Path $root 'clean-build-mac.py') @preview
+        if ($LASTEXITCODE -ne 0) { throw 'Mac cache cleanup failed.' }
+    }
+} elseif ($Target -in @('Cache', 'All')) {
     foreach ($name in @('build/development', 'build/temp', 'bin', 'obj', 'tempbin', 'tempobj', '.vs')) {
         $paths.Add((Join-Path $root $name))
     }
@@ -26,16 +32,59 @@ if ($Target -in @('Legacy', 'All') -and (Test-Path -LiteralPath $buildRoot)) {
             $paths.Add($directory.FullName)
         }
     }
+    if ($Target -eq 'Legacy') {
+        foreach ($lane in @('device', 'store', 'temp/preview')) {
+            $parent = Join-Path $buildRoot $lane
+            if (-not (Test-Path -LiteralPath $parent)) { continue }
+            foreach ($directory in Get-ChildItem -LiteralPath $parent -Directory -Force) {
+                if ($directory.Name -match '^(Release_\d{8}_\d{6}|\d{8}_\d{6}_[a-f0-9]{8})$') {
+                    $paths.Add($directory.FullName)
+                }
+            }
+        }
+    }
 }
 
-function Clear-GeneratedDirectory([string]$Path) {
+$inUse = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$inspectable = $true
+if ($env:OS -eq 'Windows_NT') {
+    foreach ($process in @(Get-Process -Name AIUsageMonitor -ErrorAction SilentlyContinue)) {
+        try {
+            if (-not $process.Path -or -not $process.Modules.Count) { throw 'Process information unavailable.' }
+            foreach ($module in $process.Modules) {
+                $null = $inUse.Add([IO.Path]::GetDirectoryName($module.FileName))
+            }
+        } catch {
+            $inspectable = $false
+            Write-Warning 'Cannot inspect a running app. Keeping runtime caches.'
+        }
+    }
+}
+
+function Clear-GeneratedDirectory([string]$Path, [string]$RuntimeRoot) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    $resolved = (Resolve-Path -LiteralPath $Path).Path
-    if (-not $resolved.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    $resolved = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $directory = Get-Item -LiteralPath $resolved -Force
+    if (-not $directory.PSIsContainer) { throw 'Expected a directory.' }
+    if ($RuntimeRoot) {
+        if ($directory.Parent.FullName -ne $RuntimeRoot -or $directory.Name -cnotmatch '^[a-zA-Z0-9_-]{12}$') {
+            throw 'Invalid runtime cache path.'
+        }
+        # Older incomplete extractions can contain only the native language folders.
+        foreach ($locale in @('en-US', 'ko-KR', 'ja-JP')) {
+            if (-not [IO.Directory]::Exists((Join-Path $resolved $locale))) { return }
+        }
+    } elseif (-not $resolved.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Cleanup path is outside the project: $resolved"
     }
 
-    $directory = Get-Item -LiteralPath $resolved -Force
+    $prefix = $resolved + [IO.Path]::DirectorySeparatorChar
+    foreach ($used in $inUse) {
+        if ($used -eq $resolved -or $used.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Warning "Preserved running app: $resolved"
+            return
+        }
+    }
     $ancestor = $directory
     while ($ancestor -and $ancestor.FullName -ne $root) {
         if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -43,13 +92,27 @@ function Clear-GeneratedDirectory([string]$Path) {
         }
         $ancestor = $ancestor.Parent
     }
-    $children = @(Get-ChildItem -LiteralPath $resolved -Directory -Recurse -Force)
-    if ($children | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
-        throw "Refusing cleanup containing linked directories: $resolved"
-    }
-    if ($children | Where-Object Name -eq 'userdata') {
-        Write-Warning "Preserved folder containing runtime account data: $resolved"
-        return
+    # Inspect each directory before descending. Never follow junctions or links.
+    $pending = [System.Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $pending.Push($directory)
+    while ($pending.Count) {
+        $current = $pending.Pop()
+        foreach ($entry in $current.EnumerateFileSystemInfos()) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing cleanup containing a link: $resolved"
+            }
+            if ($entry -is [IO.DirectoryInfo]) {
+                if ($entry.Name -in @('userdata','codex-profiles','agy-profiles','AIUsageMonitor.exe.WebView2','.git')) {
+                    Write-Warning "Preserved folder containing runtime data: $resolved"
+                    return
+                }
+                $pending.Push($entry)
+            } elseif ($entry.Name -in @('auth.json','accounts.json','codex_accounts.json','tokens.json','api_projects.json') -and
+                $current.FullName -notmatch '[\\/]documentation-preview-data[\\/]data$') {
+                Write-Warning "Preserved folder containing account files: $resolved"
+                return
+            }
+        }
     }
 
     if ($PSCmdlet.ShouldProcess($resolved, 'Remove generated directory')) {
@@ -57,3 +120,21 @@ function Clear-GeneratedDirectory([string]$Path) {
     }
 }
 foreach ($path in $paths) { Clear-GeneratedDirectory $path }
+
+if ($env:OS -eq 'Windows_NT' -and $inspectable -and $Target -in @('Runtime', 'Cache', 'All')) {
+    # Only the application's own .NET bundles in this user's temporary directories.
+    # No shared NuGet, system temp or other apps' extractions.
+    $tempRoots = @([IO.Path]::GetTempPath(), $env:TEMP, $env:TMP, (Join-Path $env:LOCALAPPDATA 'Temp')) |
+        Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') } | Sort-Object -Unique
+    foreach ($base in $tempRoots) {
+        if ($base -eq (Join-Path $env:SystemRoot 'Temp')) { continue }
+        $cache = Join-Path $base '.net/AIUsageMonitor'
+        if (-not (Test-Path -LiteralPath $cache -PathType Container)) { continue }
+        $cache = (Resolve-Path -LiteralPath $cache).ProviderPath
+        foreach ($bundle in Get-ChildItem -LiteralPath $cache -Directory -Force) {
+            if ($bundle.Name -cmatch '^[a-zA-Z0-9_-]{12}$') {
+                Clear-GeneratedDirectory $bundle.FullName $cache
+            }
+        }
+    }
+}
