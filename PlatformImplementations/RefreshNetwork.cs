@@ -1,12 +1,11 @@
-using AIUsageMonitor.Services;
+using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Networking;
 
-namespace AIUsageMonitor;
+namespace AIUsageMonitor.Services;
 
-public partial class MainPage
+internal sealed class RefreshNetwork(Microsoft.Maui.Controls.Window? window, IDispatcher dispatcher) : IRefreshNetwork
 {
     private NetworkWatcher? _network;
-    private Microsoft.Maui.Controls.Window? _networkWindow;
     private IConnectivity? _connectivity;
 
     private static bool HasConnection(NetworkAccess access) =>
@@ -18,7 +17,9 @@ public partial class MainPage
         catch (Exception) { return true; } // Unsupported status must not disable refresh.
     }
 
-    private void StartNetworkWatcher()
+    public void Check() => _network?.Check();
+
+    public void Start(Action<bool> offlineChanged)
     {
         // The watcher can recover a paused queue even when OS notifications are unavailable.
         try
@@ -35,12 +36,11 @@ public partial class MainPage
 #endif
         }
         _network = new NetworkWatcher(ReadConnection,
-            (delay, action) => Dispatcher.DispatchDelayed(delay, action), OnOfflineChanged);
-        _networkWindow = Window;
-        if (_networkWindow != null)
+            (delay, action) => dispatcher.DispatchDelayed(delay, action), offlineChanged);
+        if (window != null)
         {
-            _networkWindow.Resumed += CheckConnection;
-            _networkWindow.Activated += CheckConnection;
+            window.Resumed += CheckConnection;
+            window.Activated += CheckConnection;
         }
 #if WINDOWS
         try { Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged; }
@@ -49,7 +49,7 @@ public partial class MainPage
         _network.Check();
     }
 
-    private void StopNetworkWatcher()
+    public void Stop()
     {
         if (_network == null) return;
         _network.Stop();
@@ -59,10 +59,9 @@ public partial class MainPage
 #if WINDOWS
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
 #endif
-        if (_networkWindow == null) return;
-        _networkWindow.Resumed -= CheckConnection;
-        _networkWindow.Activated -= CheckConnection;
-        _networkWindow = null;
+        if (window == null) return;
+        window.Resumed -= CheckConnection;
+        window.Activated -= CheckConnection;
     }
 
     private void CheckConnection(object? sender, EventArgs args) => _network?.Check();
@@ -77,18 +76,4 @@ public partial class MainPage
 
     private void OnConnectivityChanged(object? sender, ConnectivityChangedEventArgs args) =>
         MainThread.BeginInvokeOnMainThread(() => _network?.Observe(HasConnection(args.NetworkAccess)));
-
-    private void OnOfflineChanged(bool offline)
-    {
-        if (_isShuttingDown) return;
-#if WINDOWS
-        SessionLog.Record(offline ? SessionEvent.NetworkOffline : SessionEvent.NetworkRestored);
-#endif
-        if (TabContentHost?.Content is Views.WorkspaceHomeView home)
-            home.SetOffline(offline);
-        _refreshCoordinator.SetOffline(offline);
-        // A paused queue may stay nonempty for hours. Persist already completed work.
-        if (offline)
-            foreach (var provider in _dirtyRefreshProviders.ToArray()) SaveRefreshedProvider(provider);
-    }
 }

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Services/AiProvider.cs" />
     <Compile Include="../../Services/ThemeCatalog.cs" />
     <EmbeddedResource Include="../../Resources/Themes/*.json" LogicalName="AIUsageMonitor.Resources.Themes.%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>

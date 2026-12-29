@@ -3,8 +3,10 @@
 
 @interface AIUsageMenu : NSObject <NSWindowDelegate, NSMenuDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
+@property(nonatomic, strong) id refreshMonitor;
 @property(nonatomic) BOOL hideDockOnClose;
 @property(nonatomic) BOOL dockHidden;
+@property(nonatomic) BOOL menuOpen;
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, weak) id<NSWindowDelegate> original;
 @property(nonatomic, copy) NSArray<NSString *> *lines;
@@ -27,16 +29,44 @@
         [center addObserver:self selector:@selector(finishQuit:) name:@"AIUsage.Stopped" object:nil];
         [center addObserver:self selector:@selector(dockPreference:) name:@"AIUsage.HideDockOnClose" object:nil];
         [center addObserver:self selector:@selector(restoreDock:) name:NSApplicationWillUnhideNotification object:NSApp];
+        [center addObserver:self selector:@selector(networkChanged:) name:@"AIUsage.NetworkChanged" object:nil];
+        [center addObserver:self selector:@selector(show:) name:@"AIUsage.LoginVerified" object:nil];
         [self attach:nil];
     }
     return self;
 }
 
 - (void)attach:(NSNotification *)note {
+    if (self.window) return;
     NSWindow *window = note.object ?: NSApp.mainWindow;
-    if (self.window || !window || window.isSheet || !window.canBecomeMainWindow ||
+    // A background launch can already have a visible Catalyst window but no
+    // main window. The first close must still hide the app before activation.
+    if (!window) {
+        for (NSWindow *candidate in NSApp.windows) {
+            if (!candidate.isVisible || candidate.isSheet || !candidate.canBecomeMainWindow ||
+                !(candidate.styleMask & NSWindowStyleMaskClosable)) continue;
+            if (window) return; // Wait for activation if the choice is ambiguous.
+            window = candidate;
+        }
+    }
+    if (!window || window.isSheet || !window.canBecomeMainWindow ||
         !(window.styleMask & NSWindowStyleMaskClosable)) return;
     self.window = window;
+    // Only the active workspace window gets F5. Fn is allowed on media-key keyboards.
+    if (self.refreshMonitor) [NSEvent removeMonitor:self.refreshMonitor];
+    __weak NSWindow *target = window;
+    self.refreshMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        NSWindow *host = target;
+        NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagOption |
+            NSEventModifierFlagControl | NSEventModifierFlagShift;
+        if (!host.isKeyWindow || event.window != host || host.attachedSheet || NSApp.modalWindow ||
+            (event.modifierFlags & modifiers)) return event;
+        NSString *characters = event.charactersIgnoringModifiers;
+        if (characters.length != 1 || [characters characterAtIndex:0] != NSF5FunctionKey) return event;
+        if (!event.isARepeat)
+            [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.RefreshShortcut" object:nil];
+        return nil;
+    }];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dismissPopups:)
         name:NSWindowDidResignKeyNotification object:window];
     self.original = window.delegate;
@@ -73,6 +103,12 @@
 - (void)update:(NSNotification *)note {
     self.lines = note.object;
     [self attach:nil];
+}
+
+- (void)menuWillOpen:(NSMenu *)menu { self.menuOpen = YES; }
+- (void)menuDidClose:(NSMenu *)menu { self.menuOpen = NO; }
+- (void)networkChanged:(NSNotification *)note {
+    if (self.menuOpen) [self menuNeedsUpdate:self.item.menu];
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
@@ -132,7 +168,8 @@
     for (NSUInteger i = 0; i < 4; i++) {
         if (i == 3) [menu addItem:NSMenuItem.separatorItem];
         NSString *label = self.lines[i];
-        NSMenuItem *action = [menu addItemWithTitle:i == 2 ? [label substringFromIndex:1] : label action:actions[i] keyEquivalent:@""];
+        NSMenuItem *action = [menu addItemWithTitle:(i == 1 || i == 2) ? [label substringFromIndex:1] : label action:actions[i] keyEquivalent:@""];
+        if (i == 1) action.enabled = [label hasPrefix:@"+"];
         if (i == 2) action.state = [label hasPrefix:@"+"] ? NSControlStateValueOn : NSControlStateValueOff;
         action.target = self;
     }

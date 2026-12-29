@@ -1,3 +1,4 @@
+using static AIUsageMonitor.Views.QuotaDisplay;
 using static AIUsageMonitor.Services.QuotaPolicy;
 using AIUsageMonitor.Localization;
 using AIUsageMonitor.Services;
@@ -74,7 +75,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         if (_account is { } account)
         {
             ApplyPlanColors(account.Tier);
-            ApplyGaugeColors(account.Provider);
+            ApplyGaugeColors(account.Descriptor);
             ApplyStatusColor(account);
             if (_refreshPhase != RefreshPhase.Idle && IsLoaded)
             {
@@ -121,7 +122,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         else _planTag.Background = new SolidColorBrush(surface);
     }
 
-    private void ApplyGaugeColors(AiProvider provider)
+    private void ApplyGaugeColors(ProviderDescriptor provider)
     {
 #if WINDOWS
         UpdateWindowsIdentity(provider);
@@ -130,18 +131,6 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         UpdateCard();
         _gauge.Invalidate();
     }
-
-    internal static string DisabledWindowLabel(ProviderQuota quota, IEnumerable<ProviderQuota> windows) =>
-        LocalizationManager.Text(ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows)
-            ? "workspace.weekly_exhausted_mac" : "workspace.disabled_window_mac");
-
-    internal static string WindowLabel(ProviderQuota quota) => quota.WindowDurationSeconds switch
-    {
-        QuotaWindows.FiveHourWindow => "5h",
-        QuotaWindows.WeeklyWindow => LocalizationManager.Text("codex.weekly"),
-        int seconds => CodexApiService.FormatWindowName(seconds),
-        _ => ""
-    };
 
     private void ApplyStatusColor(ProviderAccount account)
     {
@@ -177,12 +166,12 @@ internal sealed partial class WorkspaceGaugeTile : Grid
             _provider = account.Provider;
             _quotas = quotas;
             _error = account.HasError;
-            ApplyGaugeColors(account.Provider);
+            ApplyGaugeColors(account.Descriptor);
         }
         SetSelected(isSelected);
         UpdateRefreshState(account.IsRefreshing, account.IsRefreshQueued, account.HasError);
         var descriptions = quotas.Select(quota => $"{ScopeLabel(quota)} {WindowLabel(quota)} {RemainingLabel(quota, account.HasError, quotas)}");
-        _description = string.Join(", ", new[] { account.Provider.Label(), name }
+        _description = string.Join(", ", new[] { account.Descriptor.Label, name }
             .Concat(descriptions).Append(account.PlanDisplay ?? "")
             .Append(account.ApiMetrics is { } metrics ? $"{metrics.Label} {metrics.Value}" : "")
             .Where(part => part.Length > 0));
@@ -296,7 +285,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
 
 #if MACCATALYST
         if (account.Provider == AiProvider.Antigravity && quotas.Count == 0 &&
-            !AntigravityProfiles.Current.IsLinked(account.Id))
+            !account.AgyLinked)
             return LocalizationManager.Text("workspace.agy_required");
 #endif
         if (account.HasError)
@@ -366,28 +355,6 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         HorizontalTextAlignment = TextAlignment.Center,
         VerticalTextAlignment = TextAlignment.Center
     };
-
-    public static string ScopeLabel(ProviderQuota quota) =>
-        quota.Label ?? (quota.Scope switch
-        {
-            "gemini" => "Gemini",
-            "non_gemini" => LocalizationManager.Text("workspace.non_gemini"),
-            "primary" => LocalizationManager.Text("workspace.primary_quota"),
-            "secondary" => LocalizationManager.Text("workspace.secondary_quota"),
-            _ => quota.Scope
-        });
-
-    public static string RemainingLabel(ProviderQuota quota, bool unavailable = false,
-        IEnumerable<ProviderQuota>? windows = null)
-    {
-        if (!unavailable && windows != null && ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows))
-            return string.Empty;
-        if (unavailable || quota.Limit <= 0)
-            return "—";
-
-        var remaining = Math.Clamp(quota.Limit - quota.Used, 0, quota.Limit);
-        return remaining is > 0 and < 1 ? "<1%" : $"{remaining:0}%";
-    }
 
     private static Border CreatePlanTag(Label label) => new()
     {

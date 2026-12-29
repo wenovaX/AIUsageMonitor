@@ -80,13 +80,13 @@ public class TokenStorageService
     }
 
     // Serialize both writes against refresh. Restore the previous encrypted record on list failure.
-    internal async Task CommitLoginAsync(string id, string access, string? refresh, Func<Task> commit)
+    internal async Task<string> CommitLoginAsync(string id, string access, string? refresh, Func<Task> commit)
     {
         await _fileSemaphore.WaitAsync();
         try
         {
             // Return to the caller's context for the account-list callback.
-            var (store, old) = await StageLoginAsync(id, access, refresh);
+            var (store, old, effectiveRefresh) = await StageLoginAsync(id, access, refresh);
             try { await commit(); }
             catch
             {
@@ -95,25 +95,35 @@ public class TokenStorageService
                 await SaveStoreAsync(store);
                 throw;
             }
-            Remember(id, store[id], access, refresh);
+            Remember(id, store[id], access, effectiveRefresh);
+            return effectiveRefresh;
         }
         finally { _fileSemaphore.Release(); }
     }
 
-    private async Task<(Dictionary<string, StoredTokenSet> Store, StoredTokenSet? Old)> StageLoginAsync(
+    private async Task<(Dictionary<string, StoredTokenSet> Store, StoredTokenSet? Old, string Refresh)> StageLoginAsync(
         string id, string access, string? refresh)
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var store = await LoadStoreAsync();
         store.TryGetValue(id, out var old);
+        // Reauthorization can omit the refresh token. Verify any retained value
+        // before committing so a damaged record cannot invalidate both fields on restart.
+        if (string.IsNullOrWhiteSpace(refresh) && old?.RefreshToken is { Length: > 0 } retained)
+        {
+            try { refresh = LocalDataProtector.Unprotect(retained, ProtectionPurpose); }
+            catch (Exception ex) { throw new InvalidDataException("Stored refresh token is unreadable.", ex); }
+            if (string.IsNullOrWhiteSpace(refresh))
+                throw new InvalidDataException("Stored refresh token is empty.");
+        }
+        if (string.IsNullOrWhiteSpace(refresh)) refresh = "";
         store[id] = new StoredTokenSet
         {
             AccessToken = LocalDataProtector.Protect(access, ProtectionPurpose),
-            RefreshToken = string.IsNullOrWhiteSpace(refresh) ? old?.RefreshToken ?? "" :
-                LocalDataProtector.Protect(refresh, ProtectionPurpose)
+            RefreshToken = LocalDataProtector.Protect(refresh, ProtectionPurpose)
         };
         await SaveStoreAsync(store);
-        return (store, old);
+        return (store, old, refresh);
     }
 
     /// <summary>

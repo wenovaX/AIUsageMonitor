@@ -10,6 +10,7 @@ static async Task RunAsync()
     CheckFullRefreshOrder();
     CheckNetworkWatcher();
     await CheckScheduleAsync();
+    await RefreshSessionTests.RunAsync();
     await RecoverInterruptedAsync();
     await PauseAndCancelAsync();
     await JoinAndPriorityAsync();
@@ -123,10 +124,14 @@ static async Task RecoverInterruptedAsync()
     release.SetResult();
     await Task.WhenAll(paused.Task, second);
     var third = queue.Enqueue(Request("pending", _ => { pending++; return Task.CompletedTask; }), RefreshPriority.Background);
+    Check(queue.IsPaused(request.Key) && queue.IsPaused(new(AiProvider.Codex, "pending")) &&
+        !queue.IsPaused(new(AiProvider.Codex, "succeeded")) &&
+        !queue.IsPaused(new(AiProvider.Antigravity, "pending")), "Paused menu state leaked across accounts");
     Check(first == queue.Enqueue(request, RefreshPriority.Manual), "Offline promotion duplicated the account.");
     Check(!first.IsCompleted && pending == 0 && interrupted == 1, "Work ran offline.");
     queue.SetOffline(false);
     queue.SetOffline(false);
+    Check(!queue.IsPaused(request.Key), "Stale paused status after recovery");
     await Task.WhenAll(first, third);
     Check(interrupted == 2 && succeeded == 1 && pending == 1, "Incorrect resume set.");
 
@@ -164,7 +169,7 @@ static async Task PauseAndCancelAsync()
     var firstRead = queue.Enqueue(initial, RefreshPriority.Manual);
     bool removed = false;
     await queue.RunExclusiveAsync(initial.Key, () => { removed = true; return Task.CompletedTask; });
-    Check(removed && firstRead.IsCanceled, "Pending first refresh prevented removal.");
+    Check(removed && firstRead.IsCanceled && !queue.IsPaused(initial.Key), "Pending first refresh prevented removal.");
     Console.WriteLine("PASS offline first refresh cancellation and removal");
     var background = queue.Enqueue(Request("hidden", _ => throw new Exception()), RefreshPriority.Background);
     var manual = queue.Enqueue(Request("exit", _ => throw new Exception()), RefreshPriority.Manual);

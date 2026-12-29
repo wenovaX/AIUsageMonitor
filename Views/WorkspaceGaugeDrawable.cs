@@ -135,7 +135,7 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         for (int i = 0; i < Meters.Length; i++)
         {
             var mark = Marks[i];
-            if (!mark.Visible) continue;
+            if (!mark.HasGlow) continue;
             RedrawTrack |= mark.Drift;
             double cycle = mark.Cue.Cycle;
             RedrawReadout |= GlowPhases[i] * cycle < CardMotion.BurstEnd;
@@ -203,11 +203,11 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
                 digits = (label, RefillDisplay.Create(label));
             var center = RefillDisplay.Center(tip, label.Length, bounds.Width, row, inner);
             if (row == 1) inner = center;
-            DrawCountdown(canvas, center, label.Length, digits.Path!, mark.Cue, t);
+            DrawCountdown(canvas, center, label.Length, digits.Path!, mark, t);
         }
     }
 
-    private void DrawCountdown(ICanvas canvas, PointF center, int length, PathF digits, RefillCue cue, double time)
+    private void DrawCountdown(ICanvas canvas, PointF center, int length, PathF digits, RefillMark mark, double time)
     {
         canvas.SaveState();
         canvas.Translate(center.X, center.Y);
@@ -218,8 +218,17 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         canvas.StrokeColor = DigitBackground;
         canvas.StrokeSize = 4.6f;
         canvas.DrawPath(digits);
-        var glow = AppPalette.Get(cue.GlowRole);
+        var cue = mark.Cue;
         var ink = AppPalette.Get(cue.DigitRole);
+        if (!mark.HasGlow)
+        {
+            canvas.StrokeColor = ink;
+            canvas.StrokeSize = RefillDisplay.CoreWidth;
+            canvas.DrawPath(digits);
+            canvas.RestoreState();
+            return;
+        }
+        var glow = AppPalette.Get(cue.GlowRole);
         float shine = cue.Light;
         float bloom = RefillDisplay.Bloom(shine, AppPalette.IsLight);
         float flash = CardMotion.Flash(time);

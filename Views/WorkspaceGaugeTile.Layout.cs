@@ -1,3 +1,4 @@
+using static AIUsageMonitor.Views.QuotaDisplay;
 using AIUsageMonitor.Localization;
 using AIUsageMonitor.Services;
 
@@ -107,7 +108,7 @@ internal sealed partial class WorkspaceGaugeTile
 
     private int DueRows(DateTimeOffset now)
     {
-        if (_account?.RequiresSubscription == true) return 0;
+        if (_account is not { CanRefresh: true, RequiresSubscription: false }) return 0;
         int rows = 0;
         for (int i = 0; i < Math.Min(CardMetrics.Rows, _quotas.Count); i++)
             if (!_quotas[i].Disabled && _quotas[i].Limit > 0 && _quotas[i].ResetsAt <= now)

@@ -22,7 +22,7 @@ internal sealed partial class WorkspaceGaugeTile
         if (!_selected || !IsLoaded || Handler?.PlatformView is not UIKit.UIView view ||
             view.Bounds.Width <= 0 || _account == null) return;
 
-        var identity = WorkspaceProviderIdentity.For(_account.Provider);
+        var identity = WorkspaceProviderIdentity.For(_account.Descriptor);
         bool light = AppPalette.IsLight;
         var surface = AppPalette.Get("Surface");
         var backdrop = _selectionBackground = new CAGradientLayer

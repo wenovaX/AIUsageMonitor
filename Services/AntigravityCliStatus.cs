@@ -130,43 +130,44 @@ internal static class AntigravityCliStatus
             return [];
 
         var quotas = new Dictionary<(string SourceGroup, int Window), ModelQuotaInfo>();
-        foreach (string line in response.GetString()!.Split('\n'))
+        var rows = response.GetString().AsSpan();
+        // A fifth slot distinguishes an extra column from a valid, possibly empty reset.
+        Span<Range> cells = stackalloc Range[5];
+        foreach (var row in rows.Split('\n'))
         {
-            var cells = line.TrimEnd('\r').Split('\t');
-            if (cells.Length != 4)
+            var line = rows[row].TrimEnd('\r');
+            if (line.Split(cells, '\t') != 4)
                 continue;
 
-            string sourceGroup = cells[0].Trim();
-            // CLI wording can change or add model families. Keep the workspace's
-            // Gemini / external split without whitelisting exact display strings.
-            string normalizedGroup = Regex.Replace(sourceGroup, "[^a-z0-9]", "", RegexOptions.IgnoreCase);
-            string? family = string.IsNullOrWhiteSpace(normalizedGroup)
-                ? null
-                : normalizedGroup.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
-                  !normalizedGroup.Contains("nongemini", StringComparison.OrdinalIgnoreCase)
-                    ? "gemini" : "external";
-            int window = cells[1].Trim() switch
+            int window = line[cells[1]].Trim() switch
             {
                 "Five Hour Limit Remaining" => QuotaWindows.FiveHourWindow,
                 "Weekly Limit Remaining" => QuotaWindows.WeeklyWindow,
                 _ => 0
             };
-            var remaining = cells[2].Trim();
-            bool disabled = string.Equals(remaining, "disabled", StringComparison.OrdinalIgnoreCase);
+            var remaining = line[cells[2]].Trim();
+            bool disabled = remaining.Equals("disabled", StringComparison.OrdinalIgnoreCase);
             int percentage = 0;
-            if (family is null || window == 0 || (!disabled && (!remaining.EndsWith('%') ||
-                !int.TryParse(remaining.AsSpan(0, remaining.Length - 1), NumberStyles.None,
+            if (window == 0 || (!disabled && (!remaining.EndsWith('%') ||
+                !int.TryParse(remaining[..^1], NumberStyles.None,
                     CultureInfo.InvariantCulture, out percentage) || percentage is < 0 or > 100)))
                 continue;
 
+            // CLI wording can change or add model families. Keep the workspace's
+            // Gemini / external split without whitelisting exact display strings.
+            string sourceGroup = line[cells[0]].Trim().ToString();
+            string normalizedGroup = Regex.Replace(sourceGroup, "[^a-z0-9]", "", RegexOptions.IgnoreCase);
+            if (normalizedGroup.Length == 0) continue;
+            bool gemini = normalizedGroup.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
+                !normalizedGroup.Contains("nongemini", StringComparison.OrdinalIgnoreCase);
             quotas[(sourceGroup, window)] = new ModelQuotaInfo
             {
-                ModelId = $"agy-{family}",
+                ModelId = gemini ? "agy-gemini" : "agy-external",
                 display_name = sourceGroup,
                 WindowDurationSeconds = window,
                 percentage = percentage,
                 Disabled = disabled,
-                ResetAt = DateTimeOffset.TryParse(cells[3], CultureInfo.InvariantCulture,
+                ResetAt = DateTimeOffset.TryParse(line[cells[3]], CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal, out var reset) ? reset : null
             };
         }

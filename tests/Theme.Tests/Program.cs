@@ -30,6 +30,10 @@ foreach (bool mac in new[] { false, true })
     var dark = ThemeCatalog.BuiltIn(false, mac);
     var light = ThemeCatalog.BuiltIn(true, mac);
     Check(dark.Keys.ToHashSet().SetEquals(light.Keys), "Theme role mismatch");
+    var registry = new ProviderRegistry(mac ? ProviderPlatform.Mac : ProviderPlatform.Windows);
+    foreach (var entry in registry.Filters)
+        foreach (var role in new[] { entry.TagKey, entry.AccentKey, entry.SecondaryKey, entry.DrawerKey })
+            Check(dark.ContainsKey(role) && light.ContainsKey(role), $"Missing {entry.Label} role {role}");
     Check(resources.IsSubsetOf(dark.Keys), "Missing XAML roles: " + string.Join(", ", resources.Except(dark.Keys)));
     foreach (var palette in new[] { dark, light })
     {

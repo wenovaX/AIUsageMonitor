@@ -130,6 +130,7 @@ try
     if (usage.RateLimit?.PrimaryWindow is not { UsedPercent: 27, LimitWindowSeconds: 18000, ResetAt: 1900000000 }
         || usage.RateLimit.SecondaryWindow is not { UsedPercent: 55, LimitWindowSeconds: 604800 })
         throw new Exception("Invalid usage");
+    await CodexUsageTests.RunAsync(cli, first, identity.Email);
     string Starts(Guid key) => Path.Combine(LocalAppData.ProfileDirectory(key), "starts");
     int Count(Guid key) => File.ReadAllLines(Starts(key)).Length;
     Task Read(Guid key) => cli.ReadUsageAsync(key, identity.Email, reuseServer: true);
@@ -195,6 +196,7 @@ try
     await cli.ReadUsageAsync(second, identity.Email);
     await ResetTestDataAsync();
     if (Directory.Exists(root)) throw new Exception("Reset left data behind");
+    await AccountActionTests.RunAsync(cli);
     Console.WriteLine("PASS cleanup, reset, login, usage, identity, logout, isolation, cancellation and retry");
 }
 finally
@@ -218,9 +220,11 @@ static async Task ResetTestDataAsync()
 
 namespace AIUsageMonitor.Services
 {
+    internal static class FileSystem { internal static string AppDataDirectory => AppContext.BaseDirectory; }
     internal static class AppDataPaths
     {
         internal static string UserDataDirectory { get; } = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
         internal static string DataDirectory => Path.Combine(UserDataDirectory, "data");
+        internal static string GetDataFilePath(string file, string? previous = null) => Path.Combine(DataDirectory, file);
     }
 }

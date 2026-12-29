@@ -5,11 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <Import Project="../AccountSources.props" />
   <ItemGroup>
     <Compile Include="../../Services/RefreshSchedule.cs" />
     <Compile Include="../../Services/NetworkWatcher.cs" Link="NetworkWatcher.cs" />
-    <Compile Include="../../Services/AiProvider.cs" Link="AiProvider.cs" />
+    <Compile Include="../../Services/AccountOperations.cs;../../Services/RefreshSession.cs;../../Services/RefreshSaves.cs;../../Services/ResetRefreshSchedule.cs" />
     <Compile Include="../../Services/RefreshCoordinator.cs" Link="RefreshCoordinator.cs" />
-    <Compile Include="../../Services/LogService.cs" Link="LogService.cs" />
   </ItemGroup>
 </Project>

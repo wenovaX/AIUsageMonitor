@@ -178,21 +178,22 @@ public partial class WorkspaceHomeView
         Models.CloudAccount[] google = [new()];
         Models.CodexAccount[] codex = [new()];
         ApiProjectAccount[] api = [new() { Provider = AiProvider.OpenAiApi, ProjectId = "demo" }];
-        var original = cache.Read(google, codex, false, api);
-        if (!ReferenceEquals(original, cache.Read(google, codex, false, api)))
+        var directory = new AccountDirectory(google, codex, api);
+        var original = cache.Read(directory, false);
+        if (!ReferenceEquals(original, cache.Read(directory, false)))
             throw new InvalidOperationException("An unchanged snapshot was recreated.");
         codex[0].IsRefreshing = true;
-        var running = cache.Read(google, codex, false, api);
+        var running = cache.Read(directory, false);
         if (!running[1].IsRefreshing || original[1].IsRefreshing || !ReferenceEquals(original[1].Quotas, running[1].Quotas))
             throw new InvalidOperationException("Refresh state changed cached quotas.");
         cache.Invalidate(codex[0]);
-        var updated = cache.Read(google, codex, false, api);
+        var updated = cache.Read(directory, false);
         if (ReferenceEquals(updated[1], running[1]) || !ReferenceEquals(updated[0], original[0]) ||
             !ReferenceEquals(updated[2], original[2]))
             throw new InvalidOperationException("The wrong snapshot was invalidated.");
         api[0] = new() { Provider = AiProvider.OpenAiApi, ProjectId = "replacement" };
-        if (cache.Read(google, codex, false, api)[2].DisplayName != "replacement" ||
-            cache.Read(google, codex, true, api)[2].Email != null)
+        if (cache.Read(directory, false)[2].DisplayName != "replacement" ||
+            cache.Read(directory, true)[2].Email != null)
             throw new InvalidOperationException("API identity or privacy change lost.");
     }
 

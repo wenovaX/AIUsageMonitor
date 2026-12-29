@@ -10,7 +10,13 @@ internal sealed record ProviderAccount(
     string? Email = null, string? CreditsDisplay = null,
     bool IsRefreshing = false, bool IsRefreshQueued = false, string? PlanDisplay = null,
     bool RequiresSubscription = false, string? Notice = null, ProviderPlanTier Tier = ProviderPlanTier.Unknown,
-    ApiCardMetrics? ApiMetrics = null, DateTimeOffset? SubscriptionUntil = null, bool CanCopyKey = false);
+    ApiCardMetrics? ApiMetrics = null, DateTimeOffset? SubscriptionUntil = null, bool CanCopyKey = false,
+    bool AgyLinked = false, bool HasGoogleLogin = false, ProviderDescriptor? Registration = null)
+{
+    internal ProviderDescriptor Descriptor => Registration?.Id == Provider ? Registration : ProviderRegistry.BuiltIn(Provider)
+        ?? throw new ArgumentException("Unregistered account provider.");
+    internal bool CanRefresh => Descriptor.CanRefresh;
+}
 
 internal static class ProviderAccountCatalog
 {
@@ -73,27 +79,32 @@ internal static class ProviderAccountCatalog
         return string.Join(Environment.NewLine, lines);
     }
 
-    internal static ProviderAccount Project(CloudAccount account, bool anonymous)
+    internal static ProviderAccount Project(CloudAccount account, int index, bool anonymous, bool agyLinked)
     {
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
         var plan = ProviderPlans.Resolve(AiProvider.Antigravity, account.plan_type);
         return new ProviderAccount(
-            AiProvider.Antigravity, account.id, account.DisplayName, account.HasError, account.last_updated,
+            AiProvider.Antigravity, account.id, account.GetDisplayName(anonymous, index), account.HasError, account.last_updated,
             ProviderQuotaSummary.SummarizeAntigravity(account.quotas
 #if MACCATALYST
                 .Where(AntigravityCliStatus.IsWindowQuota)
 #endif
                 .Select(ProviderQuota.FromAntigravity), plan.Tier),
             Email: anonymous ? null : ReadEmail(account.email),
-            CreditsDisplay: account.CreditsReported ?? (account.credits != 0)
+#if MACCATALYST
+            CreditsDisplay: account.HasGoogleLogin && account.HasCreditBalance && !account.CreditsStale
+                ? account.credits.ToString("N2", culture) : null,
+#else
+            CreditsDisplay: account.HasCreditBalance
                 ? account.credits.ToString("N2", culture) + (account.CreditsStale ? " · " + LocalizationManager.Text("workspace.credits_stale") : "")
                 : "—",
+#endif
             IsRefreshing: account.IsRefreshing,
             IsRefreshQueued: account.IsRefreshQueued,
-            PlanDisplay: plan.Display, Tier: plan.Tier);
+            PlanDisplay: plan.Display, Tier: plan.Tier, AgyLinked: agyLinked, HasGoogleLogin: account.HasGoogleLogin);
     }
 
-    internal static ProviderAccount Project(CodexAccount account, bool anonymous)
+    internal static ProviderAccount Project(CodexAccount account, int index, bool anonymous)
     {
         var quotas = new List<ProviderQuota>();
         if (account.PrimaryWindowSeconds.HasValue || account.PrimaryResetAt > 0 || account.primaryUsedPercent > 0)
@@ -110,7 +121,7 @@ internal static class ProviderAccountCatalog
                 WindowDurationSeconds: account.SecondaryWindowSeconds));
         }
         var plan = ProviderPlans.Resolve(AiProvider.Codex, account.plan_type);
-        return new ProviderAccount(AiProvider.Codex, account.id, account.DisplayName, account.HasError,
+        return new ProviderAccount(AiProvider.Codex, account.id, account.GetDisplayName(anonymous, index), account.HasError,
             account.last_updated, quotas, Email: anonymous ? null : ReadEmail(account.email),
             CreditsDisplay: account.CreditsDisplay, IsRefreshing: account.IsRefreshing,
             IsRefreshQueued: account.IsRefreshQueued, PlanDisplay: plan.Display,

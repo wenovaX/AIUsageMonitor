@@ -38,11 +38,22 @@ internal static class OAuthResultPage
                 article { background:#111827; border-radius:28px; overflow:hidden;
                   box-shadow:0 24px 80px #03081388,0 0 0 1px #c7d7ff20 }
                 .scene svg { display:block; width:100%; height:auto }
+                @media (prefers-color-scheme:light) {
+                  body { background:radial-gradient(ellipse at 50% 35%,#fff 10%,#edf2ff 62%,#dce8f5); color:#192748 }
+                  header span { color:#365dbc }
+                  article { background:#fff; box-shadow:0 22px 64px #33497724,0 0 0 1px #4d629a18 }
+                  article .seal { box-shadow:0 0 0 7px #fff,0 5px 32px #27549729 }
+                  article p { color:#495c79 }
+                }
                 .seal { margin:-35px auto 0; position:relative; display:grid; place-items:center;
                   width:58px; height:58px; border-radius:50%; color:#102138; background:{{(success ? "#97efda" : "#ffb6ac")}};
                   box-shadow:0 0 0 7px #111827,0 0 32px #95e4ee33 }
+                .divider { display:flex; gap:6px; justify-content:center; align-items:center; margin:0 auto 26px; color:#7595d8 }
+                .divider::before,.divider::after { content:""; height:1px; width:42px; background:linear-gradient(90deg,transparent,currentColor) }
+                .divider::after { transform:rotate(180deg) }
+                .divider i { width:5px; height:5px; transform:rotate(45deg); background:currentColor }
                 h1 { margin:22px 12px 10px; font-size:clamp(20px,5.3vw,29px); letter-spacing:-.04em; line-height:1.3 }
-                p { margin:0 auto; padding:0 24px 40px; max-width:460px; font-size:15px; color:#bdc9df; text-wrap:balance }
+                p { margin:0 auto; padding:0 24px 24px; max-width:460px; font-size:15px; color:#bdc9df; text-wrap:balance }
                 @media(prefers-reduced-motion:no-preference) {
                   .plane { animation:float 4s ease-in-out infinite alternate }
                   .stars { animation:blink 2.4s ease-in-out infinite alternate }
@@ -73,6 +84,7 @@ internal static class OAuthResultPage
                   </div>
                   <h1>{{heading}}</h1>
                   <p>{{detail}}</p>
+                  <div class="divider" aria-hidden="true"><i></i></div>
                 </article>
               </main>
             </body>

@@ -13,7 +13,11 @@ public class OpenAIAuthService
 	private const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
 	private const string TokenEndpoint = "https://auth.openai.com/oauth/token";
 	private const string Scopes = "openid profile email";
-	private readonly HttpClient _httpClient = new();
+	private readonly HttpClient _httpClient;
+
+	public OpenAIAuthService() : this(new HttpClient()) { }
+
+	internal OpenAIAuthService(HttpClient client) => _httpClient = client;
 
 	// Refresh credentials for accounts registered before Codex CLI support.
 	public async Task<OpenAITokenResponse> RefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default)

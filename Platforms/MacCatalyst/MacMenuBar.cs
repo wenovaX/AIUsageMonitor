@@ -31,7 +31,10 @@ public partial class MainPage
         // opening instead of rebuilding every row at each account refresh phase.
         _menuOpeningObserver = center.AddObserver(new NSString("AIUsage.MenuOpening"), _ => PublishMenu());
         _refreshObserver = center.AddObserver(new NSString("AIUsage.Refresh"), _ =>
-            Dispatcher.Dispatch(async () => await RefreshAllAsync(RefreshPriority.Manual)));
+            Dispatcher.Dispatch(async () =>
+            {
+                if (!_refresh.IsOffline) await _refresh.RefreshAllAsync(RefreshPriority.Manual);
+            }));
         _quitObserver = center.AddObserver(new NSString("AIUsage.Quit"), _ =>
             Dispatcher.Dispatch(async () =>
             {
@@ -49,7 +52,7 @@ public partial class MainPage
 
     private void SetMenuOnly(bool hidden)
     {
-        if (_menuOnly == hidden || _isShuttingDown) return;
+        if (_menuOnly == hidden || _refresh.Stopping) return;
         _menuOnly = hidden;
         _ = _codexCli.SetReuseEnabledAsync(!hidden);
         if (_tabContentCache.GetValueOrDefault("Workspace") is WorkspaceHomeView home)
@@ -98,42 +101,26 @@ public partial class MainPage
 
     private void PublishMenu()
     {
-        if (_menuLibrary == IntPtr.Zero || _isShuttingDown) return;
+        if (_menuLibrary == IntPtr.Zero || _refresh.Stopping) return;
+        var refresh = LocalizationManager.Text("dashboard.refresh_all_tooltip");
         var lines = new List<string>
         {
             LocalizationManager.Text("tray.show_app"),
-            LocalizationManager.Text("dashboard.refresh_all_tooltip"),
+            _refresh.IsOffline ? "-" + LocalizationManager.Text("workspace.offline") + " · " + refresh : "+" + refresh,
             (NotificationSettings.EnableBackgroundRefresh ? "+" : "-") +
                 LocalizationManager.Text("settings.background_refresh") + "   ·   " + NotificationSettings.RefreshIntervalDisplay,
             LocalizationManager.Text("tray.exit_app")
         };
         var now = DateTimeOffset.Now;
-        foreach (var account in ReadProviderAccounts().Where(a => ProviderAvailability.Supports(a.Provider)))
+        foreach (var account in ReadProviderAccounts().Where(a => _directory.Registry.Supports(a.Provider)))
         {
             if (lines.Count > 4) lines.Add("");
             string name = IsAnonymousMode ? account.DisplayName : _workspaceHomeViewModel.ReadAlias(account) ?? account.DisplayName;
-            var status = account.IsRefreshing || account.IsRefreshQueued ? LocalizationManager.Text("workspace.refreshing")
+            var status = _refresh.IsPaused(new(account.Provider, account.Id)) ? LocalizationManager.Text("workspace.waiting_network")
+                : account.IsRefreshing || account.IsRefreshQueued ? LocalizationManager.Text("workspace.refreshing")
                 : account.HasError ? LocalizationManager.Text("workspace.refresh_failed")
                 : account.LastUpdated?.ToString("HH:mm");
-            var title = string.Join("   ·   ", new[] { account.Provider.Label(), name, account.PlanDisplay, status }
-                .Where(value => !string.IsNullOrWhiteSpace(value)));
-            lines.Add("#" + title);
-            if (account.Quotas.Count == 0)
-                lines.Add(" " + LocalizationManager.Text(account.Provider == AiProvider.Antigravity &&
-                    !AntigravityProfiles.Current.IsLinked(account.Id) ? "workspace.agy_required" : "workspace.no_snapshot"));
-            var families = account.Provider == AiProvider.Antigravity
-                ? account.Quotas.ToLookup(q => q.Scope) : null;
-            foreach (var quota in account.Quotas)
-            {
-                var scope = WorkspaceGaugeTile.ScopeLabel(quota);
-                var period = QuotaDisplay.Period(quota);
-                if (families != null && quota.WindowDurationSeconds.HasValue) period = $"{scope} · {period}";
-                // Antigravity has independent model families. Only compare limits in this family.
-                var windows = families?[quota.Scope] ?? account.Quotas;
-                string countdown = QuotaDisplay.Countdown(account, windows, quota, now);
-                string remaining = WorkspaceGaugeTile.RemainingLabel(quota, account.HasError, windows);
-                lines.Add($"={period}\t{countdown}\t{remaining}");
-            }
+            QuotaDisplay.AppendMenuAccount(lines, account, name, status, now);
         }
         if (lines.Count == 4) lines.Add(" " + LocalizationManager.Text("workspace.accounts_empty"));
         using var snapshot = NSArray.FromStrings(lines.ToArray());

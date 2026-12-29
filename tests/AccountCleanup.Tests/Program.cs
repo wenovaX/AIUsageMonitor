@@ -86,6 +86,84 @@ try
     Check((await store.LoadTokensAsync(legacy.id)).AccessToken == "renewed" && manager.Accounts.Single().access_token == "renewed",
         "Failed write changed committed Google login");
 
+    var other = new CloudAccount { email = "other@example.invalid", access_token = "other-access" };
+    await manager.SaveLoginAsync(other);
+    var damaged = JsonFileUtility.Read<Dictionary<string, TokenStorageService.StoredTokenSet>>(records)!;
+    damaged[legacy.id].AccessToken = "os2:invalid";
+    await JsonFileUtility.WriteAsync(records, damaged);
+    var relink = new AccountManagerService(new TokenStorageService());
+    await relink.LoadAccountsAsync();
+    var linked = relink.Accounts.Single(a => a.id == legacy.id);
+    var identity = new UserInfo { email = legacy.email, name = "verified" };
+    var fresh = new TokenResponse { access_token = "fresh", refresh_token = "fresh-refresh" };
+
+    try { await relink.SaveMetadataLoginAsync(linked, new() { email = other.email }, fresh); throw new Exception("Identity switch"); }
+    catch (InvalidDataException) { }
+    File.Move(google, google + ".saved");
+    Directory.CreateDirectory(google);
+    try { await relink.SaveMetadataLoginAsync(linked, identity, fresh); throw new Exception("Ignored metadata save failure"); }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    Directory.Delete(google);
+    File.Move(google + ".saved", google);
+    Check(linked.name != "verified" && linked.access_token != "fresh" &&
+        JsonFileUtility.Read<Dictionary<string, TokenStorageService.StoredTokenSet>>(records)![legacy.id].AccessToken == "os2:invalid",
+        "Reconnect published uncommitted login");
+    await relink.SaveMetadataLoginAsync(linked, identity, new() { access_token = "access-only" });
+    Check(linked.refresh_token == "retain" && (await store.LoadTokensAsync(legacy.id)).RefreshToken == "retain",
+        "Failed to recover valid refresh token after access token damage");
+    await relink.SaveMetadataLoginAsync(linked, identity, fresh);
+    await relink.SaveMetadataLoginAsync(linked, identity, new() { access_token = "renewed-access" });
+    Check((await store.LoadTokensAsync(legacy.id)).RefreshToken == "fresh-refresh", "Lost valid refresh token");
+    var damagedRefresh = JsonFileUtility.Read<Dictionary<string, TokenStorageService.StoredTokenSet>>(records)!;
+    damagedRefresh[legacy.id].RefreshToken = "os2:invalid";
+    await JsonFileUtility.WriteAsync(records, damagedRefresh);
+    var beforeRelink = File.ReadAllText(records);
+    var recovery = new AccountManagerService(new TokenStorageService());
+    await recovery.LoadAccountsAsync();
+    var damagedRow = recovery.Accounts.Single(a => a.id == legacy.id);
+    try
+    {
+        await recovery.SaveMetadataLoginAsync(damagedRow, identity, new() { access_token = "access-only" });
+        throw new Exception("Accepted a damaged refresh token");
+    }
+    catch (InvalidDataException) { }
+    Check(File.ReadAllText(records) == beforeRelink && string.IsNullOrEmpty(damagedRow.access_token),
+        "Failed reconnect changed credentials");
+    await recovery.SaveMetadataLoginAsync(damagedRow, identity, fresh);
+    relink = recovery;
+    var stamp = DateTime.UtcNow;
+    relink.Accounts.Single(a => a.id == other.id).last_updated = stamp;
+    await relink.SaveAccountsAsync();
+    var reread = new AccountManagerService(new TokenStorageService());
+    await reread.LoadAccountsAsync();
+    Check(reread.Accounts.Single(a => a.id == legacy.id) is { name: "verified", access_token: "fresh", refresh_token: "fresh-refresh",
+        credits: 17, quotas.Count: 1 } && reread.Accounts.Single(a => a.id == other.id) is { access_token: "other-access" } intact &&
+        intact.last_updated == stamp, "Google reconnect lost metadata or modified another login");
+    Console.WriteLine("PASS metadata reconnect, damaged record, mismatch, rollback, independent account save");
+
+    // A Mac without a keychain access group can keep a verified login in memory.
+    var sessionRow = reread.Accounts.Single(a => a.id == legacy.id);
+    var previousStore = File.ReadAllText(records);
+    var transient = new TokenResponse { access_token = "session-test-access", refresh_token = "session-test-refresh" };
+    try
+    {
+        await reread.SaveMetadataLoginAsync(sessionRow, new() { email = other.email }, transient, sessionOnly: true);
+        throw new Exception("Accepted a different Google identity for the session");
+    }
+    catch (InvalidDataException) { }
+    await reread.SaveMetadataLoginAsync(sessionRow, identity, transient, sessionOnly: true);
+    sessionRow.plan_type = "Pro";
+    await reread.SaveAccountsAsync();
+    Check(sessionRow.GoogleSessionOnly && sessionRow.access_token == transient.access_token &&
+        !File.ReadAllText(google).Contains("session-test-") && File.ReadAllText(records) == previousStore,
+        "Session credentials escaped memory or replaced stored credentials");
+    var afterSession = new AccountManagerService(new TokenStorageService());
+    await afterSession.LoadAccountsAsync();
+    Check(afterSession.Accounts.Single(a => a.id == legacy.id) is { GoogleSessionOnly: false,
+        access_token: "fresh", refresh_token: "fresh-refresh", plan_type: "Pro" },
+        "Session login survived a restart or lost plan data");
+    Console.WriteLine("PASS session-only metadata, account isolation, no credential writes and restart");
+
     var cliManager = new CodexAccountManagerService(store);
     var row = new CodexAccount { email = "cli@example.invalid" };
     var cliProfile = Guid.NewGuid();
@@ -157,6 +235,25 @@ try
     await Cleanup().RemoveAsync(new(c.Provider, "other", profile, "legacy"), () => File.WriteAllTextAsync(codex, "[]"));
     Check(!Directory.Exists(codexHome) && !await HasToken("legacy") && !await HasToken("other") && !Pending(), "Last owner cleanup");
     Console.WriteLine("PASS account removal, aliases, CLI folders, legacy tokens, shared owners, write rollback, partial failure and retry");
+#if !WINDOWS
+    var vault = Microsoft.Maui.Storage.SecureStorage.Default;
+    const string protectionKey = "AIUsageMonitor.Protection.v2";
+    var originalKey = await vault.GetAsync(protectionKey);
+    Check(originalKey != null, "Account removal cleared the shared protection key");
+    await vault.SetAsync("unrelated", "preserve");
+    LocalAppData.Reset();
+    vault.BlockRemoval = true;
+    try { ProtectedSecret.RemoveKeyAfterReset(); throw new Exception("Ignored vault removal failure"); }
+    catch (IOException) { }
+    vault.BlockRemoval = false;
+    ProtectedSecret.RemoveKeyAfterReset();
+    ProtectedSecret.RemoveKeyAfterReset();
+    Check(await vault.GetAsync(protectionKey) == null && await vault.GetAsync("unrelated") == "preserve",
+        "Reset removed the wrong vault entries");
+    ProtectedSecret.Seal("new", "test");
+    Check(await vault.GetAsync(protectionKey) is { } nextKey && nextKey != originalKey, "Reset retained the cached key");
+    Console.WriteLine("PASS full reset, scoped vault deletion, retry, empty vault and fresh key");
+#endif
 }
 finally { LocalAppData.Reset(); }
 
@@ -174,16 +271,5 @@ namespace AIUsageMonitor.Services
         internal static string UserDataDirectory { get; } = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
         internal static string DataDirectory => Path.Combine(UserDataDirectory, "data");
         internal static string GetDataFilePath(string file, string? previous = null) => Path.Combine(DataDirectory, file);
-    }
-}
-namespace Microsoft.Maui.Storage
-{
-    internal sealed class SecureStorage
-    {
-        public static SecureStorage Default { get; } = new();
-        private readonly Dictionary<string, string> _vault = new();
-        public Task<string?> GetAsync(string key) => Task.FromResult(_vault.GetValueOrDefault(key));
-        public Task SetAsync(string key, string value) { _vault[key] = value; return Task.CompletedTask; }
-        public bool Remove(string key) => false;
     }
 }

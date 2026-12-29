@@ -20,12 +20,15 @@ internal sealed class WorkspaceHomeViewModel
 
     private readonly WorkspaceViewOptionsStore? _options;
 
-    internal WorkspaceHomeViewModel(WorkspaceAliases aliases)
+    internal ProviderRegistry Registry { get; }
+
+    internal WorkspaceHomeViewModel(WorkspaceAliases aliases, ProviderRegistry registry)
     {
+        Registry = registry;
         _aliases = aliases;
         if (DocumentationPreview.Enabled) return;
         _options = new(Path.Combine(AppDataPaths.DataDirectory, "workspace_view.json"));
-        var saved = _options.Load();
+        var saved = _options.Load(registry);
         ProviderFilter = saved.ProviderFilter;
         AttentionOnly = saved.AttentionOnly;
         PaidOnly = saved.PaidOnly;
@@ -136,7 +139,7 @@ internal sealed class WorkspaceHomeViewModel
                 row.IsExhausted || QuotaPolicy.HasLowQuota(row.Quotas))
             .Where(row => search.Length == 0 ||
                 row.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase) ||
-                row.Account.Provider.Label().Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                row.Account.Descriptor.Label.Contains(search, StringComparison.OrdinalIgnoreCase) ||
                 (!IsAnonymous && row.Account.DisplayName.Contains(search, StringComparison.CurrentCultureIgnoreCase)));
 
         var prioritized = rows.OrderBy(row => row.IsExhausted);
@@ -148,11 +151,11 @@ internal sealed class WorkspaceHomeViewModel
             3 => prioritized.ThenBy(row => NextReset(row, now)),
             4 => prioritized.ThenByDescending(row => row.Account.Tier)
                 .ThenBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase),
-            _ => prioritized.ThenBy(row => row.Account.Provider)
+            _ => prioritized.ThenBy(row => row.Account.Descriptor.Order)
         };
         return sorted.ThenBy(row => row.Account.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(row => row.Account.Id, StringComparer.Ordinal)
-            .ThenBy(row => row.Account.Provider)
+            .ThenBy(row => row.Account.Descriptor.Order)
             .ToArray();
     }
 

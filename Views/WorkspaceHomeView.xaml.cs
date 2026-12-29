@@ -226,7 +226,7 @@ public partial class WorkspaceHomeView : MainPageTabView
             if (target is null)
                 DismissCardMenu(restoreFocus: false);
             else
-                CardMenuRefresh.IsEnabled = !target.IsRefreshing;
+                CardMenuRefresh.IsEnabled = target.CanRefresh && !target.IsRefreshing;
         }
         EmptyAccounts.Text = LocalizationManager.Text(_viewModel.Accounts.Count == 0 ? "workspace.accounts_empty" : "workspace.no_results");
         EmptyAccounts.IsVisible = rows.Count == 0;
@@ -249,7 +249,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         {
             if (_detailTheme != current.Provider)
             {
-                var identity = WorkspaceProviderIdentity.For(current.Provider);
+                var identity = WorkspaceProviderIdentity.For(current.Descriptor);
                 DetailPanel.Background = new LinearGradientBrush
                 {
                     StartPoint = new Point(0, 0),
@@ -290,12 +290,13 @@ public partial class WorkspaceHomeView : MainPageTabView
             (!OperatingSystem.IsMacCatalyst() || DetailCreditsValue.Text != "—");
         DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
 #if MACCATALYST
-        AgyConnect.IsVisible = account?.Provider == AiProvider.Antigravity;
-        AgyMetadata.IsVisible = AgyConnect.IsVisible && !DetailCredits.IsVisible &&
-            BindingContext is MainPage owner && owner.Accounts.Any(a => a.id == account!.Id && string.IsNullOrEmpty(a.refresh_token) && string.IsNullOrEmpty(a.access_token));
-        if (AgyConnect.IsVisible)
-            AgyConnect.Text = LocalizationManager.Text(AntigravityProfiles.Current.IsLinked(account!.Id)
-                ? "workspace.agy_relink" : "workspace.agy_link");
+        AgyConnect.IsVisible = account?.Descriptor.Connection == ProviderConnection.Antigravity;
+        AgyMetadata.IsVisible = AgyConnect.IsVisible;
+        if (account is { Provider: AiProvider.Antigravity })
+        {
+            AgyMetadata.Text = LocalizationManager.Text(account.HasGoogleLogin ? "workspace.google_relink" : "workspace.google_link");
+            AgyConnect.Text = LocalizationManager.Text(account.AgyLinked ? "workspace.agy_relink" : "workspace.agy_link");
+        }
 #endif
         DetailNotice.IsVisible = account is not null &&
             (account.HasError || !string.IsNullOrWhiteSpace(account.Notice));
@@ -313,8 +314,9 @@ public partial class WorkspaceHomeView : MainPageTabView
 #if MACCATALYST
         if (_scrambledName != null) DetailName.IsVisible = true;
 #endif
-        CopyApiCredential.IsVisible = account?.CanCopyKey == true;
-        SetDetailRefreshEnabled(account is { IsRefreshing: false });
+        CopyApiCredential.IsVisible = account is { CanCopyKey: true, Descriptor.CanCopyKey: true };
+        RefreshSelectedAccount.IsVisible = account?.CanRefresh == true;
+        SetDetailRefreshEnabled(account is { IsRefreshing: false, CanRefresh: true });
         DeleteSelectedAccount.IsEnabled = account is not null;
         if (account is null)
         {
@@ -326,7 +328,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         if (account.ApiMetrics is { } api)
         {
-            var identity = WorkspaceProviderIdentity.For(account.Provider);
+            var identity = WorkspaceProviderIdentity.For(account.Descriptor);
             UpdateDetailMetric(0, api.Label, api.Value, null, identity.ShortArc);
             UpdateDetailMetric(1, api.SecondaryLabel, api.SecondaryValue, null, identity.LongArc);
 #if WINDOWS
@@ -355,7 +357,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (account.Provider == AiProvider.Antigravity)
         {
 #if MACCATALYST
-            if (quotas.Count == 0 && !AntigravityProfiles.Current.IsLinked(account.Id))
+            if (quotas.Count == 0 && !account.AgyLinked)
             {
                 SetDetailContent(0, "workspace.agy_instruction");
                 return;
@@ -369,8 +371,8 @@ public partial class WorkspaceHomeView : MainPageTabView
         for (int i = 0; i < visibleQuotas; i++)
         {
             var quota = quotas[i];
-            string scope = WorkspaceGaugeTile.ScopeLabel(quota);
-            string label = WorkspaceGaugeTile.RemainingLabel(quota);
+            string scope = QuotaDisplay.ScopeLabel(quota);
+            string label = QuotaDisplay.RemainingLabel(quota);
             var accent = WorkspaceGaugeTile.QuotaInk(quota, i);
             UpdateDetailMetric(i, scope, label, quota, accent);
         }
@@ -521,7 +523,7 @@ public partial class WorkspaceHomeView : MainPageTabView
     private void RenderAntigravityDetails(IReadOnlyList<ProviderQuota> quotas)
     {
         bool mac = OperatingSystem.IsMacCatalyst();
-        var identity = WorkspaceProviderIdentity.For(AiProvider.Antigravity);
+        var identity = WorkspaceProviderIdentity.For(_viewModel.Registry[AiProvider.Antigravity]);
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
         if (quotas.Count == 0 || !AntigravityDetailsScroll.IsVisible)
             SetDetailContent(0, "workspace.no_snapshot");
@@ -532,7 +534,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         {
             var accent = group.Key == "gemini" ? identity.ShortArc : identity.LongArc;
             var header = DetailRow(index++, static () => new Label());
-            header.Text = WorkspaceGaugeTile.ScopeLabel(group.First());
+            header.Text = QuotaDisplay.ScopeLabel(group.First());
             header.FontSize = mac ? 15 : 11;
             header.TextColor = accent;
             foreach (var quota in group)
@@ -540,9 +542,9 @@ public partial class WorkspaceHomeView : MainPageTabView
                 var row = DetailRow(index++, CreateQuotaRow);
                 var caption = (Label)row.Children[0];
                 var reset = (Label)row.Children[1];
-                caption.Text = $"{WorkspaceGaugeTile.WindowLabel(quota)} {WorkspaceGaugeTile.RemainingLabel(quota, windows: group)}".TrimEnd();
+                caption.Text = $"{QuotaDisplay.WindowLabel(quota)} {QuotaDisplay.RemainingLabel(quota, windows: group)}".TrimEnd();
                 caption.TextColor = accent;
-                reset.Text = mac && quota.Disabled ? WorkspaceGaugeTile.DisabledWindowLabel(quota, group)
+                reset.Text = mac && quota.Disabled ? QuotaDisplay.DisabledWindowLabel(quota, group)
                     : mac && quota.Limit <= 0 ? LocalizationManager.Text("workspace.missing_window_mac")
                     : quota.ResetsAt?.ToLocalTime().ToString("g", culture) ?? "—";
                 reset.TextColor = AppPalette.Get("TextSecondary");
@@ -733,7 +735,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private async void OnCopyApiCredentialClicked(object? sender, EventArgs e)
     {
-        if (SelectedAccount() is not { Provider: AiProvider.OpenAiApi or AiProvider.GeminiApi } account ||
+        if (SelectedAccount() is not { CanCopyKey: true, Descriptor.CanCopyKey: true } account ||
             BindingContext is not MainPage page)
             return;
 
@@ -765,7 +767,11 @@ public partial class WorkspaceHomeView : MainPageTabView
         (BindingContext as MainPage)?.DismissAccountMenu(restoreFocus: false);
         DismissViewOptions(restoreFocus: false);
         _cardMenuAccount = key;
-        CardMenuRefresh.IsEnabled = !account.IsRefreshing;
+        CardMenuRefresh.IsVisible = CardMenuDivider.IsVisible = account.CanRefresh;
+        CardMenuRefresh.IsEnabled = account.CanRefresh && !account.IsRefreshing;
+        CardMenu.HeightRequest = account.CanRefresh ? 77 : 39;
+        Grid.SetRowSpan(CardMenuDelete, account.CanRefresh ? 1 : 3);
+        Grid.SetRow(CardMenuDelete, account.CanRefresh ? 2 : 0);
         const double inset = 4;
         var x = Math.Clamp(point.X, inset, Math.Max(inset, WorkspaceViewport.Width - CardMenu.WidthRequest - inset));
         var y = point.Y + CardMenu.HeightRequest + inset > WorkspaceViewport.Height
@@ -776,6 +782,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         CardMenu.Reveal();
         if (CardMenuRefresh.IsEnabled)
             CardMenuRefresh.Focus();
+        else if (!account.CanRefresh) CardMenuDelete.Focus();
     }
 
     private void OnCardMenuBackdropTapped(object? sender, TappedEventArgs e) => DismissCardMenu();

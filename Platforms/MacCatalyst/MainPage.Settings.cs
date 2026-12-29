@@ -33,15 +33,14 @@ public partial class MainPage
 
         void Prepare()
         {
-            if (_isShuttingDown || !IsLoaded || Handler?.MauiContext is not { } context ||
+            if (_refresh.Stopping || !IsLoaded || Handler?.MauiContext is not { } context ||
                 _tabContentCache.GetValueOrDefault("Settings")?.Parent is not null) return;
             if (_menuOnly)
             {
                 _deferredSettingsPreparation = Prepare;
                 return;
             }
-            if (Environment.TickCount64 - _lastMacInput < 100 || _loginCts != null ||
-                _isBrowserLoginPromptOpen || AccountMenuOverlay.IsVisible)
+            if (Environment.TickCount64 - _lastMacInput < 100 || _refresh.Operations.Busy || AccountMenuOverlay.IsVisible)
             {
                 Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(100), Prepare);
                 return;

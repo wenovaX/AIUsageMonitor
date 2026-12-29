@@ -9,10 +9,9 @@ namespace AIUsageMonitor.Views;
 
 internal sealed partial class WorkspaceGaugeTile
 {
-    private readonly record struct MacMark(int Step, float Strength, float? Pulse, string? Label, RefillCue Cue, bool Moving);
     private readonly RefillRow?[] _refillRows = new RefillRow?[CardMetrics.Rows];
     private CALayer? _refillMarks;
-    private (int Count, MacMark First, MacMark Second, CGRect Bounds, Color Ink, bool Motion) _refillState;
+    private (int Count, RefillMark First, RefillMark Second, CGRect Bounds, Color Ink, bool Motion) _refillState;
 
     private sealed class RefillRow(double phase) : IDisposable
     {
@@ -22,7 +21,7 @@ internal sealed partial class WorkspaceGaugeTile
             FillColor = null, LineCap = CAShapeLayer.CapRound, LineDashPattern = [3, 5]
         };
         internal CAShapeLayer? Digits;
-        internal (string Label, RefillCue Cue, bool Motion, float Clearance) Style;
+        internal (string Label, RefillCue Cue, bool Glow, bool Motion, float Clearance) Style;
         internal double DriftDuration;
         private double _started, _cycle;
 
@@ -66,21 +65,23 @@ internal sealed partial class WorkspaceGaugeTile
         }
 
         // Quantize separately so a long window can brighten even when its tip barely moves.
-        MacMark Mark(int index)
+        RefillMark Mark(int index)
         {
             if (index >= _frame.Meters.Length) return default;
-            var quota = _quotas[index];
-            // Round up so even the final minute of a monthly window retains its readout.
-            int step = (int)MathF.Ceiling(ProviderQuotaSummary.RemainingRefillFraction(quota, now) * 1000);
-            var pulse = ProviderQuotaSummary.RefillPulseProgress(quota, now);
-            return new(step, ProviderQuotaSummary.RefillStrength(quota), pulse is float value ? MathF.Round(value, 2) : null,
-                ProviderQuotaSummary.RefillLabel(quota, now), RefillCue.For(quota.ResetsAt - now).KeyframeCue,
-                pulse.HasValue || quota.Used >= quota.Limit * .5);
+            var mark = RefillMark.For(_quotas[index], now);
+            if (!mark.Visible) return default;
+            return mark with
+            {
+                // Round up so even the final minute of a monthly window retains its readout.
+                Fraction = MathF.Ceiling(mark.Fraction * 1000) / 1000f,
+                Pulse = mark.Pulse is float value ? MathF.Round(value, 2) : null,
+                Cue = mark.Cue.KeyframeCue
+            };
         }
 
         var first = Mark(0);
         var second = Mark(1);
-        if (first.Step == 0 && second.Step == 0)
+        if (!first.Visible && !second.Visible)
         {
             ClearRefillMarks();
             return;
@@ -107,12 +108,12 @@ internal sealed partial class WorkspaceGaugeTile
         }
         finally { CATransaction.Commit(); }
 
-        PointF? UpdateRow(int index, MacMark mark, PointF? inner)
+        PointF? UpdateRow(int index, RefillMark mark, PointF? inner)
         {
             int track = _frame.Meters.Length - 1 - index;
             Span<PointF> points = stackalloc PointF[WorkspaceGaugeDrawable.MaxPoints];
-            int count = mark.Step == 0 || mark.Label == null ? 0 :
-                WorkspaceGaugeDrawable.Trace(points, (float)bounds.Width, (float)bounds.Height, track, mark.Step / 1000f);
+            int count = !mark.Visible ? 0 :
+                WorkspaceGaugeDrawable.Trace(points, (float)bounds.Width, (float)bounds.Height, track, mark.Fraction);
             var row = _refillRows[index];
             if (count == 0)
             {
@@ -122,7 +123,7 @@ internal sealed partial class WorkspaceGaugeTile
             }
 
             var previous = index == 0 ? _refillState.First : _refillState.Second;
-            bool geometryChanged = row == null || previous.Step != mark.Step ||
+            bool geometryChanged = row == null || previous.Fraction != mark.Fraction ||
                 bounds != _refillState.Bounds || _refillState.Count != _frame.Meters.Length;
             if (row == null)
             {
@@ -132,6 +133,7 @@ internal sealed partial class WorkspaceGaugeTile
                 else _refillMarks!.AddSublayer(row.Root);
             }
             var line = row.Trail;
+            line.Hidden = !mark.HasGlow;
             if (geometryChanged)
             {
                 row.Root.Frame = line.Frame = bounds;
@@ -144,7 +146,7 @@ internal sealed partial class WorkspaceGaugeTile
             line.StrokeColor = ink.ToPlatform().CGColor;
             line.LineWidth = 1f + mark.Strength * (.8f + .45f * intensity);
             line.Opacity = mark.Strength * (.82f + .18f * intensity);
-            double duration = motion && mark.Moving && mark.Strength > 0 ?
+            double duration = motion && mark.Moving && mark.HasGlow ?
                 (mark.Pulse.HasValue ? CardMotion.FastDrift : CardMotion.Drift) + 1.6 * (1 - mark.Strength) : 0;
             if (row.DriftDuration != duration)
             {
@@ -164,14 +166,16 @@ internal sealed partial class WorkspaceGaugeTile
 
             var center = RefillDisplay.Center(points[count - 1], mark.Label!.Length, (float)bounds.Width, track, inner);
             // Beyond the maximum bloom radius, clearance no longer changes the artwork.
-            var style = (mark.Label, mark.Cue, motion, Math.Min(48f, RefillDisplay.TextClearance(center)));
+            bool animate = motion && mark.HasGlow;
+            float clearance = mark.HasGlow ? Math.Min(48f, RefillDisplay.TextClearance(center)) : 0;
+            var style = (mark.Label, mark.Cue, mark.HasGlow, animate, clearance);
             if (row.Digits == null || row.Style != style)
             {
                 row.Digits?.RemoveFromSuperLayer();
                 row.Digits?.Dispose();
                 row.Style = style;
-                row.Digits = Countdown(row.Root, center, mark.Label, mark.Cue, motion ? mark.Cue.Cycle : null,
-                    row.Phase(motion ? mark.Cue.Cycle : 0));
+                row.Digits = Countdown(row.Root, center, mark, animate ? mark.Cue.Cycle : null,
+                    row.Phase(animate ? mark.Cue.Cycle : 0));
             }
             else row.Digits.Position = new CGPoint(center.X, center.Y);
             return center;
@@ -222,13 +226,13 @@ internal sealed partial class WorkspaceGaugeTile
         Segment(.023, 2 * cue.HeadRadius, ink);
     }
 
-    private static CAShapeLayer Countdown(CALayer marks, PointF center, string label, RefillCue cue, double? cycle, double phase)
+    private static CAShapeLayer Countdown(CALayer marks, PointF center, RefillMark mark, double? cycle, double phase)
     {
-        float light = cue.Light;
+        var label = mark.Label!;
+        var cue = mark.Cue;
         const float scale = RefillDisplay.Scale;
         float half = RefillDisplay.HalfWidth(label.Length);
         var ink = AppPalette.Get(cue.DigitRole).ToPlatform();
-        var glow = AppPalette.Get(cue.GlowRole).ToPlatform();
         using var digits = RefillDisplay.Create(label);
         var backdrop = new CAShapeLayer
         {
@@ -240,6 +244,21 @@ internal sealed partial class WorkspaceGaugeTile
             StrokeColor = AppPalette.Get("Canvas").ToPlatform().CGColor
         };
         marks.AddSublayer(backdrop);
+        using var face = new CAShapeLayer
+        {
+            Bounds = backdrop.Bounds, Position = CGPoint.Empty,
+            Path = digits, FillColor = null, LineWidth = RefillDisplay.CoreWidth,
+            LineCap = CAShapeLayer.CapRound, LineJoin = CAShapeLayer.JoinRound,
+            StrokeColor = ink.CGColor
+        };
+        if (!mark.HasGlow)
+        {
+            backdrop.AddSublayer(face);
+            return backdrop;
+        }
+
+        var glow = AppPalette.Get(cue.GlowRole).ToPlatform();
+        float light = cue.Light;
         float bloom = RefillDisplay.Bloom(light, AppPalette.IsLight);
         float rx = .8f * half + 12 + 6 * light;
         float ry = 11 + 5 * light;
@@ -270,14 +289,10 @@ internal sealed partial class WorkspaceGaugeTile
             StrokeColor = backdrop.StrokeColor, Opacity = .45f
         };
         backdrop.AddSublayer(edge);
-        using var face = new CAShapeLayer
-        {
-            Bounds = backdrop.Bounds, Position = CGPoint.Empty,
-            Path = digits, FillColor = null, LineWidth = RefillDisplay.CoreWidth,
-            LineCap = CAShapeLayer.CapRound, LineJoin = CAShapeLayer.JoinRound,
-            StrokeColor = ink.CGColor, ShadowColor = glow.CGColor,
-            ShadowRadius = 1.4f, ShadowOpacity = bloom, ShadowOffset = CGSize.Empty
-        };
+        face.ShadowColor = glow.CGColor;
+        face.ShadowRadius = 1.4f;
+        face.ShadowOpacity = bloom;
+        face.ShadowOffset = CGSize.Empty;
         backdrop.AddSublayer(face);
         if (cycle is double duration)
         {

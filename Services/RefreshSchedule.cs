@@ -8,6 +8,13 @@ internal sealed class RefreshSchedule(Func<Task> refresh, Func<TimeSpan, Cancell
     private CancellationTokenSource? _timer;
     private TimeSpan? _interval;
     private Task _pass = Task.CompletedTask;
+    private Task _loop = Task.CompletedTask;
+
+    internal Task StopAsync()
+    {
+        Set(null);
+        return Task.WhenAll(_loop, _pass);
+    }
 
     internal void Set(TimeSpan? interval, bool immediate = false)
     {
@@ -18,7 +25,7 @@ internal sealed class RefreshSchedule(Func<Task> refresh, Func<TimeSpan, Cancell
         _timer = null;
         if (interval is not { } period) return;
         _timer = new CancellationTokenSource();
-        _ = RunAsync(period, immediate, _timer.Token);
+        _loop = RunAsync(period, immediate, _timer.Token);
     }
 
     private async Task RefreshOnceAsync()

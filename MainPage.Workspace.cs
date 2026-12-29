@@ -7,6 +7,7 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
+    private readonly AccountDirectory _directory;
     private readonly ProviderSnapshots _providerSnapshots = new();
     private Button? _accountMenuButton;
     private bool _workspaceUpdatePending;
@@ -15,7 +16,7 @@ public partial class MainPage
 #if MACCATALYST
         !_menuOnly &&
 #endif
-        !_isShuttingDown && CurrentTab == "Workspace";
+        !_refresh.Stopping && CurrentTab == "Workspace";
 
     internal void OnAccountMenuClicked(object? sender, EventArgs e)
     {
@@ -44,24 +45,14 @@ public partial class MainPage
         AddAccountMenuItem.Focus();
     }
 
-    private IRefreshableAccount? FindWorkspaceAccount(AiProvider provider, string accountId) => provider switch
-    {
-        AiProvider.Antigravity => Accounts.FirstOrDefault(item => item.id == accountId),
-        AiProvider.Codex => CodexAccounts.FirstOrDefault(item => item.id == accountId),
-        AiProvider.OpenAiApi or AiProvider.GeminiApi => _apiProjects.Accounts.FirstOrDefault(
-            item => item.Provider == provider && item.id == accountId),
-        _ => null
-    };
-
     internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId) =>
-        FindWorkspaceAccount(provider, accountId) is { } account
-            ? RefreshStoredAccountAsync(provider, account, RefreshPriority.Manual, reuseServer: OperatingSystem.IsMacCatalyst())
+        _directory.Find(provider, accountId) is { } account
+            ? _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, reuseServer: OperatingSystem.IsMacCatalyst())
             : Task.CompletedTask;
 
     internal async Task CopyApiProjectKeyAsync(AiProvider provider, string accountId)
     {
-        var account = _apiProjects.Accounts.FirstOrDefault(item => item.Provider == provider && item.id == accountId);
-        if (account is null)
+        if (_directory.Find(provider, accountId) is not ApiProjectAccount account)
             return;
 
         try
@@ -92,26 +83,38 @@ public partial class MainPage
         }
     }
 
-    internal Task DeleteWorkspaceAccountAsync(AiProvider provider, string accountId) => provider switch
+    internal async Task DeleteWorkspaceAccountAsync(AiProvider provider, string accountId)
     {
-        AiProvider.Codex => ConfirmRemoveCodexAccountAsync(accountId),
-        AiProvider.OpenAiApi or AiProvider.GeminiApi => RemoveApiProjectAsync(provider, accountId),
-        AiProvider.Antigravity => RemoveAccountWithConfirmationAsync(
-            accountId,
-            Accounts,
-            account => account.id,
-            account => account.DisplayName,
-            account => account.DisplayEmail,
-            AiProvider.Antigravity,
-            id => RemoveLocalAccountAsync(new(AiProvider.Antigravity, id),
-                () => _accountManager.RemoveAccountEntryAsync(id)),
-            UpdateDisplayIndices),
-        _ => Task.CompletedTask
-    };
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null || _directory.Find(provider, accountId) is not { } account) return;
+        var snapshot = ReadProviderAccounts().FirstOrDefault(a => a.Provider == provider && a.Id == accountId);
+        if (snapshot == null) return;
+        string label = snapshot.DisplayName;
+        if (!IsAnonymousMode)
+        {
+            if (snapshot.ApiMetrics != null)
+                label = _workspaceHomeViewModel.ReadAlias(snapshot) ??
+                    (provider == AiProvider.GeminiApi && snapshot.Email == null
+                        ? $"{label} #{_actions.ProjectNumber(account)}" : label);
+            else if (!string.IsNullOrWhiteSpace(snapshot.Email))
+                label += $"\n{snapshot.Email}";
+        }
+        var title = LocalizationManager.Text("account.remove.confirm_title");
+        if (!await DisplayAlertAsync(title,
+            LocalizationManager.Format("account.remove.confirm_message", snapshot.Descriptor.Label, label),
+            LocalizationManager.Text("common.yes"), LocalizationManager.Text("common.no"))) return;
+
+        var result = await _actions.RemoveAsync(request, provider, account, _workspaceHomeViewModel.RemoveAlias);
+        if (_refresh.Stopping || result == null) return;
+        if (provider == AiProvider.Antigravity) UpdateDisplayIndices();
+        if (provider == AiProvider.Codex) UpdateCodexDisplayIndices();
+        NotifyStatsChanged();
+        await ShowOperationErrorAsync(result, result.ErrorKey == "api_projects.save_error" ? provider.Label() : title);
+    }
 
     internal async Task ShowWorkspaceAccountNoticeAsync(ProviderAccount snapshot)
     {
-        if (FindWorkspaceAccount(snapshot.Provider, snapshot.Id) is not { } account)
+        if (_directory.Find(snapshot.Provider, snapshot.Id) is not { } account)
             return;
 
         if (account is ApiProjectAccount)
@@ -139,17 +142,8 @@ public partial class MainPage
         return true;
     }
 
-    private IReadOnlyList<ProviderAccount> ReadProviderAccounts() =>
-        DocumentationPreview.Enabled ? DocumentationPreview.Accounts : ReadStoredProviders();
-
-    private IReadOnlyList<ProviderAccount> ReadStoredProviders()
-    {
-#if MACCATALYST
-        return _providerSnapshots.Read(Accounts, CodexAccounts, IsAnonymousMode);
-#else
-        return _providerSnapshots.Read(Accounts, CodexAccounts, IsAnonymousMode, _apiProjects.Accounts);
-#endif
-    }
+    internal IReadOnlyList<ProviderAccount> ReadProviderAccounts() =>
+        DocumentationPreview.Enabled ? DocumentationPreview.Accounts : _providerSnapshots.Read(_directory, IsAnonymousMode);
 
     private void OnWorkspaceNavigationClicked(object? sender, EventArgs e)
     {
@@ -169,8 +163,36 @@ public partial class MainPage
         }
     }
 
+    private bool _choicesCreated;
+
+    private void CreateProviderChoices()
+    {
+        var styles = AddAccountChoices.Resources;
+        foreach (var item in _directory.Registry.AddOptions)
+        {
+            if (item.Id == item.Group)
+            {
+                var heading = new Label { Text = item.Heading, Style = (Style)styles["AccountServiceHeading"] };
+                heading.SetDynamicResource(Label.TextColorProperty, item.AccentKey);
+                var band = new Border { Content = heading, Style = (Style)styles["AccountServiceBand"] };
+                band.SetDynamicResource(BackgroundColorProperty, item.TagKey);
+                AddAccountChoices.Children.Add(band);
+            }
+            var button = new WorkspaceMenuButton
+            {
+                Text = item.AddTextKey is { } key ? LocalizationManager.Text(key) : item.Label,
+                CommandParameter = item.Id,
+                Style = (Style)styles["AccountServiceOption"]
+            };
+            button.Clicked += OnConnectAccountClicked;
+            AddAccountChoices.Children.Add(button);
+        }
+        _choicesCreated = true;
+    }
+
     private void OnAddAccountMenuClicked(object? sender, EventArgs e)
     {
+        if (!_choicesCreated) CreateProviderChoices();
         AccountMenuActions.IsVisible = false;
         AddAccountChoices.IsVisible = true;
         AccountMenuPopup.Reveal(fromRight: true);
@@ -187,23 +209,33 @@ public partial class MainPage
 
     private async void OnConnectAccountClicked(object? sender, EventArgs e)
     {
-        if (sender is not Button { CommandParameter: AiProvider provider } || !ProviderAvailability.Supports(provider) || !DismissAccountMenu())
+        if (sender is not Button { CommandParameter: AiProvider provider } || !_directory.Registry.Supports(provider) || !DismissAccountMenu())
             return;
 
-        switch (provider)
+        switch (_directory.Registry[provider].Connection)
         {
-            case AiProvider.Antigravity:
+            case ProviderConnection.Antigravity:
 #if MACCATALYST
                 await ConnectAgyAsync();
 #else
                 await LoginWithGoogleAsync();
 #endif
                 break;
-            case AiProvider.Codex:
+            case ProviderConnection.CodexCli:
                 await LoginViaCodexCliAsync();
                 break;
-            case AiProvider.OpenAiApi or AiProvider.GeminiApi:
+            case ProviderConnection.ApiProject:
                 await ConnectApiProjectAsync(provider);
+                break;
+            case ProviderConnection.Observation:
+                using (var request = _refresh.Operations.TryBegin())
+                {
+                    if (request == null) return;
+                    var result = await request.AddObservedAsync(provider);
+                    if (_refresh.Stopping || result == null) return;
+                    RenderWorkspaceOverview();
+                    await ShowOperationErrorAsync(result, _directory.Registry[provider].Label);
+                }
                 break;
         }
     }
@@ -226,7 +258,7 @@ public partial class MainPage
         }
 
         if (_workspaceUpdatePending || !CanRenderWorkspace ||
-            (!_accountsLoaded && !DocumentationPreview.Enabled))
+            (!_refresh.Loaded && !DocumentationPreview.Enabled))
             return;
 
         _workspaceUpdatePending = true;
@@ -243,7 +275,7 @@ public partial class MainPage
         if (CanRenderWorkspace &&
             TabContentHost?.Content is WorkspaceHomeView home)
         {
-            home.SetOffline(_refreshCoordinator.IsOffline);
+            home.SetOffline(_refresh.IsOffline);
             home.UpdateOverview(ReadProviderAccounts(), IsAnonymousMode);
         }
     }

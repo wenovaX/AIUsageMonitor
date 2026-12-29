@@ -4,22 +4,7 @@ namespace AIUsageMonitor.Views;
 
 internal sealed record WorkspaceProviderIdentity(string Mark, string AccentKey, Color ShortArc, Color LongArc, Color DrawerTint)
 {
-    public static WorkspaceProviderIdentity For(AiProvider provider)
-    {
-        var (mark, prefix) = provider switch
-        {
-            AiProvider.Antigravity => ("✦", "Antigravity"),
-            AiProvider.Codex => (">_", "Codex"),
-            AiProvider.OpenAiApi => ("◇", "Codex"),
-            AiProvider.GeminiApi => ("✧", "Antigravity"),
-            _ => ("•", "")
-        };
-        if (prefix.Length == 0)
-            return new(mark, "TextSecondary", AppPalette.Get("TextSecondary"),
-                AppPalette.Get("Warning"), AppPalette.Get("DrawerStart"));
-
-        var accent = prefix + "Accent";
-        return new(mark, accent, AppPalette.Get(accent),
-            AppPalette.Get(prefix + "Secondary"), AppPalette.Get(prefix + "Drawer"));
-    }
+    internal static WorkspaceProviderIdentity For(ProviderDescriptor item) =>
+        new(item.Mark, item.AccentKey, AppPalette.Get(item.AccentKey),
+            AppPalette.Get(item.SecondaryKey), AppPalette.Get(item.DrawerKey));
 }

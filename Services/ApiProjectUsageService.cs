@@ -5,35 +5,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using AIUsageMonitor.Localization;
-using AIUsageMonitor.Models;
 #if WINDOWS
 using Windows.Security.Cryptography;
 using Windows.Security.Cryptography.DataProtection;
 #endif
 
 namespace AIUsageMonitor.Services;
-
-internal sealed record ApiCardMetrics(string Label, string Value, string SecondaryLabel, string SecondaryValue,
-    string? CardLabel = null);
-internal sealed record ApiUsageSnapshot(decimal? Cost, string? Currency, long? Requests,
-    Dictionary<string, long>? Models = null, bool Partial = false, string[]? GeminiModels = null);
-
-internal sealed class ApiProjectAccount : IRefreshableAccount
-{
-    public string id { get; init; } = Guid.NewGuid().ToString("N");
-    public AiProvider Provider { get; init; }
-    public string ProjectId { get; init; } = "";
-    public string? GeminiKeyFingerprint { get; init; }
-    public string ProtectedCredential { get; set; } = "";
-    public ApiUsageSnapshot? Snapshot { get; set; }
-    public DateTime? last_updated { get; set; }
-    [JsonIgnore] public bool IsRefreshing { get; set; }
-    [JsonIgnore] public bool IsRefreshQueued { get; set; }
-    [JsonIgnore] public bool HasError { get; set; }
-    [JsonIgnore] public string LastErrorMessage { get; set; } = "";
-}
 
 internal sealed class ApiProjectUsageService
 {
@@ -56,6 +34,38 @@ internal sealed class ApiProjectUsageService
     {
         await _writeLock.WaitAsync();
         try { await JsonFileUtility.WriteAsync(_path, Accounts.ToArray()); }
+        finally { _writeLock.Release(); }
+    }
+
+    // Stage the new list under the same lock as refresh saves. Failed writes
+    // leave the live order, references and credentials untouched.
+    internal async Task CommitAsync(ApiProjectAccount account, string? credential)
+    {
+        await _writeLock.WaitAsync();
+        try
+        {
+            int index = Accounts.IndexOf(account);
+            var rows = Accounts.ToList();
+            if (credential == null) rows.RemoveAt(index);
+            else
+            {
+                var staged = new ApiProjectAccount
+                {
+                    id = account.id, Provider = account.Provider, ProjectId = account.ProjectId,
+                    GeminiKeyFingerprint = account.GeminiKeyFingerprint, ProtectedCredential = credential,
+                    Snapshot = account.Snapshot, last_updated = account.last_updated
+                };
+                if (index < 0) rows.Add(staged);
+                else rows[index] = staged;
+            }
+            await JsonFileUtility.WriteAsync(_path, rows.ToArray());
+            if (credential == null) Accounts.RemoveAt(index);
+            else
+            {
+                account.ProtectedCredential = credential;
+                if (index < 0) Accounts.Add(account);
+            }
+        }
         finally { _writeLock.Release(); }
     }
 

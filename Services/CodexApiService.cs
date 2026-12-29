@@ -10,7 +10,11 @@ internal partial class CodexUsageJson : JsonSerializerContext;
 public class CodexApiService
 {
 	private const string UsageEndpoint = "https://chatgpt.com/backend-api/wham/usage";
-	private readonly HttpClient _httpClient = new();
+	private readonly HttpClient _httpClient;
+
+	public CodexApiService() : this(new HttpClient()) { }
+
+	internal CodexApiService(HttpClient client) => _httpClient = client;
 
 	public class CodexUsageResponse
 	{
@@ -88,7 +92,7 @@ public class CodexApiService
 	/// </summary>
 	public async Task<CodexUsageResponse?> FetchUsageAsync(string accessToken, string? accountId = null, CancellationToken cancellationToken = default)
 	{
-		var request = new HttpRequestMessage(HttpMethod.Get, UsageEndpoint);
+		using var request = new HttpRequestMessage(HttpMethod.Get, UsageEndpoint);
 		request.Headers.Add("Authorization", $"Bearer {accessToken}");
 		request.Headers.Add("User-Agent", "AIUsageMonitor");
 		request.Headers.Add("Accept", "application/json");

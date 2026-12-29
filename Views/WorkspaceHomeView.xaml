@@ -44,7 +44,7 @@
                             Padding="0" FontSize="22" Style="{StaticResource WorkspaceToolbarButtonStyle}"
                             HeightRequest="{OnPlatform Default=35, MacCatalyst=37}"
                             SemanticProperties.Description="{loc:Loc Key=dashboard.refresh_all_tooltip}"
-                            ToolTipProperties.Text="{loc:Loc Key=dashboard.refresh_all_tooltip}" />
+                            ToolTipProperties.Text="{loc:Loc Key=workspace.refresh_shortcut}" />
                     <ActivityIndicator x:Name="RefreshBusy" Color="{DynamicResource Accent}" IsVisible="False"
                                        WidthRequest="18" HeightRequest="18" InputTransparent="True" />
                 </Grid>
@@ -119,6 +119,10 @@
                             <HorizontalStackLayout Grid.Column="1" Spacing="2" VerticalOptions="Center">
                                 <Label x:Name="DetailSubscription" FontSize="{StaticResource CaptionSize}" FontAttributes="Bold"
                                        VerticalOptions="Center" IsVisible="False" Margin="0,0,8,0" MaxLines="1" />
+                                <Button x:Name="AgyMetadata" IsVisible="False" Style="{StaticResource QuietButtonStyle}"
+                                        Padding="9,0" FontSize="14" HeightRequest="32" MinimumHeightRequest="0"
+                                        ToolTipProperties.Text="{loc:Loc Key=workspace.agy_metadata}"
+                                        TextColor="{DynamicResource Accent}" />
                                 <Button x:Name="AgyConnect" IsVisible="False" Style="{StaticResource QuietButtonStyle}"
                                         Padding="9,0" FontSize="14" HeightRequest="32" MinimumHeightRequest="0"
                                         TextColor="{DynamicResource Accent}" />
@@ -146,9 +150,6 @@
                             <Grid x:Name="DetailSummary" RowDefinitions="{OnPlatform Default='16,18,18', MacCatalyst='Auto,Auto,Auto'}" RowSpacing="{OnPlatform Default=0, MacCatalyst=5}" VerticalOptions="Center">
                                 <Label x:Name="DetailEmail" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextSecondary}"
                                        MaxLines="{OnPlatform Default=1, MacCatalyst=2}" LineBreakMode="{OnPlatform Default=TailTruncation, MacCatalyst=CharacterWrap}" IsVisible="False" VerticalOptions="Center" />
-                                <Button x:Name="AgyMetadata" Grid.Row="1" IsVisible="False" HorizontalOptions="Start"
-                                        Text="{loc:Loc Key=workspace.agy_metadata}" Style="{StaticResource QuietButtonStyle}"
-                                        Padding="0" HeightRequest="26" MinimumHeightRequest="0" FontSize="13" TextColor="{DynamicResource Accent}" />
                                 <HorizontalStackLayout x:Name="DetailCredits" Grid.Row="1" IsVisible="False" Spacing="6" VerticalOptions="Center">
                                     <Label Text="{loc:Loc Key=workspace.credits}" FontSize="{StaticResource FinePrintSize}" TextColor="{DynamicResource TextMuted}" VerticalOptions="Center" />
                                     <Label x:Name="DetailCreditsValue" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
@@ -181,7 +182,7 @@
                         <views:WorkspaceMenuButton x:Name="CardMenuRefresh" Text="{loc:Loc Key=workspace.refresh_account}"
                                                    Clicked="OnCardMenuRefreshClicked" Style="{StaticResource QuietButtonStyle}"
                                                    FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
-                        <BoxView Grid.Row="1" Margin="8,0" Color="{DynamicResource Outline}" InputTransparent="True" />
+                        <BoxView x:Name="CardMenuDivider" Grid.Row="1" Margin="8,0" Color="{DynamicResource Outline}" InputTransparent="True" />
                         <views:WorkspaceMenuButton x:Name="CardMenuDelete" Grid.Row="2" Text="{loc:Loc Key=common.remove_account}"
                                                    Clicked="OnCardMenuDeleteClicked" Style="{StaticResource QuietButtonStyle}"
                                                    TextColor="{DynamicResource Danger}" FontSize="{StaticResource SupportingTextSize}"

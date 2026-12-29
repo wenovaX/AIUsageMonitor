@@ -12,7 +12,7 @@ internal sealed class WorkspaceViewOptionsStore(string path)
 {
     internal Task PendingSave { get; private set; } = Task.CompletedTask;
 
-    internal WorkspaceViewOptions Load()
+    internal WorkspaceViewOptions Load(ProviderRegistry? registry = null)
     {
         try
         {
@@ -20,7 +20,7 @@ internal sealed class WorkspaceViewOptionsStore(string path)
             var options = JsonFileUtility.Read<WorkspaceViewOptions>(path) ?? new();
             return options with
             {
-                ProviderFilter = options.ProviderFilter is { } provider && ProviderAvailability.Supports(provider)
+                ProviderFilter = options.ProviderFilter is { } provider && (registry ?? ProviderRegistry.Default).Supports(provider)
                     ? provider : null,
                 SortIndex = options.SortIndex is >= 0 and <= 4 ? options.SortIndex : 0
             };

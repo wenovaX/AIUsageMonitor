@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AIUsageMonitor.Models;
 using AIUsageMonitor.Services;
 using AIUsageMonitor.Views;
 
@@ -52,6 +53,8 @@ foreach (var invalid in new[] { login + login, login.Replace("test@example.com",
 Check(!AntigravityCliStatus.MatchesAccount(login, "other@example.com"), "Account isolation");
 Check(!AntigravityCliStatus.MatchesAccount(null, "test@example.com"), "Signed out");
 
+await GoogleMetadataTests.RunAsync();
+
 var clock = DateTimeOffset.UtcNow;
 var empty = new ProviderQuota("gemini", 100, 100, clock.AddHours(3),
     WindowDurationSeconds: QuotaWindows.FiveHourWindow);
@@ -102,11 +105,31 @@ foreach (int used in new[] { 10, 50, 80, 99, 100 })
     previousStrength = strength;
 }
 Check(previousStrength == 1 && ProviderQuotaSummary.RefillStrength(empty with { Used = 0 }) == 0, "Refill extremes");
-foreach (var skip in new[] { empty with { Used = 0 }, empty with { Disabled = true }, empty with { Limit = 0 },
+foreach (var (duration, expected) in new[] { (QuotaWindows.FiveHourWindow, "5h"), (QuotaWindows.WeeklyWindow, "7d"), (2592000, "30d") })
+{
+    var full = empty with { Used = 0, WindowDurationSeconds = duration, ResetsAt = clock.AddSeconds(duration) };
+    var start = RefillMark.For(full, clock);
+    Check(start.Visible && start.Fraction == 1 && start.Label == expected && !start.HasGlow && !start.HasTrail,
+        $"Full quota shows a plain {expected} countdown");
+    var lastMinute = clock.AddSeconds(duration - 30);
+    var plain = RefillMark.For(full, lastMinute);
+    var active = RefillMark.For(full with { Used = 50 }, lastMinute);
+    Check(plain.Visible && plain.Label == "1m" && plain.Pulse == null && !plain.HasGlow && !plain.HasTrail && !plain.Moving,
+        "No effects even just before full quota resets");
+    Check(active.Label == plain.Label && active.Fraction == plain.Fraction && active.HasGlow && active.Drift &&
+        RefillMark.For(full, lastMinute) == plain, "Only effects change when usage changes");
+    Check(!RefillMark.For(full, clock.AddSeconds(duration)).Visible, "Full quota countdown expires");
+}
+var mixedMarks = new[] { RefillMark.For(empty with { Used = 0 }, clock),
+    RefillMark.For(empty with { WindowDurationSeconds = QuotaWindows.WeeklyWindow, ResetsAt = clock.AddDays(2) }, clock) };
+Check(mixedMarks[0].Label == "3h" && !mixedMarks[0].HasGlow && mixedMarks[1].Label == "2d" &&
+    mixedMarks[1].HasGlow && mixedMarks[1].HasTrail, "Independent effects for full 5h and depleted weekly quotas");
+Console.WriteLine("PASS full and mixed quota countdowns");
+foreach (var skip in new[] { empty with { Used = -1 }, empty with { Disabled = true }, empty with { Limit = 0 },
     empty with { ResetsAt = null }, empty with { ResetsAt = clock }, empty with { ResetsAt = clock.AddHours(6) },
     empty with { WindowDurationSeconds = null }, empty with { WindowDurationSeconds = 0 } })
     Check(ProviderQuotaSummary.RemainingRefillFraction(skip, clock) == 0 &&
-        ProviderQuotaSummary.RefillLabel(skip, clock) == null, "No misleading refill mark");
+        ProviderQuotaSummary.RefillLabel(skip, clock) == null && !RefillMark.For(skip, clock).Visible, "No misleading refill mark");
 Check(ProviderQuotaSummary.RemainingRefillFraction(empty with { WindowDurationSeconds = 2592000,
     ResetsAt = clock.AddDays(6) }, clock) == .2f, "30-day refill");
 var due = empty with { ResetsAt = clock, Used = 25 };
@@ -153,7 +176,7 @@ var single = AntigravityCliStatus.ParseUsage(Usage(weekRow));
 Check(single.Count == 1 && single[0].WindowDurationSeconds == 604800, "No inferred short limit");
 var disabled = AntigravityCliStatus.ParseUsage(Usage(weekRow, "Gemini Models\tFive Hour Limit Remaining\tdisabled\t",
     "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t"));
-var stored = new AIUsageMonitor.Models.CloudAccount();
+var stored = new CloudAccount();
 Check(AntigravityQuotaRules.UsableWindows(disabled) is [{ Disabled: false }, { Disabled: true, ModelId: "agy-gemini" }],
     "Keep disabled 5h only with a matching active family");
 var unlabelled = new ProviderQuota("Gemini", 92, 100, clock.AddHours(2));
@@ -164,8 +187,27 @@ Check(ProviderQuotaSummary.SummarizeAntigravity([unlabelled, unlabelled with { W
 foreach (var tier in new[] { ProviderPlanTier.Pro, ProviderPlanTier.Ultra, ProviderPlanTier.Unknown })
     Check(ProviderQuotaSummary.SummarizeAntigravity([unlabelled], tier) is [{ WindowDurationSeconds: null }],
         "Missing paid windows are not inferred from time left");
+var timed = unlabelled with { WindowDurationSeconds = 18000, RequiresCredits = true };
+var combined = ProviderQuotaSummary.SummarizeAntigravity([
+    unlabelled with { Scope = "Claude", RequiresCredits = false },
+    timed with { WindowDurationSeconds = 604800 },
+    timed with { Disabled = true, Limit = 0 },
+    timed with { Used = 99, ModelId = "models/CHAT_internal" },
+    timed with { Used = 99, Scope = "models/tab_hidden" },
+    timed with { Used = 90, ResetsAt = clock },
+    timed with { ResetsAt = null },
+    timed,
+    timed with { ResetsAt = clock.AddHours(1), RequiresCredits = false, ModelId = "gemini-pro", Label = "Pro" },
+    unlabelled
+]);
+Check(combined is [
+    { Scope: "gemini", WindowDurationSeconds: 18000, Used: 92, Disabled: false, ModelId: null, Label: null, RequiresCredits: null },
+    { Scope: "gemini", WindowDurationSeconds: 604800, RequiresCredits: true },
+    { Scope: "non_gemini", WindowDurationSeconds: null, RequiresCredits: false }
+] && combined[0].ResetsAt == clock.AddHours(1),
+    "Choose the lowest active balance then earliest reset, preserving family order and credit consensus");
 stored.UpdateQuotas(disabled.Where(AntigravityCliStatus.IsWindowQuota));
-var restored = JsonSerializer.Deserialize<AIUsageMonitor.Models.CloudAccount>(JsonSerializer.Serialize(stored))!;
+var restored = JsonSerializer.Deserialize<CloudAccount>(JsonSerializer.Serialize(stored))!;
 var details = ProviderQuotaSummary.SummarizeAntigravity(restored.quotas.Select(ProviderQuota.FromAntigravity));
 var overview = ProviderQuotaSummary.OverviewQuotas(new(AiProvider.Antigravity, details));
 Check(details.Count == 3 && overview is [{ WindowDurationSeconds: 18000, Disabled: true, Limit: 0, ResetsAt: null },
@@ -185,6 +227,27 @@ stored.UpdateQuotas(disabled);
 stored.UpdateQuotas(both);
 Check(stored.quotas.Any(q => q.WindowDurationSeconds == 18000 && !q.Disabled && q.RemainingPercent == 82), "Reactivated 5h");
 Check(AntigravityCliStatus.ParseUsage(Usage("bad", shortRow.Replace("82%", "101%"), weekRow.Replace("Weekly", "Unknown"))).Count == 0, "Malformed rows");
+var mixedRows = AntigravityCliStatus.ParseUsage(Usage(shortRow,
+    "  Gemini Models \t Five Hour Limit Remaining \t 37% \t",
+    shortRow + "\textra", weekRow + "\t", "Claude\tWeekly Limit Remaining\t42%",
+    "Claude\tWeekly Limit Remaining\t\t", "Non-Gemini\tWeekly Limit Remaining\tDiSaBlEd\t"));
+Check(mixedRows is [{ ModelId: "agy-gemini", percentage: 37, ResetAt: null },
+    { ModelId: "agy-external", Disabled: true, ResetAt: null }],
+    "Keep the last valid row per group and period, including a blank reset, and reject extra or missing fields");
+var firstModel = new ModelQuotaInfo { display_name = "Gemini" };
+var legacy = new CloudAccount { quotas = [firstModel, new() { display_name = "Gemini" }, new() { ModelId = "removed" }] };
+legacy.UpdateQuotas([
+    new() { ModelId = "Gemini", RemainingFraction = .401 },
+    new() { ModelId = "Gemini", RemainingFraction = .4, RequiresCredits = true },
+    new() { ModelId = "Gemini", percentage = 40, RequiresCredits = false },
+    new() { ModelId = "Gemini", percentage = 90, WindowDurationSeconds = 18000 }
+]);
+Check(legacy.quotas is [{ RemainingFraction: .4, RequiresCredits: true }, { WindowDurationSeconds: 18000 }] &&
+    ReferenceEquals(legacy.quotas[0], firstModel), "Reuse the first stored row and the first minimum balance per window");
+var collection = legacy.quotas;
+legacy.UpdateQuotas(collection.Reverse());
+Check(ReferenceEquals(legacy.quotas, collection) && ReferenceEquals(collection[0], firstModel),
+    "Refreshing existing windows must preserve the collection, row identities and order");
 Console.WriteLine("PASS agy OAuth identity, isolation, Gemini 5h and weekly, weekly-only, external, disabled, malformed");
 
 if (!OperatingSystem.IsWindows())

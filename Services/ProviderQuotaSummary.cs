@@ -63,7 +63,8 @@ internal static class ProviderQuotaSummary
     // Shrink the time marker toward the percentage as the reset approaches.
     internal static float RemainingRefillFraction(ProviderQuota quota, DateTimeOffset now)
     {
-        if (quota.Disabled || quota.Limit <= 0 || quota.Used <= 0 ||
+        // A full allowance still has a countdown when the provider reports a reset.
+        if (quota.Disabled || quota.Limit <= 0 || quota.Used < 0 ||
             quota.ResetsAt is not { } reset || reset <= now ||
             quota.WindowDurationSeconds is not > 0) return 0;
         double fraction = (reset - now).TotalSeconds / quota.WindowDurationSeconds.Value;
@@ -128,33 +129,52 @@ internal static class ProviderQuotaSummary
     }
 
     public static IReadOnlyList<ProviderQuota> SummarizeAntigravity(IEnumerable<ProviderQuota> quotas,
-        ProviderPlanTier tier = ProviderPlanTier.Unknown) =>
-        quotas
-            .Where(quota => !AntigravityQuotaRules.IsInternalModel(quota.ModelId) &&
-                            !AntigravityQuotaRules.IsInternalModel(quota.Scope))
-            .GroupBy(quota => (Scope: IsGemini(quota) ? "gemini" : "non_gemini", quota.WindowDurationSeconds))
-            .OrderBy(group => group.Key.Scope == "gemini" ? 0 : 1)
-            .ThenBy(group => group.Key.WindowDurationSeconds ?? int.MaxValue)
-            .Select(group =>
-            {
-                // A group is usable only to the remaining level of its most constrained model.
-                var limitingQuota = group.OrderBy(quota => quota.Disabled)
-                    .ThenBy(quota => quota.Limit - quota.Used)
-                    .ThenBy(quota => quota.ResetsAt ?? DateTimeOffset.MaxValue)
-                    .First();
-                return limitingQuota with { Scope = group.Key.Scope, ModelId = null, Label = null,
-                    RequiresCredits = group.All(quota => quota.RequiresCredits == true) ? true :
-                        group.All(quota => quota.RequiresCredits == false) ? false : null };
-            })
-            .GroupBy(quota => quota.Scope)
-            .SelectMany(group => group.Any(quota => quota.WindowDurationSeconds.HasValue)
-                ? group.Where(quota => quota.WindowDurationSeconds.HasValue) : group)
-            // Starter has one weekly Gemini allowance. Only use this fallback
-            // after preferring reported windows, never for external or paid quotas.
-            .Select(q => tier == ProviderPlanTier.Free && q is { Scope: "gemini", WindowDurationSeconds: null }
-                ? q with { WindowDurationSeconds = WeeklyWindow } : q)
-            .ToArray();
+        ProviderPlanTier tier = ProviderPlanTier.Unknown)
+    {
+        var groups = new Dictionary<(bool Gemini, int? Window), (ProviderQuota Limiting, bool? Credits)>();
+        bool hasGeminiWindow = false, hasExternalWindow = false;
+        foreach (var quota in quotas)
+        {
+            if (AntigravityQuotaRules.IsInternalModel(quota.ModelId) ||
+                AntigravityQuotaRules.IsInternalModel(quota.Scope)) continue;
 
-    private static bool IsGemini(ProviderQuota quota) =>
-        AntigravityQuotaRules.IsGemini(quota.ModelId, quota.Scope);
+            bool gemini = AntigravityQuotaRules.IsGemini(quota.ModelId, quota.Scope);
+            if (quota.WindowDurationSeconds.HasValue)
+            {
+                if (gemini) hasGeminiWindow = true;
+                else hasExternalWindow = true;
+            }
+            var key = (gemini, quota.WindowDurationSeconds);
+            var limiting = quota;
+            bool? credits = quota.RequiresCredits;
+            if (groups.TryGetValue(key, out var previous))
+            {
+                // Keep the first model on a tie. Credits must agree across all models.
+                if (Rank(previous.Limiting).CompareTo(Rank(quota)) <= 0) limiting = previous.Limiting;
+                if (previous.Credits != credits) credits = null;
+            }
+            groups[key] = (limiting, credits);
+        }
+
+        // A model without a period is a fallback for its own family only.
+        if (hasGeminiWindow) groups.Remove((true, null));
+        if (hasExternalWindow) groups.Remove((false, null));
+        if (groups.Count == 0) return [];
+        var result = new ProviderQuota[groups.Count];
+        int index = 0;
+        foreach (var ((gemini, window), (limiting, credits)) in groups)
+        {
+            result[index++] = limiting with
+            {
+                Scope = gemini ? "gemini" : "non_gemini", ModelId = null, Label = null, RequiresCredits = credits,
+                WindowDurationSeconds = window ?? (gemini && tier == ProviderPlanTier.Free ? WeeklyWindow : null)
+            };
+        }
+        Array.Sort(result, (a, b) => (a.Scope != "gemini", a.WindowDurationSeconds)
+            .CompareTo((b.Scope != "gemini", b.WindowDurationSeconds)));
+        return result;
+
+        static (bool Disabled, double Remaining, DateTimeOffset Reset) Rank(ProviderQuota quota) =>
+            (quota.Disabled, quota.Limit - quota.Used, quota.ResetsAt ?? DateTimeOffset.MaxValue);
+    }
 }

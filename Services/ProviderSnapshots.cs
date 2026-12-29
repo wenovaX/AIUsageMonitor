@@ -27,13 +27,9 @@ internal sealed class ProviderSnapshots
             _dirty.Add(index);
     }
 
-    internal IReadOnlyList<ProviderAccount> Read(IReadOnlyList<CloudAccount> google,
-        IReadOnlyList<CodexAccount> codex, bool anonymous, IReadOnlyList<ApiProjectAccount>? projects = null)
+    internal IReadOnlyList<ProviderAccount> Read(AccountDirectory directory, bool anonymous)
     {
-        int subscriptions = google.Count + codex.Count;
-        int count = subscriptions + (projects?.Count ?? 0);
-        IRefreshableAccount Source(int index) => index < google.Count ? google[index]
-            : index < subscriptions ? codex[index - google.Count] : projects![index - subscriptions];
+        int count = directory.Count;
         var language = LocalizationManager.ActiveLanguage;
         ProviderAccount[] Rebuild()
         {
@@ -43,9 +39,9 @@ internal sealed class ProviderSnapshots
             var initial = new ProviderAccount[count];
             for (int i = 0; i < count; i++)
             {
-                var source = Source(i);
+                var source = directory[i];
                 _indices.Add(source, i);
-                initial[i] = Project(source, i - subscriptions);
+                initial[i] = directory.Project(i, anonymous);
             }
             return _accounts = initial;
         }
@@ -57,27 +53,20 @@ internal sealed class ProviderSnapshots
         foreach (var (source, index) in _indices)
         {
             // A remove/add or reorder can preserve the total number of accounts.
-            if (!ReferenceEquals(source, Source(index)))
+            if (!ReferenceEquals(source, directory[index]))
                 return Rebuild();
             var current = _accounts[index];
-            if (!_dirty.Contains(index) && current.LastUpdated == source.last_updated && current.HasError == source.HasError)
+            if (!_dirty.Contains(index) && current.LastUpdated == source.last_updated && current.HasError == source.HasError &&
+                (source is not CloudAccount cloud || current.HasGoogleLogin == cloud.HasGoogleLogin))
             {
                 if (current.IsRefreshing == source.IsRefreshing && current.IsRefreshQueued == source.IsRefreshQueued)
                     continue;
                 current = current with { IsRefreshing = source.IsRefreshing, IsRefreshQueued = source.IsRefreshQueued };
             }
-            else current = Project(source, index - subscriptions);
+            else current = directory.Project(index, anonymous);
             (next ??= (ProviderAccount[])_accounts.Clone())[index] = current;
         }
         _dirty.Clear();
         return _accounts = next ?? _accounts;
     }
-
-    private ProviderAccount Project(IRefreshableAccount source, int apiIndex) => source switch
-    {
-        CloudAccount google => ProviderAccountCatalog.Project(google, _anonymous),
-        CodexAccount codex => ProviderAccountCatalog.Project(codex, _anonymous),
-        ApiProjectAccount project => ProviderAccountCatalog.Project(project, apiIndex, _anonymous),
-        _ => throw new ArgumentOutOfRangeException(nameof(source))
-    };
 }

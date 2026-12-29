@@ -8,11 +8,6 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
-#if WINDOWS
-    private bool _isConnectingApiProject;
-    private bool _apiProjectsLoaded;
-#endif
-
     private async Task ShowApiProjectNoticeAsync(ProviderAccount snapshot)
     {
         string notice = snapshot.Notice ?? "";
@@ -40,13 +35,13 @@ public partial class MainPage
     private async Task ConnectApiProjectAsync(AiProvider provider)
     {
 #if WINDOWS
-        if (_isConnectingApiProject || _isShuttingDown || !_accountsLoaded ||
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null ||
             _platformWindow?.Content?.XamlRoot is not { } root)
             return;
-        _isConnectingApiProject = true;
         try
         {
-            if (!_apiProjectsLoaded)
+            if (!_refresh.ProjectsLoaded)
                 throw new InvalidDataException();
             bool openAi = provider == AiProvider.OpenAiApi;
             var project = new TextBox { Header = LocalizationManager.Text("api_projects.project_id"), MaxLength = 128 };
@@ -70,102 +65,27 @@ public partial class MainPage
                 PrimaryButtonText = LocalizationManager.Text("api_projects.connect"),
                 CloseButtonText = LocalizationManager.Text("common.cancel")
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-                return;
-
-            string projectId = openAi ? project.Text.Trim() : "";
-            if (openAi && !System.Text.RegularExpressions.Regex.IsMatch(projectId, @"^proj_[A-Za-z0-9_-]+$"))
-                throw new FormatException();
-
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !request.Ready) return;
             string credential = password.Password.Trim();
             password.Password = "";
-            if (string.IsNullOrWhiteSpace(credential) || credential.Any(char.IsWhiteSpace))
-                throw new FormatException();
-
-            string? fingerprint = openAi ? null : ApiProjectUsageService.FingerprintGeminiKey(credential);
-            string protectedCredential = await ApiProjectUsageService.ProtectCredentialAsync(credential);
-            var existing = _apiProjects.Accounts.FirstOrDefault(account =>
-                account.Provider == provider && account.ProjectId == projectId && account.GeminiKeyFingerprint == fingerprint);
-            var account = existing ?? new ApiProjectAccount
+            var result = await _actions.ConnectProjectAsync(request, provider, openAi ? project.Text.Trim() : "", credential);
+            if (result == null || _refresh.Stopping) return;
+            if (result.Account is { } account)
             {
-                Provider = provider, ProjectId = projectId, GeminiKeyFingerprint = fingerprint
-            };
-            await _refreshCoordinator.RunExclusiveAsync(new(provider, account.id), async () =>
-            {
-                string previous = account.ProtectedCredential;
-                account.ProtectedCredential = protectedCredential;
-                if (existing is null)
-                    _apiProjects.Accounts.Add(account);
-                try { await _apiProjects.SaveAsync(); }
-                catch
-                {
-                    account.ProtectedCredential = previous;
-                    if (existing is null)
-                        _apiProjects.Accounts.Remove(account);
-                    throw;
-                }
-            });
-            RenderWorkspaceOverview();
-            QueueInitialRefresh(provider, account);
-        }
-        catch (OperationCanceledException) when (_isShuttingDown)
-        {
+                _providerSnapshots.Invalidate(account);
+                RenderWorkspaceOverview();
+                QueueInitialRefresh(provider, account);
+            }
+            await ShowOperationErrorAsync(result, provider.Label());
         }
         catch (Exception)
         {
-            if (!_isShuttingDown)
+            if (!_refresh.Stopping)
                 await DisplayAlertAsync(provider.Label(), LocalizationManager.Text("api_projects.connect_error"),
                     LocalizationManager.Text("common.ok"));
-        }
-        finally
-        {
-            _isConnectingApiProject = false;
         }
 #else
         await Task.CompletedTask;
 #endif
-    }
-
-    private Task RemoveApiProjectAsync(AiProvider provider, string id) => RemoveAccountWithConfirmationAsync(
-        id, _apiProjects.Accounts.Where(account => account.Provider == provider),
-        account => account.id, account =>
-        {
-            int index = _apiProjects.Accounts.IndexOf(account);
-            var snapshot = ProviderAccountCatalog.Project(account, index, IsAnonymousMode);
-            if (IsAnonymousMode) return snapshot.DisplayName;
-            return _workspaceHomeViewModel.ReadAlias(snapshot) ??
-                (account.GeminiKeyFingerprint is null ? snapshot.DisplayName : $"{snapshot.DisplayName} #{index + 1}");
-        }, _ => string.Empty, provider, async _ =>
-        {
-            if (_apiProjects.Accounts.FirstOrDefault(account => account.id == id && account.Provider == provider) is not { } account)
-                return;
-            int index = _apiProjects.Accounts.IndexOf(account);
-            _apiProjects.Accounts.RemoveAt(index);
-            try { await _apiProjects.SaveAsync(); }
-            catch
-            {
-                _apiProjects.Accounts.Insert(index, account);
-                await DisplayAlertAsync(provider.Label(), LocalizationManager.Text("api_projects.save_error"),
-                    LocalizationManager.Text("common.ok"));
-                return;
-            }
-            try { _workspaceHomeViewModel.RemoveAlias(provider, id); }
-            catch (Exception ex) { Log.Error($"API alias cleanup failed ({ex.GetType().Name})"); }
-        });
-
-    private async Task SaveApiProjectsAsync()
-    {
-        try { await _apiProjects.SaveAsync(); }
-        catch (Exception ex)
-        {
-            Log.Error("Unable to save API projects", ex);
-            foreach (var account in _apiProjects.Accounts.Where(account => !account.HasError))
-            {
-                account.HasError = true;
-                account.LastErrorMessage = LocalizationManager.Text("api_projects.save_error");
-                _providerSnapshots.Invalidate(account);
-            }
-            UpdateWorkspaceOverview();
-        }
     }
 }

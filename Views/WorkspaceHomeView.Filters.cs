@@ -48,8 +48,8 @@ public partial class WorkspaceHomeView
         SortOptions.MinimumHeightRequest = _sortButtons.Count * _sortButtons[0].HeightRequest
             + (_sortButtons.Count - 1) * SortOptions.Spacing;
         AddProviderFilter(null, LocalizationManager.Text("workspace.filter_all"));
-        foreach (var provider in Enum.GetValues<AiProvider>().Where(ProviderAvailability.Supports))
-            AddProviderFilter(provider, provider.Label());
+        foreach (var item in _viewModel.Registry.Filters)
+            AddProviderFilter(item.Id, item.Label);
 
         _attentionFilter = CreateFilterButton(LocalizationManager.Text("workspace.filter_attention"));
         _attentionFilter.Clicked += (_, _) =>
@@ -124,7 +124,7 @@ public partial class WorkspaceHomeView
         foreach (var button in _providerButtons)
         {
             bool selected = Equals(button.CommandParameter, _providerFilter);
-            var accent = button.CommandParameter is AiProvider provider ? WorkspaceProviderIdentity.For(provider).ShortArc : null;
+            var accent = button.CommandParameter is AiProvider provider ? WorkspaceProviderIdentity.For(_viewModel.Registry[provider]).ShortArc : null;
             UpdateSelection(button, selected, accent);
         }
         if (_attentionFilter is { } attention)
@@ -154,12 +154,7 @@ public partial class WorkspaceHomeView
             : label);
     }
 
-    private static AiProvider SectionProvider(WorkspaceOverviewRow row) => row.Account.Provider switch
-        {
-            AiProvider.GeminiApi => AiProvider.Antigravity,
-            AiProvider.OpenAiApi => AiProvider.Codex,
-            _ => row.Account.Provider
-        };
+    private static AiProvider SectionProvider(WorkspaceOverviewRow row) => row.Account.Descriptor.Group;
 
     private void AttachVisibleTiles(IReadOnlyList<WorkspaceOverviewRow> rows)
     {
@@ -179,7 +174,7 @@ public partial class WorkspaceHomeView
 
         if (_groupByProvider)
         {
-            foreach (var group in ordered.GroupBy(SectionProvider).OrderBy(group => group.Key))
+            foreach (var group in ordered.GroupBy(SectionProvider).OrderBy(group => _viewModel.Registry[group.Key].Order))
                 AttachSection(group.Key, group.ToArray());
         }
         else if (ordered.Count > 0)
@@ -199,9 +194,10 @@ public partial class WorkspaceHomeView
             return;
         }
 
-        var identity = provider is { } service ? WorkspaceProviderIdentity.For(service) : null;
-        string sectionName = provider!.Value.Label();
-        string mark = identity!.Mark;
+        var item = _viewModel.Registry[provider!.Value];
+        var identity = WorkspaceProviderIdentity.For(item);
+        string sectionName = item.Label;
+        string mark = identity.Mark;
         string accentKey = identity.AccentKey;
         var title = new Label
         {
@@ -230,20 +226,9 @@ public partial class WorkspaceHomeView
     private static IReadOnlyList<WorkspaceOverviewRow> CombineServiceRows(
         AiProvider provider, IReadOnlyList<WorkspaceOverviewRow> rows)
     {
-        AiProvider? apiProvider = provider switch
-        {
-            AiProvider.Antigravity => AiProvider.GeminiApi,
-            AiProvider.Codex => AiProvider.OpenAiApi,
-            _ => null
-        };
-        if (apiProvider is not { } api)
-            return rows;
-
-        // Keep provider-specific sorting from VisibleRows, then append API cards in the same service list.
-        return rows.Where(row => row.Account.Provider == provider)
-            .Concat(rows.Where(row => row.Account.Provider == api))
-            .Concat(rows.Where(row => row.Account.Provider != provider && row.Account.Provider != api))
-            .ToArray();
+        // Stable ordering preserves the selected sort within each service.
+        return rows.All(row => row.Account.Provider == provider)
+            ? rows : rows.OrderBy(row => row.Account.Descriptor.Order).ToArray();
     }
 
     private void OnSearchChanged(object? sender, TextChangedEventArgs e)
@@ -297,7 +282,9 @@ public partial class WorkspaceHomeView
         (BindingContext as MainPage)?.OnAccountMenuClicked(sender, e);
     }
 
-    private async void OnRefreshAllClicked(object? sender, EventArgs e)
+    private async void OnRefreshAllClicked(object? sender, EventArgs e) => await RefreshAllAsync();
+
+    internal async Task RefreshAllAsync()
     {
         if (BindingContext is not MainPage page || !RefreshAllButton.IsEnabled) return;
         DismissCardMenu(restoreFocus: false);

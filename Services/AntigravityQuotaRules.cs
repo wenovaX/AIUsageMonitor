@@ -18,8 +18,11 @@ internal static class AntigravityQuotaRules
              normalized.Contains("gemini", StringComparison.OrdinalIgnoreCase));
     }
 
-    internal static bool IsInternalModel(string? value) =>
-        value?.Split('/')[^1] is { } name &&
-        (name.StartsWith("chat_", StringComparison.OrdinalIgnoreCase) ||
-         name.StartsWith("tab_", StringComparison.OrdinalIgnoreCase));
+    internal static bool IsInternalModel(string? value)
+    {
+        var path = value.AsSpan();
+        var name = path[(path.LastIndexOf('/') + 1)..];
+        return name.StartsWith("chat_", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("tab_", StringComparison.OrdinalIgnoreCase);
+    }
 }

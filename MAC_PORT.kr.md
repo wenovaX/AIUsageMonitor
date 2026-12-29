@@ -23,6 +23,12 @@ dotnet publish AIUsageMonitor.csproj -p:TargetFrameworks=net10.0-maccatalyst -f 
 Release는 NativeAOT를 사용합니다. Mono로 비교하려면 `-p:PublishAot=false`를 추가합니다.<br>
 새 저장 형식은 `Platforms/MacCatalyst/MacStorageJson.cs`에 등록합니다.
 
+## Google 연결과 키체인
+
+Mac Catalyst에서 Google 연결을 재실행 후에도 유지하려면 키체인 접근 그룹이 허용된 서명과 프로비저닝 프로파일이 필요합니다.
+임시 서명 빌드는 Google 인증 정보를 메모리에만 보관하고 계정별 agy 로그인과 플랜은 유지합니다.
+Google에서 잔액을 제공하지 않으면 크레딧 행은 숨깁니다.
+
 ## 빌드 캐시 정리
 
 기본 Release 앱은 `build/development/AIUsageMonitor/bin/Release/`에 유지합니다.

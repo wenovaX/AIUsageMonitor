@@ -79,6 +79,7 @@ namespace Microsoft.Maui.Storage
     {
         private string? _saved;
         public static SecureStorage Default { get; } = new();
+        public bool Remove(string key) { bool hadValue = _saved != null; _saved = null; return hadValue; }
         public Task<string?> GetAsync(string key) => Task.FromResult(_saved);
         public Task SetAsync(string key, string value) { _saved = value; return Task.CompletedTask; }
     }

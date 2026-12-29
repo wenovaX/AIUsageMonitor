@@ -18,7 +18,8 @@ public class GoogleRadarService
     public Task<TokenResponse> AuthorizeAsync(CancellationToken token) =>
         _oauthService.AuthorizeAsync(_googleApi, token);
 
-    public async Task<UserInfo> GetUserInfoAsync(string accessToken) => await _googleApi.GetUserInfoAsync(accessToken);
+    public Task<UserInfo> GetUserInfoAsync(string accessToken, CancellationToken token = default) =>
+        _googleApi.GetUserInfoAsync(accessToken, token);
 
     public async Task UpdateAccountDataAsync(CloudAccount account, CancellationToken cancellationToken = default, Task<string?>? batchLogin = null)
     {
@@ -27,7 +28,7 @@ public class GoogleRadarService
         // The CLI and Google use independent credentials. Overlap their I/O,
         // then commit both results on the UI thread after identity validation.
         var quotas = ReadCliQuotasAsync(account, cancellationToken, batchLogin);
-        var metadata = FetchMetadataAsync(account, cancellationToken);
+        var metadata = GoogleAccountMetadata.FetchAsync(_googleApi, account, cancellationToken);
         await Task.WhenAll(quotas, metadata);
         cancellationToken.ThrowIfCancellationRequested();
         var usage = await quotas;
@@ -35,7 +36,7 @@ public class GoogleRadarService
         if (!hasUsage && account.quotas.Any(q => q.ModelId == "agy-gemini"))
             throw new InvalidOperationException(Localization.LocalizationManager.Text("errors.agy_refresh"));
 
-        ApplyMetadata(account, await metadata);
+        (await metadata).ApplyTo(account);
         if (hasUsage)
         {
             account.UpdateQuotas(usage.Where(AntigravityCliStatus.IsWindowQuota));
@@ -100,51 +101,9 @@ public class GoogleRadarService
 #if MACCATALYST
     internal async Task UpdateMetadataAsync(CloudAccount account, CancellationToken token)
     {
-        var result = await FetchMetadataAsync(account, token);
+        var result = await GoogleAccountMetadata.FetchAsync(_googleApi, account, token, justAuthorized: true);
         token.ThrowIfCancellationRequested();
-        ApplyMetadata(account, result);
-    }
-
-    private readonly record struct AccountMetadata(string? Access, string? Refresh, string? Plan, double? Credits);
-
-    private async Task<AccountMetadata?> FetchMetadataAsync(CloudAccount account, CancellationToken token)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(3));
-        try
-        {
-            var ct = deadline.Token;
-            var tokens = string.IsNullOrEmpty(account.refresh_token)
-                ? null : await _googleApi.RefreshTokenAsync(account.refresh_token, ct);
-            var access = tokens?.access_token ?? account.access_token;
-            if (string.IsNullOrEmpty(access)) return null;
-            var credits = _googleApi.FetchCreditsAsync(access, ct);
-            var context = _googleApi.FetchProjectContextAsync(access, ct);
-            await Task.WhenAll(credits, context);
-            token.ThrowIfCancellationRequested();
-            return new AccountMetadata(access, tokens?.refresh_token, (await context).tier, await credits);
-        }
-        catch (Exception ex) when (!token.IsCancellationRequested &&
-            ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
-        {
-            Log.Info("Antigravity metadata unavailable");
-            return new AccountMetadata();
-        }
-    }
-
-    private static void ApplyMetadata(CloudAccount account, AccountMetadata? result)
-    {
-        if (result is not { } data) return;
-        if (data.Access is { Length: > 0 } access) account.access_token = access;
-        if (data.Refresh is { Length: > 0 } refresh) account.refresh_token = refresh;
-        if (data.Plan is { Length: > 0 } plan) account.plan_type = plan;
-        account.CreditsStale = !data.Credits.HasValue;
-        if (data.Credits is double balance)
-        {
-            account.CreditsReported = true;
-            account.CreditsCheckedAt = DateTimeOffset.UtcNow;
-            account.credits = balance;
-        }
+        result.ApplyTo(account);
     }
 #endif
 

@@ -21,22 +21,15 @@ namespace AIUsageMonitor;
 
 public partial class MainPage : ContentPage
 {
-    private readonly GoogleRadarService _googleRadar;
     private readonly AccountManagerService _accountManager;
     private readonly CodexAccountManagerService _codexAccountManager;
-    private readonly OpenAIAuthService _openAIAuth;
-    private readonly CodexApiService _codexApi;
     private readonly CodexCliService _codexCli;
-    private bool _isCodexCliLoginRunning;
-    private readonly ApiProjectUsageService _apiProjects;
     private readonly PlatformManager _platformManager;
-    private readonly TokenStorageService _tokenStorage;
     private readonly NotificationService _notificationService;
     private readonly AccountDigestCoordinator _accountDigestCoordinator;
-    private readonly AccountFileService _accountFileService;
+    private readonly AccountActions _actions;
     private readonly WorkspaceHomeViewModel _workspaceHomeViewModel;
     private readonly Dictionary<string, MainPageTabView> _tabContentCache = new(StringComparer.Ordinal);
-    private bool _isRemovingAccount;
 
 
     // Tab Navigation Logic
@@ -105,7 +98,7 @@ public partial class MainPage : ContentPage
         set { _platformManager.Current.SetRememberCloseChoice(value); OnPropertyChanged(); }
     }
 
-    private readonly RefreshCoordinator _refreshCoordinator;
+    private readonly RefreshSession _refresh;
 #if WINDOWS
     private Microsoft.UI.Xaml.Window? _platformWindow;
 #endif
@@ -133,11 +126,12 @@ public partial class MainPage : ContentPage
         LoginNotice.IsVisible = false;
     }
 
-    private void ShowLoginNotice(AiProvider provider)
+    private void ShowLoginNotice(AiProvider provider, string messageKey = "login.connected")
     {
-        if (_isShuttingDown) return;
+        if (_refresh.Stopping) return;
         ClearLoginNotice();
-        LoginNoticeText.Text = LocalizationManager.Format("login.connected", provider.Label());
+        LoginNoticeText.Text = LocalizationManager.Format(messageKey, provider.Label());
+        LoginNoticeHint.IsVisible = messageKey == "login.agy_verified";
         // The browser usually still has focus when the CLI finishes signing in.
         if (Window is { IsActivated: false } window && !DocumentationPreview.Enabled)
         {
@@ -150,7 +144,7 @@ public partial class MainPage : ContentPage
     private void RevealLoginNotice(object? sender, EventArgs args)
     {
         ClearLoginNotice();
-        if (_isShuttingDown || IsLoginWaiting) return;
+        if (_refresh.Stopping || IsLoginWaiting) return;
         LoginNotice.IsVisible = true;
         LoginNotice.Reveal();
         int version = _loginNoticeVersion;
@@ -188,47 +182,40 @@ public partial class MainPage : ContentPage
             home.ApplyTheme();
     }
 
-    private CancellationTokenSource? _loginCts;
-    private bool _isShuttingDown;
-
     public NotificationSettings NotificationSettings => _notificationService.Settings;
 
     public ObservableCollection<CloudAccount> Accounts => _accountManager.Accounts;
     public ObservableCollection<CodexAccount> CodexAccounts => _codexAccountManager.Accounts;
 
-    private bool _isMinimizedToTray = false;
-
     internal MainPage(
         PlatformManager platformManager,
-        TokenStorageService tokenStorage,
         NotificationService notificationService,
         AccountDigestCoordinator accountDigestCoordinator,
-        AccountFileService accountFileService,
+        AccountActions actions,
+        AccountDirectory directory,
         WorkspaceHomeViewModel workspaceHomeViewModel,
         AccountManagerService accountManager,
         CodexAccountManagerService codexAccountManager,
-        OpenAIAuthService openAIAuth,
-        CodexApiService codexApi,
-        CodexCliService codexCli,
-        GoogleRadarService googleRadar,
-        ApiProjectUsageService apiProjects)
+        IRefreshProviders refreshProviders,
+        CodexCliService codexCli)
     {
         _platformManager = platformManager;
-        _tokenStorage = tokenStorage;
         _notificationService = notificationService;
         _accountDigestCoordinator = accountDigestCoordinator;
-        _accountFileService = accountFileService;
+        _actions = actions;
         _workspaceHomeViewModel = workspaceHomeViewModel;
         _accountManager = accountManager;
         _codexAccountManager = codexAccountManager;
-        _openAIAuth = openAIAuth;
-        _codexApi = codexApi;
         _codexCli = codexCli;
-        _googleRadar = googleRadar;
-        _apiProjects = apiProjects;
-        _refreshCoordinator = new RefreshCoordinator(NotificationSettings.MaxConcurrentRefreshes,
-            limitAntigravity: OperatingSystem.IsMacCatalyst());
-        _refreshCoordinator.ProviderIdle += SaveRefreshedProvider;
+        _directory = directory;
+        _refresh = new RefreshSession(_directory, _providerSnapshots, refreshProviders,
+            NotificationSettings.MaxConcurrentRefreshes, menuBar: OperatingSystem.IsMacCatalyst(),
+            resetAccounts: ReadProviderAccounts);
+        _refresh.PhaseChanged += UpdateWorkspaceRefreshState;
+        _refresh.Updated += NotifyStatsChanged;
+        _refresh.Invalidated += UpdateWorkspaceOverview;
+        _refresh.SaveFailed += OnRefreshSaveFailed;
+        _refresh.OfflineChanged += OnOfflineChanged;
         _platformManager.Current.Exiting += StopRefreshAsync;
         _notificationService.SaveFailed += OnSettingsSaveFailed;
         NotificationSettings.PropertyChanged += OnNotificationSettingsPropertyChanged;
@@ -363,7 +350,7 @@ public partial class MainPage : ContentPage
 
     private void OnSettingsSaveFailed() => MainThread.BeginInvokeOnMainThread(async () =>
     {
-        if (_isShuttingDown || Window == null) return;
+        if (_refresh.Stopping || Window == null) return;
         try
         {
             await DisplayAlertAsync(LocalizationManager.Text("settings.title"),
@@ -375,16 +362,13 @@ public partial class MainPage : ContentPage
     private void OnNotificationSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(NotificationSettings.MaxConcurrentRefreshes))
-            _refreshCoordinator.SetMaxConcurrency(NotificationSettings.MaxConcurrentRefreshes);
-        if (e.PropertyName == nameof(NotificationSettings.EnableBackgroundRefresh) && !NotificationSettings.EnableBackgroundRefresh)
-            _refreshCoordinator.CancelBackground();
+            _refresh.SetMaxConcurrency(NotificationSettings.MaxConcurrentRefreshes);
 #if MACCATALYST
         if (e.PropertyName == nameof(NotificationSettings.HideDockOnClose))
             ApplyDockPreference();
 #endif
-        if (_accountsLoaded && !_isShuttingDown &&
-            e.PropertyName is nameof(NotificationSettings.RefreshIntervalMinutes) or nameof(NotificationSettings.EnableBackgroundRefresh))
-            UpdateRefreshSchedule();
+        if (e.PropertyName is nameof(NotificationSettings.RefreshIntervalMinutes) or nameof(NotificationSettings.EnableBackgroundRefresh))
+            _refresh.Configure(NotificationSettings.EnableBackgroundRefresh, NotificationSettings.RefreshIntervalMinutes);
     }
 
     protected override void OnAppearing()
@@ -396,15 +380,16 @@ public partial class MainPage : ContentPage
 #endif
     }
 
-    private void OnUnloaded(object? sender, EventArgs e)
+    private async void OnUnloaded(object? sender, EventArgs e)
     {
         ClearLoginNotice();
 #if MACCATALYST
         DetachMacPopupInput();
         RemoveMenuObservers();
 #endif
+        try { await StopRefreshAsync(); }
+        catch (Exception ex) { Log.Error("Unable to finish refresh shutdown", ex); }
         _platformManager.Current.Exiting -= StopRefreshAsync;
-        _ = StopRefreshAsync();
         _notificationService.SaveFailed -= OnSettingsSaveFailed;
         NotificationSettings.PropertyChanged -= OnNotificationSettingsPropertyChanged;
         Accounts.CollectionChanged -= OnAccountsCollectionChanged;
@@ -425,7 +410,7 @@ public partial class MainPage : ContentPage
 
     private void ConfigurePlatformUi()
     {
-        if (_isShuttingDown || DocumentationPreview.Enabled)
+        if (_refresh.Stopping || DocumentationPreview.Enabled)
             return;
 
         _platformManager.Current.WindowVisibilityChanged -= OnPlatformWindowVisibilityChanged;
@@ -447,7 +432,7 @@ public partial class MainPage : ContentPage
     private void OnAccountsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         _providerSnapshots.Clear();
-        if (_isShuttingDown || e.Action == NotifyCollectionChangedAction.Move)
+        if (_refresh.Stopping || e.Action == NotifyCollectionChangedAction.Move)
             return;
 
         UpdateWorkspaceOverview();
@@ -456,7 +441,7 @@ public partial class MainPage : ContentPage
     private void OnCodexAccountsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         _providerSnapshots.Clear();
-        if (_isShuttingDown || e.Action == NotifyCollectionChangedAction.Move)
+        if (_refresh.Stopping || e.Action == NotifyCollectionChangedAction.Move)
             return;
 
         UpdateWorkspaceOverview();
@@ -499,182 +484,48 @@ public partial class MainPage : ContentPage
         _platformManager.Current.ExitApplication();
     }
 
-    private bool _isBrowserLoginPromptOpen;
+    private Task<bool> ConfirmBrowserLoginAsync(string provider, string detailKey = "login.browser_confirm_detail") =>
+        DisplayAlertAsync(LocalizationManager.Text("login.browser_confirm_title"),
+            LocalizationManager.Format(detailKey, provider), LocalizationManager.Text("login.open_browser"),
+            LocalizationManager.Text("common.cancel"));
 
-    private async Task<bool> ConfirmBrowserLoginAsync(string provider)
-    {
-        if (_isBrowserLoginPromptOpen || _isShuttingDown || _loginCts is not null)
-            return false;
-
-        _isBrowserLoginPromptOpen = true;
-        try
-        {
-            return await DisplayAlertAsync(
-                LocalizationManager.Text("login.browser_confirm_title"),
-                LocalizationManager.Format("login.browser_confirm_detail", provider),
-                LocalizationManager.Text("login.open_browser"),
-                LocalizationManager.Text("common.cancel"));
-        }
-        finally
-        {
-            _isBrowserLoginPromptOpen = false;
-        }
-    }
+    private Task ShowOperationErrorAsync(AccountResult result, string title) =>
+        result.ErrorKey is string key && !_refresh.Stopping
+            ? DisplayAlertAsync(title, LocalizationManager.Text(key), LocalizationManager.Text("common.ok"))
+            : Task.CompletedTask;
 
 #if !MACCATALYST
-    private async Task LoginWithGoogleAsync(bool browserConfirmed = false)
-    {
-        if (!browserConfirmed && !await ConfirmBrowserLoginAsync("Antigravity"))
-            return;
-        if (!_accountsLoaded || _isRemovingAccount || _isShuttingDown || _loginCts is not null)
-            return;
-
-        using var login = new CancellationTokenSource();
-        _loginCts = login;
-
-        try
-        {
-            IsLoginWaiting = true;
-            var tokens = await _googleRadar.AuthorizeAsync(login.Token);
-            var userInfo = await _googleRadar.GetUserInfoAsync(tokens.access_token);
-            var existing = Accounts.FirstOrDefault(item =>
-                string.Equals(item.email, userInfo.email, StringComparison.OrdinalIgnoreCase));
-            
-            var account = new CloudAccount
-            {
-                email = userInfo.email,
-                name = userInfo.name,
-                avatar_url = userInfo.picture,
-                refresh_token = tokens.refresh_token ?? existing?.refresh_token ?? "",
-                access_token = tokens.access_token,
-                provider = "google",
-                IsAnonymous = IsAnonymousMode
-            };
-
-            async Task LoadAndSaveAsync()
-            {
-                login.Token.ThrowIfCancellationRequested();
-                await _accountManager.SaveLoginAsync(account);
-            }
-
-            if (existing is null)
-                await LoadAndSaveAsync();
-            else
-                await _refreshCoordinator.RunExclusiveAsync(new(AiProvider.Antigravity, existing.id), LoadAndSaveAsync);
-            UpdateDisplayIndices();
-            NotifyStatsChanged();
-            IsLoginWaiting = false;
-            ShowLoginNotice(AiProvider.Antigravity);
-            QueueInitialRefresh(AiProvider.Antigravity, existing ?? account);
-        }
-        catch (OperationCanceledException)
-        {
-            Debug.WriteLine("Google login cancelled by user.");
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Google account connection failed", ex);
-            IsLoginWaiting = false;
-            if (!_isShuttingDown)
-                await DisplayAlertAsync("Antigravity", LocalizationManager.Text("login.connection_failed"),
-                    LocalizationManager.Text("common.ok"));
-        }
-        finally
-        {
-            if (ReferenceEquals(_loginCts, login))
-            {
-                _loginCts = null;
-                IsLoginWaiting = false;
-            }
-        }
-    }
+    private Task LoginWithGoogleAsync(CloudAccount? existing = null, bool browserConfirmed = false) =>
+        LoginAsync(AiProvider.Antigravity, browserConfirmed, request =>
+            _actions.ConnectGoogleAsync(request, existing, IsAnonymousMode));
 #endif
 
-    private async Task LoginViaCodexCliAsync(CodexAccount? existing = null, bool browserConfirmed = false)
+    private Task LoginViaCodexCliAsync(CodexAccount? existing = null, bool browserConfirmed = false) =>
+        LoginAsync(AiProvider.Codex, browserConfirmed, request =>
+            _actions.ConnectCodexAsync(request, existing, IsAnonymousMode));
+
+    private async Task LoginAsync(AiProvider provider, bool browserConfirmed,
+        Func<AccountOperations.Request, Task<AccountResult?>> connect)
     {
-        if (_isShuttingDown || _isCodexCliLoginRunning || _isRemovingAccount)
-            return;
-        if (!browserConfirmed && !await ConfirmBrowserLoginAsync("Codex"))
-            return;
-        if (!_accountsLoaded || _isShuttingDown || _isCodexCliLoginRunning || _isRemovingAccount || _loginCts is not null)
-            return;
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null || (!browserConfirmed && !await ConfirmBrowserLoginAsync(provider.Label())) ||
+            !request.Ready) return;
 
-        _isCodexCliLoginRunning = true;
-        var previousProfile = existing?.CliProfileId;
-        using var login = new CancellationTokenSource();
-        _loginCts = login;
         IsLoginWaiting = true;
-        CodexAccount? connected = null;
-
-        async Task SaveLoginAsync(Guid profileId, CodexCliService.Identity identity)
+        var result = await connect(request);
+        IsLoginWaiting = false;
+        if (_refresh.Stopping || result == null) return;
+        if (result.Account is { } account)
         {
-            var matching = CodexAccounts.FirstOrDefault(account =>
-                string.Equals(account.email, identity.Email, StringComparison.OrdinalIgnoreCase));
-            if (matching?.CliProfileId is not null && matching != existing)
-                throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_duplicate"));
-
-            var account = existing ?? matching ?? new CodexAccount
-            {
-                name = identity.Email.Split('@')[0],
-                email = identity.Email,
-                IsAnonymous = IsAnonymousMode
-            };
-            async Task SaveProfileAsync()
-            {
-                login.Token.ThrowIfCancellationRequested();
-                await _codexAccountManager.SaveCliLoginAsync(account, profileId, identity.Plan);
-                connected = account;
-                if (matching is not null && previousProfile is null)
-                    await _tokenStorage.RemoveTokensAsync(matching.id);
-            }
-
-            if (existing is null && matching is not null)
-                await _refreshCoordinator.RunExclusiveAsync(new(AiProvider.Codex, matching.id), SaveProfileAsync);
-            else
-                await SaveProfileAsync();
+            _providerSnapshots.Invalidate(account);
+            if (provider == AiProvider.Codex) UpdateCodexDisplayIndices();
+            else UpdateDisplayIndices();
+            NotifyStatsChanged();
+            ShowLoginNotice(provider);
+            QueueInitialRefresh(provider, account);
         }
-
-        async Task AuthenticateAndSaveAsync()
-        {
-            await _codexCli.LoginAndSaveAsync(existing?.email, SaveLoginAsync, login.Token);
-            if (previousProfile is { } old && !CodexAccounts.Any(row => row.CliProfileId == old))
-                await _codexCli.DiscardProfileAsync(old);
-        }
-
-        try
-        {
-            if (existing is null)
-                await AuthenticateAndSaveAsync();
-            else
-                await _refreshCoordinator.RunExclusiveAsync(new(AiProvider.Codex, existing.id), AuthenticateAndSaveAsync);
-
-            UpdateCodexDisplayIndices();
-            IsLoginWaiting = false;
-            if (connected is not null)
-            {
-                ShowLoginNotice(AiProvider.Codex);
-                QueueInitialRefresh(AiProvider.Codex, connected);
-            }
-        }
-        catch (OperationCanceledException) when (login.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            IsLoginWaiting = false;
-            if (!_isShuttingDown)
-                await DisplayAlertAsync(LocalizationManager.Text("login.add_codex_title"), ex.Message,
-                    LocalizationManager.Text("common.ok"));
-        }
-        finally
-        {
-            if (ReferenceEquals(_loginCts, login))
-            {
-                _loginCts = null;
-                IsLoginWaiting = false;
-            }
-            _isCodexCliLoginRunning = false;
-        }
+        await ShowOperationErrorAsync(result, provider == AiProvider.Codex
+            ? LocalizationManager.Text("login.add_codex_title") : provider.Label());
     }
 
     internal async void OnLanguageSelectionChanged(object? sender, EventArgs e)
@@ -702,11 +553,15 @@ public partial class MainPage : ContentPage
 
     private void OnCancelLoginClicked(object? sender, EventArgs e)
     {
-        _loginCts?.Cancel();
+        _refresh.Operations.Cancel();
         IsLoginWaiting = false;
     }
 
-    internal Task RefreshWorkspaceAsync() => RefreshAllAsync(RefreshPriority.Manual);
+    internal Task RefreshWorkspaceAsync() => _refresh.RefreshAllAsync(RefreshPriority.Manual);
+
+    private WorkspaceHomeView? RefreshShortcutTarget =>
+        CurrentTab == "Workspace" && !IsLoginWaiting && _refresh.Loaded && !_refresh.Stopping
+            ? TabContentHost.Content as WorkspaceHomeView : null;
 
 #if WINDOWS
     private void AttachWindowInputHandlers()
@@ -775,8 +630,22 @@ public partial class MainPage : ContentPage
         return false;
     }
 
-    private void OnWindowKeyDown(object sender, KeyRoutedEventArgs e)
+    private static bool IsModifierDown(VirtualKey key) =>
+        (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) &
+            Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+    private async void OnWindowKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == VirtualKey.F5 && RefreshShortcutTarget is { } target &&
+            !IsModifierDown(VirtualKey.Control) && !IsModifierDown(VirtualKey.Shift) &&
+            !IsModifierDown(VirtualKey.Menu) && !IsModifierDown(VirtualKey.LeftWindows) &&
+            !IsModifierDown(VirtualKey.RightWindows))
+        {
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown) await target.RefreshAllAsync();
+            return;
+        }
+
 #if DOCUMENTATION_PREVIEW
         if (e.Key == VirtualKey.F8 && Handler?.PlatformView is FrameworkElement previewRoot)
         {
@@ -803,109 +672,6 @@ public partial class MainPage : ContentPage
 
     }
 #endif
-
-    // NEW: Token refresh semaphore (single token refresh at a time)
-    // Scheduler Cts per account to allow cancellation/rescheduling
-    private async Task UpdateCodexAccountData(CodexAccount account, CancellationToken cancellationToken, bool reuseServer)
-    {
-        try
-        {
-            if (OperatingSystem.IsMacCatalyst() && !account.CliProfileId.HasValue)
-                throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
-            var usage = account.CliProfileId is { } profileId
-                ? await _codexCli.ReadUsageAsync(profileId, account.email, cancellationToken, reuseServer)
-                : await _codexApi.FetchUsageAsync(account.access_token,
-                    string.IsNullOrEmpty(account.account_id) ? null : account.account_id, cancellationToken);
-
-            if (usage != null)
-            {
-                // Global validation check: Ensure the response isn't completely empty
-                if (usage.RateLimit?.PrimaryWindow == null && usage.RateLimit?.SecondaryWindow == null && usage.Credits == null)
-                {
-                    throw new Exception("Received suspiciously invalid usage data (all elements are null).");
-                }
-
-                await MainThread.InvokeOnMainThreadAsync(() =>
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    account.SubscriptionUntil = usage.SubscriptionUntil;
-                    if (!string.IsNullOrEmpty(usage.PlanType))
-                        account.plan_type = usage.PlanType;
-                    if (!string.IsNullOrWhiteSpace(usage.AccountId))
-                        account.account_id = usage.AccountId;
-
-                    var (primaryWindow, secondaryWindow) = NormalizeWindows(
-                        usage.RateLimit?.PrimaryWindow, usage.RateLimit?.SecondaryWindow);
-                    account.PrimaryWindowSeconds = primaryWindow?.LimitWindowSeconds;
-                    account.SecondaryWindowSeconds = secondaryWindow?.LimitWindowSeconds;
-                    account.PrimaryResetAt = primaryWindow?.ResetAt ?? 0;
-                    account.SecondaryResetAt = secondaryWindow?.ResetAt ?? 0;
-                    account.primaryUsedPercent = primaryWindow?.UsedPercent ?? 0;
-                    account.secondaryUsedPercent = secondaryWindow?.UsedPercent ?? 0;
-                    account.primaryWindowLabel = CodexApiService.FormatWindowName(primaryWindow?.LimitWindowSeconds ?? 0);
-                    account.secondaryWindowLabel = secondaryWindow is null
-                        ? string.Empty : CodexApiService.FormatWindowName(secondaryWindow.LimitWindowSeconds);
-                    account.primaryResetDescription = primaryWindow is null
-                        ? string.Empty : CodexApiService.FormatResetTime(primaryWindow.ResetAt);
-                    account.secondaryResetDescription = secondaryWindow is null
-                        ? string.Empty : CodexApiService.FormatResetTime(secondaryWindow.ResetAt);
-
-                    account.CreditsStale = usage.Credits?.GetBalance() is null;
-                    if (usage.Credits != null)
-                    {
-                        account.has_credits = usage.Credits.HasCredits;
-                        account.unlimited_credits = usage.Credits.Unlimited;
-                        var balance = usage.Credits.GetBalance();
-                        if (balance.HasValue) { account.credits = balance.Value; account.CreditsCheckedAt = DateTimeOffset.UtcNow; }
-                    }
-
-                    if (usage.Promo != null && !string.IsNullOrWhiteSpace(usage.Promo.Message))
-                    {
-                        account.PromoMessage = usage.Promo.Message;
-                    }
-                    else
-                    {
-                        account.PromoMessage = string.Empty;
-                    }
-
-                    // 3. Handle Trial Expiration (Detect if access is revoked via Promo Message)
-                    account.PromoMessage = usage.Promo?.Message ?? "";
-                    if (!string.IsNullOrEmpty(account.PromoMessage) && 
-                        (account.PromoMessage.Contains("To continue using Codex", StringComparison.OrdinalIgnoreCase) ||
-                         account.PromoMessage.Contains("start a free trial of Plus", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        account.IsTrialExpired = true;
-                        // Force usage to 100% if trial is expired
-                        account.primaryUsedPercent = 100;
-                    }
-                    else
-                    {
-                        account.IsTrialExpired = false;
-                    }
-
-                    account.last_updated = DateTime.Now;
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Codex update failed", ex);
-            throw;
-        }
-    }
-
-    private static (CodexApiService.WindowSnapshot? Shorter, CodexApiService.WindowSnapshot? Longer) NormalizeWindows(
-        CodexApiService.WindowSnapshot? primary, CodexApiService.WindowSnapshot? secondary)
-    {
-        if (primary is null)
-            return (secondary, null);
-
-        if (secondary is { LimitWindowSeconds: > 0 } &&
-            primary.LimitWindowSeconds > secondary.LimitWindowSeconds)
-            return (secondary, primary);
-
-        return (primary, secondary);
-    }
 
     private async Task ShowAccountErrorAsync(object? account)
     {
@@ -968,6 +734,8 @@ public partial class MainPage : ContentPage
 
         if (authenticationExpired)
         {
+            using var promptReservation = _refresh.Operations.TryBegin();
+            if (promptReservation == null) return;
             bool opensBrowser = account is CloudAccount or CodexAccount;
             var prompt = opensBrowser
                 ? LocalizationManager.Format("login.browser_confirm_detail", account is CloudAccount ? "Antigravity" : provider)
@@ -978,8 +746,11 @@ public partial class MainPage : ContentPage
                 LocalizationManager.Text(opensBrowser ? "login.open_browser" : "common.reauthenticate"),
                 LocalizationManager.Text("common.close"));
 
-            if (shouldReauthenticate && account is not null)
+            if (shouldReauthenticate && promptReservation.Ready && account != null)
+            {
+                promptReservation.Dispose();
                 await ReauthenticateAccountAsync(account);
+            }
             return;
         }
 
@@ -994,8 +765,8 @@ public partial class MainPage : ContentPage
             case CloudAccount cloud:
                 await ConnectAgyAsync(cloud.id, browserConfirmed: true);
 #else
-            case CloudAccount:
-                await LoginWithGoogleAsync(browserConfirmed: true);
+            case CloudAccount cloud:
+                await LoginWithGoogleAsync(cloud, browserConfirmed: true);
 #endif
                 break;
             case CodexAccount codex when !string.IsNullOrWhiteSpace(codex.email):
@@ -1021,7 +792,7 @@ public partial class MainPage : ContentPage
             var fileName = providerTab == AiProvider.Antigravity
                 ? "AIUsageMonitor_accounts.json"
                 : "AIUsageMonitor_codex_accounts.json";
-            var json = _accountFileService.Export(providerTab.Value);
+            var json = _actions.Export(providerTab.Value);
 
             using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
             var fileSaverResult = await CommunityToolkit.Maui.Storage.FileSaver.Default.SaveAsync(fileName, stream);
@@ -1047,7 +818,8 @@ public partial class MainPage : ContentPage
     {
         DismissAccountMenu();
         if (!ProviderAvailability.AccountFiles) return;
-        if (await SelectAccountFileProviderAsync() is not { } provider)
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null || await SelectAccountFileProviderAsync() is not { } provider || !request.Ready)
             return;
 
         try
@@ -1063,31 +835,30 @@ public partial class MainPage : ContentPage
 
             if (result != null)
             {
-                await _refreshCoordinator.RunExclusiveAsync(new(provider, null), async () =>
+                var imported = await _actions.ImportAsync(request, provider, result.FullPath);
+                if (imported == null || _refresh.Stopping) return;
+                if (imported.ErrorKey != null)
                 {
-                    await _accountFileService.ImportAsync(provider, result.FullPath);
-                    if (provider == AiProvider.Antigravity)
-                        UpdateDisplayIndices();
-                    else if (provider == AiProvider.Codex)
-                        UpdateCodexDisplayIndices();
-                });
-                NotifyStatsChanged();
-                if (_isShuttingDown)
+                    await ShowOperationErrorAsync(imported, LocalizationManager.Text("errors.import_failed_title"));
                     return;
+                }
+                _providerSnapshots.Clear();
+                if (provider == AiProvider.Antigravity) UpdateDisplayIndices();
+                else UpdateCodexDisplayIndices();
+                NotifyStatsChanged();
                 await DisplayAlertAsync(
                     LocalizationManager.Text("messages.import_success_title"),
                     LocalizationManager.Text("messages.accounts_imported"),
                     LocalizationManager.Text("common.ok"));
             }
         }
-        catch (OperationCanceledException) when (_isShuttingDown)
+        catch (OperationCanceledException) { }
+        catch (Exception)
         {
-        }
-        catch (Exception ex)
-        {
+            if (_refresh.Stopping) return;
             await DisplayAlertAsync(
                 LocalizationManager.Text("errors.import_failed_title"),
-                ex.Message,
+                LocalizationManager.Text("errors.import_failed_detail"),
                 LocalizationManager.Text("common.ok"));
         }
     }
@@ -1110,7 +881,7 @@ public partial class MainPage : ContentPage
     {
         UpdateWorkspaceOverview();
 
-        if (_isShuttingDown || (!NotificationSettings.EnableSlackNotifications && !NotificationSettings.EnableScheduledAlerts))
+        if (_refresh.Stopping || (!NotificationSettings.EnableSlackNotifications && !NotificationSettings.EnableScheduledAlerts))
             return;
         _accountDigestCoordinator.Schedule(BuildAccountDigestEntries);
     }
@@ -1168,77 +939,6 @@ public partial class MainPage : ContentPage
     }
 
     // Removed UpdateAccountData as it is now in GoogleRadarService
-
-    private async Task RemoveAccountWithConfirmationAsync<TAccount>(
-        string accountId,
-        IEnumerable<TAccount> accounts,
-        Func<TAccount, string> getId,
-        Func<TAccount, string> getDisplayName,
-        Func<TAccount, string> getDisplayEmail,
-        AiProvider provider,
-        Func<string, Task> removeAccount,
-        Action? afterRemove = null)
-    {
-        if (!_accountsLoaded || _loginCts != null) return;
-#if MACCATALYST
-        if (_resetPending) return;
-#endif
-        if (_isRemovingAccount)
-            return;
-
-        _isRemovingAccount = true;
-        try
-        {
-            var account = accounts.FirstOrDefault(item => getId(item) == accountId);
-            if (account is null)
-                return;
-
-            var displayName = getDisplayName(account);
-            var displayEmail = getDisplayEmail(account);
-            var accountLabel = string.IsNullOrWhiteSpace(displayEmail)
-                ? displayName
-                : $"{displayName}\n{displayEmail}";
-
-            if (!await DisplayAlertAsync(
-                    LocalizationManager.Text("account.remove.confirm_title"),
-                    LocalizationManager.Format("account.remove.confirm_message", provider.Label(), accountLabel),
-                    LocalizationManager.Text("common.yes"),
-                    LocalizationManager.Text("common.no")))
-                return;
-
-            await _refreshCoordinator.RunExclusiveAsync(new RefreshKey(provider, accountId),
-                () => removeAccount(accountId));
-            afterRemove?.Invoke();
-            NotifyStatsChanged();
-        }
-        catch (OperationCanceledException) when (_isShuttingDown)
-        {
-        }
-        finally
-        {
-            _isRemovingAccount = false;
-        }
-    }
-
-    private Task ConfirmRemoveCodexAccountAsync(string id) =>
-        _isCodexCliLoginRunning ? Task.CompletedTask : RemoveAccountWithConfirmationAsync(
-                id,
-                CodexAccounts,
-                account => account.id,
-                account => account.DisplayName,
-                account => account.DisplayEmail,
-                AiProvider.Codex,
-                RemoveCodexAccountAsync,
-                UpdateCodexDisplayIndices);
-
-    private async Task RemoveCodexAccountAsync(string id)
-    {
-        var account = CodexAccounts.FirstOrDefault(item => item.id == id);
-        if (account != null)
-            await RemoveLocalAccountAsync(new(AiProvider.Codex, id, account.CliProfileId, account.account_id),
-                () => _codexAccountManager.RemoveAccountEntryAsync(id));
-
-    }
 
     internal async void OnOpenCodexSiteClicked(object? sender, EventArgs e)
     {

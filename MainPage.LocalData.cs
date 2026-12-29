@@ -5,40 +5,13 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
-#if MACCATALYST
-    private bool _resetPending;
-#endif
-
-    private AccountCleanup Cleanup => new(_tokenStorage, _workspaceHomeViewModel.RemoveAlias,
-        _codexCli.DeleteLocalProfileAsync,
-#if MACCATALYST
-        AntigravityProfiles.Current.Remove);
-#else
-        _ => { }); // Windows has no per-account agy home.
-#endif
-
-    private async Task RemoveLocalAccountAsync(AccountCleanup.Target target, Func<Task> commit)
-    {
-        try { await Cleanup.RemoveAsync(target, commit); }
-        catch (Exception ex)
-        {
-            Log.Error($"Local deletion failed ({ex.GetType().Name})");
-            if (_isShuttingDown) return;
-            bool retained = FindWorkspaceAccount(target.Provider, target.Id) != null;
-            RenderWorkspaceOverview();
-            await DisplayAlertAsync(LocalizationManager.Text("account.remove.confirm_title"),
-                LocalizationManager.Text(retained ? "account.remove.save_failed" : "settings.cleanup_failed"),
-                LocalizationManager.Text("common.ok"));
-        }
-    }
-
     private async Task RetryAccountCleanupAsync()
     {
-        try { await Cleanup.RetryAsync(); }
+        try { await _actions.RetryCleanupAsync(_workspaceHomeViewModel.RemoveAlias); }
         catch (Exception ex)
         {
             Log.Error($"Pending cleanup failed ({ex.GetType().Name})");
-            if (!_isShuttingDown)
+            if (!_refresh.Stopping)
                 await DisplayAlertAsync(LocalizationManager.Text("account.remove.confirm_title"),
                     LocalizationManager.Text("settings.cleanup_failed"), LocalizationManager.Text("common.ok"));
         }
@@ -47,40 +20,38 @@ public partial class MainPage
 #if MACCATALYST
     internal async Task ResetLocalDataAsync()
     {
-        if (_resetPending || _isShuttingDown) return;
-        _resetPending = true;
+        if (_refresh.Stopping) return;
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null)
+        {
+            await DisplayAlertAsync(LocalizationManager.Text("settings.reset_data"),
+                LocalizationManager.Text("settings.data_busy"), LocalizationManager.Text("common.ok"));
+            return;
+        }
+
+        if (!await DisplayAlertAsync(LocalizationManager.Text("settings.reset_data"),
+            LocalizationManager.Text("settings.reset_confirm"), LocalizationManager.Text("settings.reset_quit"),
+            LocalizationManager.Text("common.cancel"))) return;
+
+        if (!request.Ready) return;
+        IsEnabled = false;
         try
         {
-            if (_isRemovingAccount || _loginCts is not null || _isCodexCliLoginRunning || !_accountsLoaded)
+            MacLoginItem.SetEnabled(false);
+            await StopRefreshAsync();
+            await Task.Run(() =>
             {
-                await DisplayAlertAsync(LocalizationManager.Text("settings.reset_data"),
-                    LocalizationManager.Text("settings.data_busy"), LocalizationManager.Text("common.ok"));
-                return;
-            }
-
-            if (!await DisplayAlertAsync(LocalizationManager.Text("settings.reset_data"),
-                LocalizationManager.Text("settings.reset_confirm"), LocalizationManager.Text("settings.reset_quit"),
-                LocalizationManager.Text("common.cancel"))) return;
-
-            IsEnabled = false;
-            try
-            {
-                MacLoginItem.SetEnabled(false);
-                await StopRefreshAsync();
-                await Task.Run(LocalAppData.Reset);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Could not clear app data", ex);
-                await DisplayAlertAsync(LocalizationManager.Text("settings.reset_data"),
-                    LocalizationManager.Text("settings.reset_failed"), LocalizationManager.Text("common.ok"));
-            }
-            QuitMacApp();
+                LocalAppData.Reset();
+                if (!DocumentationPreview.Enabled) ProtectedSecret.RemoveKeyAfterReset();
+            });
         }
-        finally
+        catch (Exception ex)
         {
-            _resetPending = false;
+            Log.Error("Could not clear app data", ex);
+            await DisplayAlertAsync(LocalizationManager.Text("settings.reset_data"),
+                LocalizationManager.Text("settings.reset_failed"), LocalizationManager.Text("common.ok"));
         }
+        QuitMacApp();
     }
 #endif
 }

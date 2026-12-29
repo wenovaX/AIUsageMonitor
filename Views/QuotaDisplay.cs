@@ -5,14 +5,72 @@ namespace AIUsageMonitor.Views;
 
 internal static class QuotaDisplay
 {
+    internal static string DisabledWindowLabel(ProviderQuota quota, IEnumerable<ProviderQuota> windows) =>
+        LocalizationManager.Text(ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows)
+            ? "workspace.weekly_exhausted_mac" : "workspace.disabled_window_mac");
+
+    internal static string WindowLabel(ProviderQuota quota) => quota.WindowDurationSeconds switch
+    {
+        QuotaWindows.FiveHourWindow => "5h",
+        QuotaWindows.WeeklyWindow => LocalizationManager.Text("codex.weekly"),
+        int seconds => CodexApiService.FormatWindowName(seconds),
+        _ => ""
+    };
+
+    public static string ScopeLabel(ProviderQuota quota) =>
+        quota.Label ?? (quota.Scope switch
+        {
+            "gemini" => "Gemini",
+            "non_gemini" => LocalizationManager.Text("workspace.non_gemini"),
+            "primary" => LocalizationManager.Text("workspace.primary_quota"),
+            "secondary" => LocalizationManager.Text("workspace.secondary_quota"),
+            _ => quota.Scope
+        });
+
+    public static string RemainingLabel(ProviderQuota quota, bool unavailable = false,
+        IEnumerable<ProviderQuota>? windows = null)
+    {
+        if (!unavailable && windows != null && ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows))
+            return string.Empty;
+        if (unavailable || quota.Limit <= 0)
+            return "—";
+
+        var remaining = Math.Clamp(quota.Limit - quota.Used, 0, quota.Limit);
+        return remaining is > 0 and < 1 ? "<1%" : $"{remaining:0}%";
+    }
+
+    internal static void AppendMenuAccount(List<string> lines, ProviderAccount account, string name,
+        string? status, DateTimeOffset now)
+    {
+        var title = string.Join("   ·   ", new[] { account.Descriptor.Label, name, account.PlanDisplay, status }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+        lines.Add("#" + title);
+        if (account.Quotas.Count == 0)
+            lines.Add(" " + LocalizationManager.Text(account.Provider == AiProvider.Antigravity &&
+                !account.AgyLinked ? "workspace.agy_required" : "workspace.no_snapshot"));
+        var families = account.Provider == AiProvider.Antigravity
+            ? account.Quotas.ToLookup(q => q.Scope) : null;
+        foreach (var quota in account.Quotas)
+        {
+            var scope = ScopeLabel(quota);
+            var period = Period(quota);
+            if (families != null && quota.WindowDurationSeconds.HasValue) period = $"{scope} · {period}";
+            // Antigravity has independent model families. Only compare limits in this family.
+            var windows = families?[quota.Scope] ?? account.Quotas;
+            string countdown = Countdown(account, windows, quota, now);
+            string remaining = RemainingLabel(quota, account.HasError, windows);
+            lines.Add($"={period}\t{countdown}\t{remaining}");
+        }
+    }
+
     internal static string Period(ProviderQuota quota) => quota.WindowDurationSeconds.HasValue
-        ? WorkspaceGaugeTile.WindowLabel(quota) : quota.Scope == "gemini" ? LocalizationManager.Text("workspace.remaining_mac") : WorkspaceGaugeTile.ScopeLabel(quota);
+        ? WindowLabel(quota) : quota.Scope == "gemini" ? LocalizationManager.Text("workspace.remaining_mac") : ScopeLabel(quota);
 
     internal static string Countdown(ProviderAccount account, IEnumerable<ProviderQuota> windows,
         ProviderQuota quota, DateTimeOffset now)
     {
         if (account.HasError) return "—";
-        if (quota.Disabled) return WorkspaceGaugeTile.DisabledWindowLabel(quota, windows);
+        if (quota.Disabled) return DisabledWindowLabel(quota, windows);
         if (quota.Limit <= 0) return LocalizationManager.Text("workspace.missing_window_mac");
         if (quota.ResetsAt is not { } reset) return "—";
         var wait = reset - now;

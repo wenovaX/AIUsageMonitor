@@ -143,13 +143,13 @@ internal sealed partial class WorkspaceGaugeTile
     {
         if (_grouped == grouped) return;
         _grouped = grouped;
-        if (_provider is { } provider) UpdateWindowsIdentity(provider);
+        if (_account != null) UpdateWindowsIdentity(_account.Descriptor);
     }
 
-    private void UpdateWindowsIdentity(AiProvider provider)
+    private void UpdateWindowsIdentity(ProviderDescriptor provider)
     {
         var identity = WorkspaceProviderIdentity.For(provider);
-        _service.Text = $"{identity.Mark}  {provider.Label()}";
+        _service.Text = $"{identity.Mark}  {provider.Label}";
         _service.TextColor = identity.ShortArc;
         var api = _account?.ApiMetrics;
         UpdateApiFooter(api, identity.ShortArc);
@@ -204,7 +204,7 @@ internal sealed partial class WorkspaceGaugeTile
     {
         _selectionBackground = null;
         if (_account is not { } account) return;
-        var tint = WorkspaceProviderIdentity.For(account.Provider).DrawerTint;
+        var tint = WorkspaceProviderIdentity.For(account.Descriptor).DrawerTint;
         if (_selected)
         {
             _selectionBackground = new LinearGradientBrush(new GradientStopCollection
@@ -384,13 +384,8 @@ internal sealed partial class WorkspaceGaugeTile
         var changed = false;
         for (int i = 0; i < _frame.Meters.Length; i++)
         {
-            var quota = _quotas[i];
-            var pulse = ProviderQuotaSummary.RefillPulseProgress(quota, now);
             var marker = _error || _account?.RequiresSubscription != false ? default :
-                new RefillMark(ProviderQuotaSummary.RemainingRefillFraction(quota, now),
-                    ProviderQuotaSummary.RefillStrength(quota), pulse,
-                    quota.Used >= quota.Limit * .5 || pulse.HasValue,
-                    ProviderQuotaSummary.RefillLabel(quota, now), RefillCue.For(quota.ResetsAt - now));
+                RefillMark.For(_quotas[i], now);
             if (_frame.Marks[i] == marker) continue;
             _frame.Marks[i] = marker;
             changed = true;
@@ -428,7 +423,7 @@ internal sealed partial class WorkspaceGaugeTile
         for (int i = 0; motion && i < _frame.Meters.Length; i++)
         {
             var mark = _frame.Marks[i];
-            if (!mark.Visible) continue;
+            if (!mark.HasGlow) continue;
             animate = true;
             if (mark.Drift) _frameInterval = Math.Min(_frameInterval, 60);
         }

@@ -82,6 +82,40 @@ public class AccountManagerService
     }
 #endif
 
+    // Google metadata is independent of the agy login. Never change the CLI identity,
+    // reorder accounts or publish uncommitted credentials during a reconnect.
+    internal async Task SaveMetadataLoginAsync(CloudAccount account, UserInfo info, TokenResponse tokens,
+        bool sessionOnly = false)
+    {
+        EnsureWritable();
+        await _saveSemaphore.WaitAsync();
+        try
+        {
+            if (!Accounts.Contains(account) || string.IsNullOrWhiteSpace(info.email) ||
+                !string.Equals(info.email, account.email, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(tokens.access_token))
+                throw new InvalidDataException();
+
+            var staged = JsonFileUtility.Deserialize<List<CloudAccount>>(
+                JsonFileUtility.Serialize(new List<CloudAccount> { account }))!.Single();
+            staged.name = string.IsNullOrWhiteSpace(info.name) ? account.name : info.name;
+            staged.avatar_url = info.picture ?? "";
+            var rows = Accounts.Select(a => a == account ? staged : a).ToList();
+            var refresh = string.IsNullOrWhiteSpace(tokens.refresh_token) ? account.refresh_token : tokens.refresh_token;
+            if (sessionOnly)
+                await JsonFileUtility.WriteAsync(_filePath, rows);
+            else
+                refresh = await _tokenStorage.CommitLoginAsync(account.id, tokens.access_token, refresh,
+                    () => JsonFileUtility.WriteAsync(_filePath, rows));
+            account.GoogleSessionOnly = sessionOnly;
+            account.access_token = tokens.access_token;
+            account.refresh_token = refresh;
+            account.name = staged.name;
+            account.avatar_url = staged.avatar_url;
+        }
+        finally { _saveSemaphore.Release(); }
+    }
+
     internal async Task SaveLoginAsync(CloudAccount account)
     {
         EnsureWritable();
@@ -106,7 +140,7 @@ public class AccountManagerService
                 if (string.IsNullOrWhiteSpace(account.refresh_token)) account.refresh_token = previous.refresh_token;
             }
             var rows = Accounts.Where(a => a != previous).Append(account).ToList();
-            await _tokenStorage.CommitLoginAsync(account.id, account.access_token, account.refresh_token,
+            account.refresh_token = await _tokenStorage.CommitLoginAsync(account.id, account.access_token, account.refresh_token,
                 () => JsonFileUtility.WriteAsync(_filePath, rows));
             AddOrUpdateAccount(account);
         }
@@ -123,7 +157,7 @@ public class AccountManagerService
         try
         {
             // Ensure all tokens are in local token storage before saving JSON.
-            await _tokenStorage.SaveAccountTokensAsync(Accounts.Select(account =>
+            await _tokenStorage.SaveAccountTokensAsync(Accounts.Where(account => !account.GoogleSessionOnly).Select(account =>
                 (account.id, (string?)account.access_token, account.refresh_token)).ToArray());
 
             await JsonFileUtility.WriteAsync(_filePath, Accounts.ToList());

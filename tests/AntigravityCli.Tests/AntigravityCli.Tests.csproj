@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Views/CardMetrics.cs" />
+    <Compile Include="../../Services/GoogleApiService.cs;../../Services/GoogleAccountMetadata.cs;../../Services/LogService.cs" />
     <Compile Include="../../Services/QuotaWindows.cs" />
     <Compile Include="../../Services/ProviderQuotaSummary.cs;../../Services/AntigravityQuotaRules.cs;../../Services/AiProvider.cs;../../Services/ProviderPlanTier.cs;../../Services/AntigravityProfiles.cs;../../Services/AntigravityCliStatus.cs;../../Models/TokenModels.cs;../../Models/IRefreshableAccount.cs;../../Localization/LocalizationManager.cs" />
   </ItemGroup>

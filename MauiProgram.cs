@@ -43,33 +43,45 @@ namespace AIUsageMonitor
             builder.Services.AddSingleton<NotificationService>();
             builder.Services.AddSingleton<AccountDigestCoordinator>();
             builder.Services.AddSingleton<WorkspaceAliases>();
-            builder.Services.AddTransient<WorkspaceHomeViewModel>(services =>
-                new WorkspaceHomeViewModel(services.GetRequiredService<WorkspaceAliases>()));
+            // Register local observation adapters as IObservedProvider here.
+            builder.Services.AddTransient(services => new AccountDirectory(
+                services.GetRequiredService<AccountManagerService>().Accounts,
+                services.GetRequiredService<CodexAccountManagerService>().Accounts,
+#if MACCATALYST
+                isAgyLinked: AntigravityProfiles.Current.IsLinked,
+#else
+                projects: services.GetRequiredService<ApiProjectUsageService>().Accounts,
+#endif
+                observations: services.GetServices<IObservedProvider>()));
             builder.Services.AddSingleton<AccountManagerService>();
             builder.Services.AddSingleton<CodexAccountManagerService>();
             builder.Services.AddSingleton<AccountFileService>();
+            builder.Services.AddSingleton<AccountActions>();
             builder.Services.AddSingleton<OpenAIAuthService>();
             builder.Services.AddSingleton<CodexApiService>();
             builder.Services.AddSingleton<CodexCliService>();
+            builder.Services.AddSingleton<CodexUsageService>();
             builder.Services.AddSingleton<GoogleApiService>();
             builder.Services.AddSingleton<OAuthService>();
             builder.Services.AddSingleton<GoogleRadarService>();
             builder.Services.AddSingleton<ApiProjectUsageService>();
+            builder.Services.AddSingleton<IRefreshProviders, RefreshProviders>();
             builder.Services.AddTransient<AppShell>();
-            builder.Services.AddTransient(serviceProvider => new MainPage(
-                serviceProvider.GetRequiredService<PlatformManager>(),
-                serviceProvider.GetRequiredService<TokenStorageService>(),
-                serviceProvider.GetRequiredService<NotificationService>(),
-                serviceProvider.GetRequiredService<AccountDigestCoordinator>(),
-                serviceProvider.GetRequiredService<AccountFileService>(),
-                serviceProvider.GetRequiredService<WorkspaceHomeViewModel>(),
-                serviceProvider.GetRequiredService<AccountManagerService>(),
-                serviceProvider.GetRequiredService<CodexAccountManagerService>(),
-                serviceProvider.GetRequiredService<OpenAIAuthService>(),
-                serviceProvider.GetRequiredService<CodexApiService>(),
-                serviceProvider.GetRequiredService<CodexCliService>(),
-                serviceProvider.GetRequiredService<GoogleRadarService>(),
-                serviceProvider.GetRequiredService<ApiProjectUsageService>()));
+            builder.Services.AddTransient(serviceProvider =>
+            {
+                var directory = serviceProvider.GetRequiredService<AccountDirectory>();
+                return new MainPage(
+                    serviceProvider.GetRequiredService<PlatformManager>(),
+                    serviceProvider.GetRequiredService<NotificationService>(),
+                    serviceProvider.GetRequiredService<AccountDigestCoordinator>(),
+                    serviceProvider.GetRequiredService<AccountActions>(),
+                    directory,
+                    new WorkspaceHomeViewModel(serviceProvider.GetRequiredService<WorkspaceAliases>(), directory.Registry),
+                    serviceProvider.GetRequiredService<AccountManagerService>(),
+                    serviceProvider.GetRequiredService<CodexAccountManagerService>(),
+                    serviceProvider.GetRequiredService<IRefreshProviders>(),
+                    serviceProvider.GetRequiredService<CodexCliService>());
+            });
 
 #if DEBUG
     		builder.Logging.AddDebug();

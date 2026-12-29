@@ -52,22 +52,37 @@ internal static class ProtectedSecret
     }
 
 #if !WINDOWS
+    private const string KeyName = "AIUsageMonitor.Protection.v2";
     private static readonly object Gate = new();
     private static byte[]? _key;
+    // Only after shutdown has drained all writers and userdata deletion succeeded.
+    internal static void RemoveKeyAfterReset()
+    {
+        lock (Gate)
+        {
+            if (_key != null) CryptographicOperations.ZeroMemory(_key);
+            _key = null;
+            var vault = Microsoft.Maui.Storage.SecureStorage.Default;
+            vault.Remove(KeyName);
+            // Remove can also return false when this installation never stored a key.
+            if (vault.GetAsync(KeyName).GetAwaiter().GetResult() != null)
+                throw new IOException("Could not remove application protection key.");
+        }
+    }
+
     private static byte[] GetKey(bool create)
     {
         lock (Gate)
         {
             return _key ??= Task.Run(async () =>
             {
-                const string name = "AIUsageMonitor.Protection.v2";
                 var vault = Microsoft.Maui.Storage.SecureStorage.Default;
-                var saved = await vault.GetAsync(name);
+                var saved = await vault.GetAsync(KeyName);
                 if (saved == null && create)
                 {
                     var candidate = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-                    await vault.SetAsync(name, candidate);
-                    saved = await vault.GetAsync(name);
+                    await vault.SetAsync(KeyName, candidate);
+                    saved = await vault.GetAsync(KeyName);
                     if (candidate != saved) throw new CryptographicException();
                 }
                 return Convert.FromBase64String(saved ?? throw new CryptographicException());

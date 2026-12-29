@@ -1,0 +1,78 @@
+using AIUsageMonitor.Localization;
+using AIUsageMonitor.Models;
+using AIUsageMonitor.Services;
+using static AIUsageMonitor.Services.AiProvider;
+
+internal static class AccountDirectoryTests
+{
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    internal static void Run()
+    {
+        LocalizationManager.Initialize("en");
+        var cutoff = DateTime.Today;
+        var cloud = new CloudAccount { id = "same", name = "Cloud Name", email = "cloud@example.invalid" };
+        var cli = new CodexAccount { id = "same", name = "CLI Name", email = "cli@example.invalid",
+            last_updated = cutoff, PrimaryWindowSeconds = 18000, primaryUsedPercent = 25 };
+        var google = new List<CloudAccount> { cloud };
+        var codex = new List<CodexAccount> { cli };
+        ApiProjectAccount[] api =
+        [
+            new() { Provider = GeminiApi, id = "same", ProjectId = "demo-gemini", last_updated = cutoff.AddTicks(1) },
+            new() { Provider = OpenAiApi, id = "same", ProjectId = "demo-openai" }
+        ];
+        bool linked = false;
+        int probes = 0;
+        var directory = new AccountDirectory(google, codex, api, id => { probes++; return linked && id == cloud.id; });
+        var cache = new ProviderSnapshots();
+        IReadOnlyList<ProviderAccount> Read(bool anonymous = false) => cache.Read(directory, anonymous);
+        Check(directory.Find(Antigravity, "same") == cloud && directory.Find(Codex, "same") == cli &&
+            directory.Find(GeminiApi, "same") == api[0] && directory.Find(OpenAiApi, "same") == api[1] &&
+            directory.Find((AiProvider)2, "same") is null && directory.Find(Codex, "missing") is null, "Mixed identities");
+        var manual = directory.RefreshBatch(null);
+        Check(manual.Select(x => x.Provider).SequenceEqual([Antigravity, Codex, GeminiApi, OpenAiApi]), "Store order");
+        Array.Reverse(manual);
+        Check(directory[0] == cloud && directory.RefreshBatch(cutoff).Select(x => x.Account)
+            .SequenceEqual([cloud, cli, api[1]]), "Stale filter or live store changed");
+        var original = Read();
+        Check(ReferenceEquals(original, Read()) && probes == 1, "Unchanged read performed work");
+        cli.IsRefreshing = true;
+        var busy = Read();
+        Check(busy[1].IsRefreshing && !original[1].IsRefreshing && ReferenceEquals(original[1].Quotas, busy[1].Quotas)
+            && ReferenceEquals(original[0], busy[0]), "Phase update recreated quotas or mutated a reader");
+        cloud.access_token = "test-only";
+        var connected = Read();
+        Check(connected[0].HasGoogleLogin && !connected[0].AgyLinked && !original[0].HasGoogleLogin &&
+            ReferenceEquals(connected[1], busy[1]), "Metadata-only connection lost");
+        linked = true;
+        cache.Invalidate(cloud);
+        var verified = Read();
+        Check(verified[0].AgyLinked && verified[0].HasGoogleLogin && !connected[0].AgyLinked, "CLI link not invalidated");
+        cli.primaryUsedPercent = 90;
+        cache.Invalidate(cli);
+        var changed = Read();
+        Check(changed[1].Quotas.Single().Used == 90 && busy[1].Quotas.Single().Used == 25 &&
+            ReferenceEquals(verified[0], changed[0]), "Invalidated wrong row");
+        (api[0], api[1]) = (api[1], api[0]);
+        Check(Read()[2].Provider == OpenAiApi && Read()[3].Provider == GeminiApi, "Same-size reorder lost");
+        codex[0] = new() { id = cli.id, name = "Replacement" };
+        Check(Read()[1].DisplayName == "Replacement" && directory.Find(Codex, cli.id) == codex[0], "Replacement lost");
+        var hidden = Read(true);
+        Check(hidden.All(x => x.Email is null) && hidden[0].DisplayName != cloud.name &&
+            hidden[1].DisplayName != codex[0].name &&
+            hidden[2].DisplayName == LocalizationManager.Format("api_projects.anonymous", 1) &&
+            hidden[3].DisplayName == LocalizationManager.Format("api_projects.anonymous", 2), "Identity leaked or wrong index");
+        LocalizationManager.Initialize("ko");
+        Check(Read(true)[2].DisplayName == LocalizationManager.Format("api_projects.anonymous", 1) &&
+            !ReferenceEquals(Read(true), hidden), "Language change lost");
+        google.Clear();
+        Check(Read().Count == 3 && directory.Find(Antigravity, cloud.id) is null && Read()[0].Provider == Codex,
+            "Removed account still present");
+        var empty = new AccountDirectory([], []);
+        Check(empty.RefreshBatch(null).Length == 0 && cache.Read(empty, false).Count == 0, "Empty list not cleared");
+        Console.WriteLine("PASS directory, provider isolation, shared API indices, snapshots, reconnect, stale filter and privacy");
+    }
+}

@@ -62,7 +62,7 @@ internal sealed class CodexCliService
                 // Never accept stale credentials left by an earlier login attempt.
                 timeout.Token.ThrowIfCancellationRequested();
                 if (!File.Exists(auth) || File.GetLastWriteTimeUtc(auth) == previous)
-                    throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_login_failed"));
+                    throw new CodexCliException("errors.codex_cli_login_failed");
                 return await VerifySavedLoginAsync(profileId, timeout.Token);
             }, timeout.Token);
         }
@@ -81,7 +81,7 @@ internal sealed class CodexCliService
             var identity = await ReadIdentityAsync(server);
             var result = await server.RequestAsync("account/rateLimits/read");
             if (Property(result, "rateLimits").ValueKind != JsonValueKind.Object)
-                throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_login_failed"));
+                throw new CodexCliException("errors.codex_cli_login_failed");
             return identity;
         }, check.Token);
     }
@@ -206,7 +206,7 @@ internal sealed class CodexCliService
             {
                 if (Directory.Exists(GetProfileDirectory(profileId)) &&
                     await RunCommandAsync(profileId, "logout", timeout.Token) != 0)
-                    throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_command"));
+                    throw new CodexCliException("errors.codex_cli_command");
                 return true;
             }, timeout.Token);
         }
@@ -445,8 +445,7 @@ internal sealed class CodexCliService
         start.Environment.Remove("OPENAI_API_KEY");
         start.Environment.Remove("CODEX_ACCESS_TOKEN");
 
-        var process = Process.Start(start) ?? throw new InvalidOperationException(
-            LocalizationManager.Text("errors.codex_cli_command"));
+        var process = Process.Start(start) ?? throw new CodexCliException("errors.codex_cli_command");
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         return process;
     }
@@ -517,12 +516,15 @@ internal sealed class CodexCliService
                 break;
             }
 
-            throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_command"));
+            throw new CodexCliException("errors.codex_cli_command");
         }
     }
 }
 
-internal sealed class CodexCliAuthenticationException(string messageKey)
+internal sealed class CodexCliAuthenticationException(string messageKey) : CodexCliException(messageKey);
+
+internal class CodexCliException(string messageKey)
     : InvalidOperationException(LocalizationManager.Text(messageKey))
 {
+    internal string MessageKey { get; } = messageKey;
 }

@@ -6,13 +6,15 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <Import Project="../AccountSources.props" />
   <ItemGroup>
-    <Compile Include="../../Services/QuotaWindows.cs" />
+    <Compile Include="../../ViewModels/WorkspaceHomeViewModel.cs;../../Services/WorkspaceAliases.cs;../../Services/WorkspaceViewOptions.cs;../../Services/DocumentationPreview.cs" />
+    <Compile Include="../../Services/AccountOperations.cs;../../Services/AccountActions.cs;../../Services/AccountCleanup.cs;../../Services/AccountFileService.cs;../../Services/AccountManagerService.cs;../../Services/ApiProjectUsageService.cs" />
+    <Compile Include="../../Services/RefreshSession.cs;../../Services/RefreshCoordinator.cs;../../Services/RefreshSchedule.cs;../../Services/ResetRefreshSchedule.cs;../../Services/RefreshSaves.cs" />
+    <Compile Include="../../Services/CodexUsageService.cs;../../Services/CodexAccountManagerService.cs;../../Services/OpenAIAuthService.cs" />
+    <Compile Include="../../Services/TokenStorageService.cs;../../Services/JsonFileUtility.cs;../../Services/LocalDataProtector.cs;../../Services/ProtectedSecret.cs;../../Services/LegacyAccountTokenReader.cs" />
+    <Compile Include="../AccountCleanup.Tests/TestSecureStorage.cs" Link="TestSecureStorage.cs" />
     <AssemblyMetadata Include="ApplicationDisplayVersion" Value="1.0.0" />
-    <Compile Include="../../Services/LocalAppData.cs;../../Services/CodexCliService.cs;../../Services/CodexExecutable.cs;../../Services/CodexApiService.cs;../../Services/LogService.cs;../../Services/AppRelease.cs" />
-    <Compile Include="../../Localization/LocalizationManager.cs" Link="LocalizationManager.cs" />
-    <EmbeddedResource Include="../../Resources/Strings/*.json"
-                      LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)"
-                      WithCulture="false" />
+    <Compile Include="../../Services/LocalAppData.cs;../../Services/CodexCliService.cs;../../Services/CodexExecutable.cs;../../Services/AppRelease.cs" />
   </ItemGroup>
 </Project>

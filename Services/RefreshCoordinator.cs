@@ -42,6 +42,8 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
     private bool _stopped;
     private int _networkGeneration;
     internal bool IsOffline { get; private set; }
+    internal bool IsPaused(RefreshKey key) =>
+        IsOffline && _jobs.TryGetValue(key, out var job) && job.Pending != null;
 
     internal void SetOffline(bool offline)
     {

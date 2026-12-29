@@ -25,7 +25,7 @@ internal static class CodexExecutable
                     (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0)
                     return candidate;
             }
-            throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_missing_mac"));
+            throw new CodexCliException("errors.codex_cli_missing_mac");
         }
         else if (OperatingSystem.IsWindows())
         {
@@ -62,6 +62,6 @@ internal static class CodexExecutable
 #endif
         }
 
-        throw new InvalidOperationException(LocalizationManager.Text("errors.codex_cli_missing"));
+        throw new CodexCliException("errors.codex_cli_missing");
     }
 }

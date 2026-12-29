@@ -1,0 +1,12 @@
+<Project>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../Views/QuotaDisplay.cs;$(MSBuildThisFileDirectory)../Services/QuotaPolicy.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/AiProvider.cs;$(MSBuildThisFileDirectory)../Services/ProviderPlanTier.cs;$(MSBuildThisFileDirectory)../Models/CodexModels.cs;$(MSBuildThisFileDirectory)../Models/TokenModels.cs;$(MSBuildThisFileDirectory)../Models/IRefreshableAccount.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/ObservedProvider.cs;$(MSBuildThisFileDirectory)../Services/AccountDirectory.cs;$(MSBuildThisFileDirectory)../Services/ApiProjectAccount.cs;$(MSBuildThisFileDirectory)../Services/ProviderSnapshots.cs;$(MSBuildThisFileDirectory)../Services/ProviderAccountCatalog.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/ProviderQuotaSummary.cs;$(MSBuildThisFileDirectory)../Services/QuotaWindows.cs;$(MSBuildThisFileDirectory)../Services/AntigravityQuotaRules.cs;$(MSBuildThisFileDirectory)../Services/CodexApiService.cs;$(MSBuildThisFileDirectory)../Services/LogService.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Localization/LocalizationManager.cs" Link="LocalizationManager.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../Resources/Strings/*.json"
+                      LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)"
+                      WithCulture="false" />
+  </ItemGroup>
+</Project>

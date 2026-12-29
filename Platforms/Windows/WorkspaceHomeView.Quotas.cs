@@ -22,7 +22,7 @@ public partial class WorkspaceHomeView
             groups.Add(new BoxView { Margin = new Thickness(0, 5) }, 1);
             groups.Add(new QuotaGroup(), 2);
         }
-        var identity = WorkspaceProviderIdentity.For(AiProvider.Antigravity);
+        var identity = WorkspaceProviderIdentity.For(_viewModel.Registry[AiProvider.Antigravity]);
         var gemini = (QuotaGroup)groups.Children[0];
         var divider = (BoxView)groups.Children[1];
         var external = (QuotaGroup)groups.Children[2];
@@ -76,7 +76,7 @@ public partial class WorkspaceHomeView
         {
             IsVisible = windows.Length > 0;
             if (!IsVisible) return;
-            _title.Text = WorkspaceGaugeTile.ScopeLabel(windows[0]);
+            _title.Text = QuotaDisplay.ScopeLabel(windows[0]);
             _title.TextColor = accent;
             _note.IsVisible = windows[0].Scope == "non_gemini" && windows.Any(q => q.RequiresCredits != false);
             _note.Text = LocalizationManager.Text(windows.All(q => q.RequiresCredits == true)
@@ -94,11 +94,11 @@ public partial class WorkspaceHomeView
                 var stamp = (VerticalStackLayout)row.Children[2];
                 var time = (Label)stamp.Children[0];
                 var date = (Label)stamp.Children[1];
-                period.Text = q.WindowDurationSeconds.HasValue ? WorkspaceGaugeTile.WindowLabel(q)
+                period.Text = q.WindowDurationSeconds.HasValue ? QuotaDisplay.WindowLabel(q)
                     : LocalizationManager.Text("workspace.remaining_mac");
                 period.TextColor = AppPalette.Get("TextSecondary");
-                value.Text = q.Disabled ? WorkspaceGaugeTile.DisabledWindowLabel(q, windows)
-                    : WorkspaceGaugeTile.RemainingLabel(q);
+                value.Text = q.Disabled ? QuotaDisplay.DisabledWindowLabel(q, windows)
+                    : QuotaDisplay.RemainingLabel(q);
                 value.FontSize = q.Disabled ? 13 : 19;
                 value.TextColor = q.Disabled ? AppPalette.Get("TextMuted") : WorkspaceGaugeDrawable.QuotaColor(q, accent);
                 var local = q.ResetsAt?.ToLocalTime();

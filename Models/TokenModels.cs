@@ -15,6 +15,9 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     public bool? CreditsReported { get; set; }
     public DateTimeOffset? CreditsCheckedAt { get; set; }
     public bool CreditsStale { get; set; }
+    internal bool GoogleSessionOnly { get; set; }
+    internal bool HasGoogleLogin => !string.IsNullOrWhiteSpace(refresh_token) || !string.IsNullOrWhiteSpace(access_token);
+    internal bool HasCreditBalance => CreditsReported ?? (credits != 0);
     private string _access_token = "";
     private ObservableCollection<string> _hiddenModels = new();
     private string _avatarUrl = "";
@@ -116,7 +119,8 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     }
 
     [JsonIgnore]
-    public string DisplayName => IsAnonymous ? $"Account {DisplayIndex + 1}" : name;
+    public string DisplayName => GetDisplayName(IsAnonymous, DisplayIndex);
+    internal string GetDisplayName(bool anonymous, int index) => anonymous ? $"Account {index + 1}" : name;
     
     [JsonIgnore]
     public string DisplayEmail => IsAnonymous ? provider : email;
@@ -136,22 +140,30 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
         } 
     }
 
-    public void UpdateQuotas(System.Collections.Generic.IEnumerable<ModelQuotaInfo> newQuotas)
+    public void UpdateQuotas(IEnumerable<ModelQuotaInfo> newQuotas)
     {
-        var incoming = newQuotas.GroupBy(q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds))
-            .Select(g => g.OrderBy(q => q.RemainingPercent).First()).ToArray();
-        if (_quotas.GroupBy(q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds)).Any(g => g.Count() > 1))
-            quotas = new System.Collections.ObjectModel.ObservableCollection<ModelQuotaInfo>(
-                _quotas.GroupBy(q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds)).Select(g => g.First()));
-        bool structureChanged = false;
-        var existingDict = System.Linq.Enumerable.ToDictionary(_quotas, q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds));
-        var newDict = System.Linq.Enumerable.ToDictionary(incoming, q => (q.ModelId ?? q.display_name, q.WindowDurationSeconds));
+        static (string Model, int? Window) Key(ModelQuotaInfo q) => (q.ModelId ?? q.display_name, q.WindowDurationSeconds);
 
-        foreach (var newQ in incoming)
+        // Materialize before modifying bound rows. Multiple CLI groups can map to one window.
+        var incoming = new Dictionary<(string, int?), ModelQuotaInfo>(_quotas.Count);
+        foreach (var quota in newQuotas)
         {
-            if (existingDict.TryGetValue((newQ.ModelId ?? newQ.display_name, newQ.WindowDurationSeconds), out var oldQ))
+            var key = Key(quota);
+            if (!incoming.TryGetValue(key, out var current) || quota.RemainingPercent < current.RemainingPercent)
+                incoming[key] = quota;
+        }
+
+        var existing = new Dictionary<(string, int?), ModelQuotaInfo>(_quotas.Count);
+        foreach (var quota in _quotas)
+            existing.TryAdd(Key(quota), quota);
+        if (existing.Count != _quotas.Count)
+            quotas = new(existing.Values);
+
+        bool structureChanged = false;
+        foreach (var (key, newQ) in incoming)
+        {
+            if (existing.TryGetValue(key, out var oldQ))
             {
-                // Equality check
                 if (oldQ.percentage != newQ.percentage)
                     oldQ.percentage = newQ.percentage;
 
@@ -172,7 +184,7 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
         for (int i = _quotas.Count - 1; i >= 0; i--)
         {
-            if (!newDict.ContainsKey((_quotas[i].ModelId ?? _quotas[i].display_name, _quotas[i].WindowDurationSeconds)))
+            if (!incoming.ContainsKey(Key(_quotas[i])))
             {
                 _quotas.RemoveAt(i);
                 structureChanged = true;

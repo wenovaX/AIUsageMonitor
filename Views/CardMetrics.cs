@@ -1,3 +1,5 @@
+using AIUsageMonitor.Services;
+
 namespace AIUsageMonitor.Views;
 
 internal static class CardMetrics
@@ -52,7 +54,18 @@ internal readonly record struct RefillCue(float Light, string GlowRole, string D
 
 internal readonly record struct RefillMark(float Fraction, float Strength, float? Pulse, bool Moving, string? Label, RefillCue Cue)
 {
+    internal static RefillMark For(ProviderQuota quota, DateTimeOffset now)
+    {
+        var label = ProviderQuotaSummary.RefillLabel(quota, now);
+        if (label == null) return default;
+        var pulse = ProviderQuotaSummary.RefillPulseProgress(quota, now);
+        return new(ProviderQuotaSummary.RemainingRefillFraction(quota, now),
+            ProviderQuotaSummary.RefillStrength(quota), pulse,
+            quota.Used >= quota.Limit * .5 || pulse.HasValue, label, RefillCue.For(quota.ResetsAt - now));
+    }
+
     internal bool Visible => Fraction > 0 && Label != null;
+    internal bool HasGlow => Visible && Strength > 0;
     internal bool HasTrail => Visible && Strength > .12f;
     internal bool Drift => HasTrail && Moving;
 }

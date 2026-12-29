@@ -6,11 +6,5 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <Compile Include="../../Services/AiProvider.cs;../../Services/ProviderPlanTier.cs;../../Models/CodexModels.cs;../../Models/TokenModels.cs;../../Models/IRefreshableAccount.cs" />
-    <Compile Include="../../Localization/LocalizationManager.cs" Link="LocalizationManager.cs" />
-    <EmbeddedResource Include="../../Resources/Strings/*.json"
-                      LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)"
-                      WithCulture="false" />
-  </ItemGroup>
+  <Import Project="../AccountSources.props" />
 </Project>

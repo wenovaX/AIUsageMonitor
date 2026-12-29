@@ -8,160 +8,73 @@ public partial class MainPage
 {
     internal async Task ConnectAgyAsync(string? id = null, bool browserConfirmed = false)
     {
-        if (!_accountsLoaded || _isBrowserLoginPromptOpen || _isRemovingAccount || _isShuttingDown || _loginCts != null) return;
-        var account = Accounts.FirstOrDefault(a => a.id == id);
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null) return;
+        var account = id == null ? null : _directory.Find(AiProvider.Antigravity, id) as CloudAccount;
         if (id != null && account == null) return;
-        if (AntigravityCliStatus.FindExecutable() == null)
+        if (!_actions.AgyInstalled)
         {
             if (await DisplayAlertAsync(LocalizationManager.Text("settings.agy_missing"),
                 LocalizationManager.Text("errors.agy_install"), LocalizationManager.Text("settings.agy_install_guide"),
-                LocalizationManager.Text("common.cancel")))
+                LocalizationManager.Text("common.cancel")) && request.Ready)
                 await Launcher.Default.OpenAsync(AntigravityCliStatus.InstallGuide);
             return;
         }
         if (!browserConfirmed)
         {
-            _isBrowserLoginPromptOpen = true;
-            try
-            {
-                var detail = account == null ? LocalizationManager.Text("login.agy_add")
-                    : LocalizationManager.Format("login.agy_detail", IsAnonymousMode ? account.DisplayName : account.email);
-                if (!await DisplayAlertAsync(LocalizationManager.Text("workspace.agy_link"), detail,
-                    LocalizationManager.Text("login.open_browser"), LocalizationManager.Text("common.cancel"))) return;
-            }
-            finally { _isBrowserLoginPromptOpen = false; }
+            var detail = account == null ? LocalizationManager.Text("login.agy_add")
+                : LocalizationManager.Format("login.agy_detail", IsAnonymousMode ? account.DisplayName : account.email);
+            if (!await DisplayAlertAsync(LocalizationManager.Text("workspace.agy_link"), detail,
+                LocalizationManager.Text("login.open_browser"), LocalizationManager.Text("common.cancel"))) return;
         }
 
-        if (_isRemovingAccount || _isShuttingDown || _loginCts != null) return;
-        using var login = new CancellationTokenSource();
-        _loginCts = login;
+        if (!request.Ready) return;
         IsLoginWaiting = true;
-        bool connected = false;
-        try
+        var result = await _actions.ConnectAgyAsync(request, account, IsAnonymousMode, OnAgyVerified);
+        IsLoginWaiting = false;
+        if (_refresh.Stopping || result == null) return;
+        if (result.Account != null)
         {
-            await _refreshCoordinator.RunExclusiveAsync(new(AiProvider.Antigravity, id), async () =>
-            {
-                if (account == null)
-                {
-                    var identity = await AntigravityProfiles.Current.EnrollAsync(
-                        email => Accounts.FirstOrDefault(a => string.Equals(a.email, email, StringComparison.OrdinalIgnoreCase))?.id,
-                        login.Token);
-                    id = identity.Id;
-                    account = Accounts.FirstOrDefault(a => a.id == id);
-                    if (account == null)
-                    {
-                        account = new CloudAccount
-                        {
-                            id = identity.Id, email = identity.Email, name = identity.Email.Split('@')[0],
-                            provider = "google", IsAnonymous = IsAnonymousMode
-                        };
-                        // A failed first quota request must not lose a verified sign-in.
-                        try { await _accountManager.AddCliAccountAsync(account); }
-                        catch
-                        {
-                            if (!Accounts.Contains(account)) AntigravityProfiles.Current.Remove(identity.Id);
-                            throw;
-                        }
-                        UpdateDisplayIndices();
-                    }
-                }
-                else
-                {
-                    if (!Accounts.Contains(account)) return;
-                    await AntigravityProfiles.Current.ConnectAsync(account.id, account.email, login.Token);
-                }
-                connected = true;
-                IsLoginWaiting = false;
-                RenderWorkspaceOverview();
-                var usage = await AntigravityProfiles.Current.ReadAsync(account.id, account.email, login.Token);
-                account.UpdateQuotas(usage.Where(AntigravityCliStatus.IsWindowQuota));
-                account.last_updated = DateTime.Now;
-                _providerSnapshots.Invalidate(account);
-                account.HasError = false;
-                account.LastErrorMessage = "";
-                await _accountManager.SaveAccountsAsync();
-                AntigravityProfiles.Current.RecordStage(account.id, "usage-verified");
-            });
+            _providerSnapshots.Invalidate(result.Account);
             NotifyStatsChanged();
             RenderWorkspaceOverview();
-            if (connected) ShowLoginNotice(AiProvider.Antigravity);
         }
-        catch (OperationCanceledException) when (login.IsCancellationRequested || _isShuttingDown)
-        {
-            if (id != null) AntigravityProfiles.Current.RecordStage(id, connected ? "refresh-canceled" : "login-canceled");
-        }
-        catch (Exception ex)
-        {
-            IsLoginWaiting = false;
-            string message = connected ? "errors.agy_usage_pending" : ex switch
-            {
-                InvalidDataException => "errors.agy_mismatch",
-                UnauthorizedAccessException => "errors.agy_not_saved",
-                OperationCanceledException => "errors.agy_timeout",
-                IOException => "errors.agy_storage",
-                _ => "errors.agy_failed"
-            };
-            if (id != null) AntigravityProfiles.Current.RecordStage(id, message);
-            Log.Error($"agy connection: {message} ({ex.GetType().Name})");
-            if (!_isShuttingDown)
-                await DisplayAlertAsync(LocalizationManager.Text("workspace.agy_link"),
-                    LocalizationManager.Text(message),
-                    LocalizationManager.Text("common.ok"));
-        }
-        finally
-        {
-            _loginCts = null;
-            IsLoginWaiting = false;
-        }
+        await ShowOperationErrorAsync(result, LocalizationManager.Text("workspace.agy_link"));
+    }
+
+    private void OnAgyVerified(CloudAccount account)
+    {
+        IsLoginWaiting = false;
+        UpdateDisplayIndices();
+        _providerSnapshots.Invalidate(account);
+        RenderWorkspaceOverview();
+        ShowLoginNotice(AiProvider.Antigravity, "login.agy_verified");
+        // Catalyst may report IsActivated while the browser is frontmost.
+        if (!_menuOnly)
+            Foundation.NSNotificationCenter.DefaultCenter.PostNotificationName(
+                new Foundation.NSString("AIUsage.LoginVerified"), null);
     }
 
     internal async Task ConnectGoogleMetadataAsync(string id)
     {
-        var account = Accounts.FirstOrDefault(a => a.id == id);
-        if (account == null || _isRemovingAccount || !await ConfirmBrowserLoginAsync("Google") ||
-            _isRemovingAccount || _isShuttingDown || _loginCts != null || !Accounts.Contains(account)) return;
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null || _directory.Find(AiProvider.Antigravity, id) is not CloudAccount account) return;
+        bool sessionOnly = _actions.GoogleSessionOnly;
+        if (!await ConfirmBrowserLoginAsync("Google", sessionOnly ? "login.google_session_detail" : "login.browser_confirm_detail")
+            || !request.Ready) return;
 
-        using var login = new CancellationTokenSource();
-        _loginCts = login;
         IsLoginWaiting = true;
-        try
+        var result = await _actions.ConnectMetadataAsync(request, account, linked =>
         {
-            var tokens = await _googleRadar.AuthorizeAsync(login.Token);
-            var info = await _googleRadar.GetUserInfoAsync(tokens.access_token);
-            login.Token.ThrowIfCancellationRequested();
-            if (!string.Equals(info.email, account.email, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException();
-
-            await _refreshCoordinator.RunExclusiveAsync(new(AiProvider.Antigravity, id), async () =>
-            {
-                login.Token.ThrowIfCancellationRequested();
-                if (!Accounts.Contains(account)) return;
-                account.access_token = tokens.access_token;
-                if (!string.IsNullOrWhiteSpace(tokens.refresh_token)) account.refresh_token = tokens.refresh_token;
-                if (!string.IsNullOrWhiteSpace(info.name)) account.name = info.name;
-                account.avatar_url = info.picture ?? "";
-                await _accountManager.SaveAccountsAsync();
-                await _googleRadar.UpdateMetadataAsync(account, login.Token);
-                _providerSnapshots.Invalidate(account);
-                await _accountManager.SaveAccountsAsync();
-            });
-            RenderWorkspaceOverview();
-            IsLoginWaiting = false;
-            if (Accounts.Contains(account)) ShowLoginNotice(AiProvider.Antigravity);
-        }
-        catch (OperationCanceledException) when (login.IsCancellationRequested || _isShuttingDown) { }
-        catch (Exception ex)
-        {
-            IsLoginWaiting = false;
-            if (!_isShuttingDown)
-                await DisplayAlertAsync(LocalizationManager.Text("workspace.agy_metadata"),
-                    LocalizationManager.Text(ex is InvalidDataException ? "errors.agy_mismatch" : "errors.agy_metadata"),
-                    LocalizationManager.Text("common.ok"));
-        }
-        finally
-        {
-            _loginCts = null;
-            IsLoginWaiting = false;
-        }
+            _providerSnapshots.Invalidate(linked);
+            UpdateWorkspaceOverview();
+        });
+        IsLoginWaiting = false;
+        if (_refresh.Stopping || result == null) return;
+        _providerSnapshots.Invalidate(account);
+        RenderWorkspaceOverview();
+        if (result.Account != null)
+            ShowLoginNotice(AiProvider.Antigravity, sessionOnly ? "login.google_session_connected" : "login.connected");
+        await ShowOperationErrorAsync(result, LocalizationManager.Text("workspace.agy_metadata"));
     }
 }

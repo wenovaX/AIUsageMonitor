@@ -1,0 +1,164 @@
+using AIUsageMonitor.Models;
+using Request = AIUsageMonitor.Services.AccountOperations.Request;
+
+namespace AIUsageMonitor.Services;
+
+// Stateless provider commands. Each invocation requires a live window reservation.
+internal sealed partial class AccountActions(AccountManagerService google, CodexAccountManagerService codex,
+    CodexCliService cli, TokenStorageService tokens, GoogleRadarService radar,
+    AccountFileService files, ApiProjectUsageService projects)
+{
+    internal Task<AccountResult?> ConnectCodexAsync(Request request, CodexAccount? existing, bool anonymous) =>
+        request.RunAsync(async () =>
+        {
+            request.Check(AiProvider.Codex, existing);
+            var previous = existing?.CliProfileId;
+            CodexAccount? connected = null;
+            bool migrated = false;
+
+            async Task SaveAsync(Guid profile, CodexCliService.Identity identity)
+            {
+                var match = codex.Accounts.FirstOrDefault(a =>
+                    string.Equals(a.email, identity.Email, StringComparison.OrdinalIgnoreCase));
+                if (match?.CliProfileId != null && match != existing)
+                    throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
+
+                var account = existing ?? match ?? new CodexAccount
+                {
+                    name = identity.Email.Split('@')[0], email = identity.Email, IsAnonymous = anonymous
+                };
+                async Task CommitAsync()
+                {
+                    request.Check(AiProvider.Codex, existing ?? match);
+                    await codex.SaveCliLoginAsync(account, profile, identity.Plan);
+                    connected = account;
+                    migrated = match != null && previous == null;
+                }
+
+                if (existing == null && match != null)
+                    await request.ExclusiveAsync(new(AiProvider.Codex, match.id), match, CommitAsync);
+                else
+                    await CommitAsync();
+            }
+
+            Task LoginAsync() => cli.LoginAndSaveAsync(existing?.email, SaveAsync, request.Token);
+            try
+            {
+                if (existing == null) await LoginAsync();
+                else await request.ExclusiveAsync(new(AiProvider.Codex, existing.id), existing, LoginAsync);
+            }
+            catch (CodexCliException ex) { return new(ErrorKey: ex.MessageKey); }
+            catch (TimeoutException) { return new(ErrorKey: "errors.codex_cli_timeout"); }
+            // Cleanup must never throw inside LoginAndSaveAsync's rollback boundary.
+            if (previous is Guid old && !codex.Accounts.Any(a => a.CliProfileId == old))
+                await cli.DiscardProfileAsync(old);
+            if (migrated && connected != null && !google.Accounts.Any(a => a.id == connected.id) &&
+                !codex.Accounts.Any(a => a != connected && (a.id == connected.id || a.account_id == connected.id)))
+                await tokens.RemoveTokensAsync(connected.id);
+            return new(connected);
+        }, "errors.codex_cli_login_failed");
+
+    internal int ProjectNumber(IRefreshableAccount account) =>
+        projects.Accounts.IndexOf((ApiProjectAccount)account) + 1;
+
+    internal string Export(AiProvider provider) => files.Export(provider);
+
+    internal Task<AccountResult?> ImportAsync(Request request, AiProvider provider, string path) =>
+        request.RunAsync(async () =>
+        {
+            await request.ExclusiveAsync(new(provider, null), null, () => files.ImportAsync(provider, path));
+            return new();
+        }, "errors.import_failed_detail");
+
+    private AccountCleanup Cleanup(Action<AiProvider, string> removeAlias) =>
+        new(tokens, removeAlias, cli.DeleteLocalProfileAsync,
+#if MACCATALYST
+            AntigravityProfiles.Current.Remove);
+#else
+            _ => { });
+#endif
+
+    internal Task RetryCleanupAsync(Action<AiProvider, string> removeAlias) => Cleanup(removeAlias).RetryAsync();
+
+    internal Task<AccountResult?> RemoveAsync(Request request, AiProvider provider, IRefreshableAccount account,
+        Action<AiProvider, string> removeAlias) =>
+        request.RunAsync(async () =>
+        {
+            var id = account.id;
+            bool committed = false;
+            try
+            {
+                await request.ExclusiveAsync(new(provider, id), account, async () =>
+                {
+                    if (account is ObservedAccount || account is ApiProjectAccount)
+                    {
+                        if (account is ObservedAccount observed) await request.RemoveObservedAsync(observed);
+                        else await projects.CommitAsync((ApiProjectAccount)account, null);
+                        committed = true;
+                        removeAlias(provider, id);
+                        return;
+                    }
+                    var target = account is CodexAccount row
+                        ? new AccountCleanup.Target(provider, id, row.CliProfileId, row.account_id)
+                        : new AccountCleanup.Target(provider, id);
+                    await Cleanup(removeAlias).RemoveAsync(target, async () =>
+                    {
+                        if (account is CodexAccount) await codex.RemoveAccountEntryAsync(id);
+                        else await google.RemoveAccountEntryAsync(id);
+                        committed = true;
+                    });
+                });
+                return new();
+            }
+            catch (Exception ex) when (committed)
+            {
+                Log.Error($"Account cleanup failed ({ex.GetType().Name})");
+                return new(ErrorKey: "settings.cleanup_failed");
+            }
+        }, account is ApiProjectAccount ? "api_projects.save_error" : "account.remove.save_failed");
+
+    internal Task<AccountResult?> ConnectProjectAsync(Request request, AiProvider provider, string projectId,
+        string credential) => request.RunAsync(async () =>
+    {
+        bool openAi = provider == AiProvider.OpenAiApi;
+        if (provider is not (AiProvider.OpenAiApi or AiProvider.GeminiApi) ||
+            (openAi && !System.Text.RegularExpressions.Regex.IsMatch(projectId, @"^proj_[A-Za-z0-9_-]+$")) ||
+            string.IsNullOrWhiteSpace(credential) || credential.Any(char.IsWhiteSpace))
+            throw new FormatException();
+
+        string? fingerprint = openAi ? null : ApiProjectUsageService.FingerprintGeminiKey(credential);
+        string encrypted = await ApiProjectUsageService.ProtectCredentialAsync(credential);
+        var existing = projects.Accounts.FirstOrDefault(a => a.Provider == provider &&
+            a.ProjectId == projectId && a.GeminiKeyFingerprint == fingerprint);
+        var account = existing ?? new ApiProjectAccount
+        {
+            Provider = provider, ProjectId = projectId, GeminiKeyFingerprint = fingerprint
+        };
+        await request.ExclusiveAsync(new(provider, account.id), existing,
+            () => projects.CommitAsync(account, encrypted));
+        return new(account);
+    }, "api_projects.connect_error");
+
+#if !MACCATALYST
+    internal Task<AccountResult?> ConnectGoogleAsync(Request request, CloudAccount? expected, bool anonymous) =>
+        request.RunAsync(async () =>
+        {
+            request.Check(AiProvider.Antigravity, expected);
+            var login = await radar.AuthorizeAsync(request.Token);
+            var info = await radar.GetUserInfoAsync(login.access_token, request.Token);
+            request.Check(AiProvider.Antigravity, expected);
+            var existing = google.Accounts.FirstOrDefault(a =>
+                string.Equals(a.email, info.email, StringComparison.OrdinalIgnoreCase));
+            if (expected != null && existing != expected) return new(ErrorKey: "errors.agy_mismatch");
+            var account = new CloudAccount
+            {
+                email = info.email, name = info.name, avatar_url = info.picture,
+                refresh_token = login.refresh_token ?? existing?.refresh_token ?? "",
+                access_token = login.access_token, provider = "google", IsAnonymous = anonymous
+            };
+            await request.ExclusiveAsync(new(AiProvider.Antigravity, existing?.id ?? account.id), existing,
+                () => google.SaveLoginAsync(account));
+            return new(existing ?? account);
+        }, "login.connection_failed");
+#endif
+}

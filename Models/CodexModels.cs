@@ -237,8 +237,9 @@ public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 	public int DisplayIndex { get; set; }
 
 	[JsonIgnore]
-	public string DisplayName => IsAnonymous
-		? LocalizationManager.Format("codex.anonymous_user", DisplayIndex + 1)
+	public string DisplayName => GetDisplayName(IsAnonymous, DisplayIndex);
+	internal string GetDisplayName(bool anonymous, int index) => anonymous
+		? LocalizationManager.Format("codex.anonymous_user", index + 1)
 		: (!string.IsNullOrEmpty(name) ? name : LocalizationManager.Text("codex.account_default"));
 
 	[JsonIgnore]

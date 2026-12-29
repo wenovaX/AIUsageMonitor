@@ -41,9 +41,11 @@ public class GoogleApiService
 
     private const string UserAgent = "antigravity/1.11.3 Darwin/arm64";
 
-    public GoogleApiService()
+    public GoogleApiService() : this(new HttpClient()) { }
+
+    internal GoogleApiService(HttpClient client)
     {
-        _httpClient = new HttpClient();
+        _httpClient = client;
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
     }
 
@@ -105,7 +107,7 @@ public class GoogleApiService
             new KeyValuePair<string, string>("grant_type", "refresh_token")
         });
 
-        var response = await _httpClient.PostAsync(TokenUrl, content, cancellationToken);
+        using var response = await _httpClient.PostAsync(TokenUrl, content, cancellationToken);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse, cancellationToken) ?? throw new Exception("Failed to parse token response");
     }
@@ -113,26 +115,26 @@ public class GoogleApiService
     /// <summary>
     /// Fetches the user profile information from Google OAuth userinfo endpoint.
     /// </summary>
-    public async Task<UserInfo> GetUserInfoAsync(string accessToken)
+    public async Task<UserInfo> GetUserInfoAsync(string accessToken, CancellationToken token = default)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, UserInfoUrl);
+        using var request = new HttpRequestMessage(HttpMethod.Get, UserInfoUrl);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-        var response = await _httpClient.SendAsync(request);
+        using var response = await _httpClient.SendAsync(request, token);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.UserInfo) ?? throw new Exception("Failed to parse user info");
+        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.UserInfo, token) ?? throw new Exception("Failed to parse user info");
     }
 
-    internal async Task<(string? projectId, string? tier)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
+    internal async Task<(string? projectId, string? tier, double? credits)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Post, LoadProjectUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Post, LoadProjectUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             request.Content = new StringContent("""{"metadata":{"ideType":"ANTIGRAVITY"}}""", Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
-            if (!response.IsSuccessStatusCode) return (null, null);
+            if (!response.IsSuccessStatusCode) return default;
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
             using var doc = JsonDocument.Parse(json);
@@ -144,23 +146,49 @@ public class GoogleApiService
             tier ??= TryGetPropertyIgnoreCase(doc.RootElement, "currentTier", out var currentTier)
                 ? ReadTierName(currentTier) : null;
 
-            return (projectId, tier);
+            return (projectId, tier, ReadAiCredits(paidTier));
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             Log.Error("Project Context Error", ex);
-            return (null, null);
+            return default;
         }
     }
 
-    /// <summary>
-    /// Fetches remaining Google Cloud Credits (if applicable) for the active account.
-    /// </summary>
+    // loadCodeAssist may return several Google One AI balances alongside
+    // unrelated credit types. A missing amount is not a reported zero.
+    private static double? ReadAiCredits(JsonElement tier)
+    {
+        if (!TryGetPropertyIgnoreCase(tier, "availableCredits", out var entries) ||
+            entries.ValueKind != JsonValueKind.Array) return null;
+
+        double? balance = null;
+        foreach (var item in entries.EnumerateArray())
+        {
+            if (!TryGetPropertyIgnoreCase(item, "creditType", out var type) ||
+                type.ValueKind != JsonValueKind.String || type.GetString() != "GOOGLE_ONE_AI") continue;
+            if (!TryGetPropertyIgnoreCase(item, "creditAmount", out var amount) ||
+                ReadCreditAmount(amount) is not double value) return null;
+            balance = (balance ?? 0) + value;
+            if (!double.IsFinite(balance.Value)) return null;
+        }
+        return balance;
+    }
+
+    private static double? ReadCreditAmount(JsonElement amount)
+    {
+        if (amount.ValueKind is not (JsonValueKind.Number or JsonValueKind.String)) return null;
+        return double.TryParse(amount.ToString(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) && value >= 0
+            ? value : null;
+    }
+
+    // Compatibility fallback for accounts that report a standalone credits value.
     public async Task<double?> FetchCreditsAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Post, CreditsUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Post, CreditsUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
 
@@ -169,11 +197,8 @@ public class GoogleApiService
             {
                 var json = await response.Content.ReadAsStringAsync(cancellationToken);
                 using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("credits", out var creditsProp))
-                {
-                    if (creditsProp.ValueKind == JsonValueKind.Number) return creditsProp.GetDouble();
-                    if (creditsProp.ValueKind == JsonValueKind.String && double.TryParse(creditsProp.GetString(), out var val)) return val;
-                }
+                if (TryGetPropertyIgnoreCase(doc.RootElement, "credits", out var creditsProp))
+                    return ReadCreditAmount(creditsProp);
             }
             return null;
         }
@@ -189,7 +214,7 @@ public class GoogleApiService
     /// </summary>
     public async Task<QuotaData> FetchQuotaAsync(string accessToken, CancellationToken cancellationToken = default)
     {
-        var (projectId, tier) = await FetchProjectContextAsync(accessToken, cancellationToken);
+        var (projectId, tier, _) = await FetchProjectContextAsync(accessToken, cancellationToken);
         var result = new QuotaData { PlanType = tier ?? "" };
 
         var payload = projectId != null ? new JsonObject { ["project"] = projectId }.ToJsonString() : "{}";

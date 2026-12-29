@@ -42,11 +42,11 @@ public partial class SettingsTabView : MainPageTabView
 #if MACCATALYST
             if (status.Version != null && BindingContext is MainPage owner)
             {
-                var accounts = owner.Accounts.ToArray();
-                int linked = accounts.Count(a => AntigravityProfiles.Current.IsLinked(a.id));
+                var accounts = owner.ReadProviderAccounts().Where(a => a.Provider == AiProvider.Antigravity).ToArray();
+                int linked = accounts.Count(a => a.AgyLinked);
                 AntigravityCliStatusLabel.Text += "\n" + LocalizationManager.Format("settings.agy_profiles", linked, accounts.Length);
                 if (refreshMatched)
-                    await Task.WhenAll(accounts.Select(a => owner.RefreshWorkspaceAccountAsync(AiProvider.Antigravity, a.id)));
+                    await Task.WhenAll(accounts.Select(a => owner.RefreshWorkspaceAccountAsync(a.Provider, a.Id)));
             }
 #endif
             AntigravityCliGuideButton.IsVisible = !status.Found;

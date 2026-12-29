@@ -49,3 +49,35 @@ if (new CodexAccount { plan_type = "prolite" }.PlanDisplay != "Pro Lite" ||
     new CloudAccount { plan_type = "Pro Trial" }.PlanDisplay != "Pro Trial")
     throw new Exception("Account model display disagrees with badge rules");
 Console.WriteLine("PASS provider plans, CLI identifiers, display names, localization, paid filter and unknown plans");
+
+AccountDirectoryTests.Run();
+
+var mac = new ProviderRegistry(ProviderPlatform.Mac);
+var windows = new ProviderRegistry(ProviderPlatform.Windows);
+if (!mac.Filters.Select(d => d.Id).SequenceEqual([Antigravity, Codex]) ||
+    !mac.AddOptions.Select(d => d.Id).SequenceEqual([Antigravity, Codex]) ||
+    !windows.Filters.Select(d => d.Id).SequenceEqual([Antigravity, Codex, OpenAiApi, GeminiApi]) ||
+    !windows.AddOptions.Select(d => d.Id).SequenceEqual([Antigravity, GeminiApi, Codex, OpenAiApi]) ||
+    windows[GeminiApi].Group != Antigravity || windows[OpenAiApi].Group != Codex ||
+    windows[Codex].Heading != "OpenAI" || mac.CanRefresh(GeminiApi) || mac.Supports((AiProvider)2))
+    throw new Exception("Platform, section, menu or filter order changed");
+foreach (var descriptor in windows.Filters)
+    if (descriptor.AddTextKey is { } key && LocalizationManager.Text(key) == key)
+        throw new Exception("Missing provider menu translation");
+foreach (var invalid in new[]
+{
+    windows[Codex], windows[Codex] with { Id = (AiProvider)2, Order = 8 },
+    windows[Codex] with { Id = (AiProvider)8, Group = (AiProvider)9, Order = 8 },
+    windows[Codex] with { Id = (AiProvider)8, Group = GeminiApi, Order = 8 }
+})
+{
+    try { _ = new ProviderRegistry(ProviderPlatform.Windows, invalid); }
+    catch (ArgumentException) { continue; }
+    throw new Exception("Accepted invalid registration");
+}
+if (!Enum.GetValues<ProviderPlanTier>().SequenceEqual(
+    [Unknown, Free, Go, Plus, ProLite, Pro, ProMax, Ultra, Academic, Team, Business, Enterprise]))
+    throw new Exception("Review plan ordering and badge tests for new tiers");
+Check((AiProvider)99, "Google AI Pro", Unknown, "Google AI Pro");
+Check((AiProvider)99, "Pro", Unknown, "Pro");
+Console.WriteLine("PASS provider registration, menu groups, filter order, platform support, plan order and isolation");
