@@ -1,5 +1,3 @@
-using System.Collections.ObjectModel;
-using System.Diagnostics;
 using AIUsageMonitor.Models;
 
 namespace AIUsageMonitor.Services;
@@ -21,80 +19,62 @@ public class GoogleRadarService
     public Task<UserInfo> GetUserInfoAsync(string accessToken, CancellationToken token = default) =>
         _googleApi.GetUserInfoAsync(accessToken, token);
 
-    public async Task UpdateAccountDataAsync(CloudAccount account, CancellationToken cancellationToken = default, Task<string?>? batchLogin = null)
+    internal static bool NeedsCliCredits(string? plan, double? credits) =>
+        !credits.HasValue && ProviderPlans.Resolve(AiProvider.Antigravity, plan).Tier
+            is ProviderPlanTier.Pro or ProviderPlanTier.Ultra;
+
+    internal static bool NeedsCreditsAfterLink(CloudAccount account) =>
+        account.HasGoogleLogin && NeedsCliCredits(account.plan_type,
+            account.HasCreditBalance && !account.CreditsStale ? account.credits : null);
+
+    public async Task UpdateAccountDataAsync(CloudAccount account, CancellationToken cancellationToken = default,
+        Lazy<Task<string?>>? batchLogin = null, int attempt = 1)
     {
+        if (account.HasCredentialConflict) throw new InvalidOperationException("Login ownership conflict.");
 #if MACCATALYST
+        var (id, email) = (account.id, account.email);
         // The Google account supplies plan and credits only. Quota windows come from agy.
         // The CLI and Google use independent credentials. Overlap their I/O,
         // then commit both results on the UI thread after identity validation.
-        var quotas = ReadCliQuotasAsync(account, cancellationToken, batchLogin);
+        var previousPlan = account.plan_type;
         var metadata = GoogleAccountMetadata.FetchAsync(_googleApi, account, cancellationToken);
+        var quotas = ReadCliQuotasAsync(id, email, cancellationToken, account.HasGoogleLogin ? RequestCredits : null);
+        async Task<bool> RequestCredits()
+        {
+            var info = await metadata.ConfigureAwait(false);
+            return NeedsCliCredits(info.Plan ?? previousPlan, info.Credits);
+        }
         await Task.WhenAll(quotas, metadata);
         cancellationToken.ThrowIfCancellationRequested();
-        var usage = await quotas;
-        bool hasUsage = usage.Any(q => q.ModelId == "agy-gemini" && AntigravityCliStatus.IsWindowQuota(q));
+        if (id != account.id || !string.Equals(email, account.email, StringComparison.OrdinalIgnoreCase))
+            throw new OperationCanceledException("Account changed during refresh.", cancellationToken);
+        var (usage, cliCredits) = await quotas;
+        var windows = AntigravityQuotaRules.UsableWindows(usage);
+        bool hasUsage = windows.Any(q => q.ModelId == "agy-gemini" && AntigravityCliStatus.IsWindowQuota(q));
         if (!hasUsage && account.quotas.Any(q => q.ModelId == "agy-gemini"))
             throw new InvalidOperationException(Localization.LocalizationManager.Text("errors.agy_refresh"));
 
-        (await metadata).ApplyTo(account);
+        var info = await metadata;
+        (info with { Credits = info.Credits ?? cliCredits }).ApplyTo(account);
         if (hasUsage)
         {
-            account.UpdateQuotas(usage.Where(AntigravityCliStatus.IsWindowQuota));
+            account.UpdateQuotas(windows.Where(AntigravityCliStatus.IsWindowQuota));
             account.last_updated = DateTime.Now;
         }
 #else
-        var stopwatch = Stopwatch.StartNew();
-        var tokens = string.IsNullOrEmpty(account.refresh_token)
-            ? null : await _googleApi.RefreshTokenAsync(account.refresh_token, cancellationToken);
-        string accessToken = tokens?.access_token ?? account.access_token;
-        if (string.IsNullOrEmpty(accessToken))
-            throw new InvalidOperationException("Antigravity sign-in is required.");
-        var credits = await _googleApi.FetchCreditsAsync(accessToken, cancellationToken);
-        var quota = await _googleApi.FetchQuotaAsync(accessToken, cancellationToken);
-
-        var cliQuotas = await ReadCliQuotasAsync(account, cancellationToken, batchLogin);
-        // System models (chat_, tab_) are not usage quotas. Never let an API
-        // response containing only those records replace a saved AI quota snapshot.
-        var aiModels = quota.models.Values.Where(m =>
-            !AntigravityQuotaRules.IsInternalModel(m.ModelId) &&
-            !AntigravityQuotaRules.IsInternalModel(m.display_name)).ToList();
-
-        if (aiModels.Count == 0 && !cliQuotas.Any(q => !q.Disabled))
-            throw new Exception("No usable AI quota data received; quota snapshot was not replaced.");
-
-        var now = DateTimeOffset.UtcNow;
-        bool hasAnyValidAiData = aiModels.Any(m => m.RemainingPercent > 0 ||
-            (m.ResetAt is { } reset && reset > now));
-        
-        // If there are AI models, but ALL of them are 0% and have stale "0h 0m" reset times, it's a backend glitch.
-        if (cliQuotas.Count == 0 && aiModels.Count > 0 && !hasAnyValidAiData && account.quotas.Count > 0)
+        var timing = new AntigravityTiming(attempt);
+        try
         {
-            Log.Error($"Invalid quota data: {aiModels.Count} models");
-            
-            throw new Exception("Received suspiciously invalid or zeroed quota data (ignored).");
+            await UpdateWindowsAsync(account, cancellationToken, batchLogin, timing).ConfigureAwait(false);
+            timing.Completed = true;
         }
-
-        await MainThread.InvokeOnMainThreadAsync(() =>
+        finally
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            account.access_token = accessToken;
-            if (!string.IsNullOrEmpty(tokens?.refresh_token))
-                account.refresh_token = tokens.refresh_token;
-            account.CreditsStale = !credits.HasValue;
-            if (credits is { } reportedCredits)
-            {
-                account.CreditsReported = true;
-                account.CreditsCheckedAt = DateTimeOffset.UtcNow;
-                account.credits = reportedCredits;
-            }
-            if (!string.IsNullOrWhiteSpace(quota.PlanType))
-                account.plan_type = quota.PlanType;
-            ApplyQuotas(account, aiModels, cliQuotas);
-            account.last_updated = DateTime.Now;
-        });
-
-        stopwatch.Stop();
-        Log.Info($"Antigravity refresh completed: models={quota.models.Count}, elapsedMs={stopwatch.ElapsedMilliseconds}");
+            timing.Finish(cancellationToken.IsCancellationRequested);
+#if WINDOWS
+            SessionLog.Record(SessionEvent.AgyTiming, timing: timing);
+#endif
+        }
 #endif
     }
 
@@ -105,42 +85,140 @@ public class GoogleRadarService
         token.ThrowIfCancellationRequested();
         result.ApplyTo(account);
     }
+
+    private static async Task<AgyUsageSnapshot> ReadCliQuotasAsync(
+        string id, string email, CancellationToken token, Func<Task<bool>>? requestCredits)
+    {
+        // Missing, unreadable or changed profiles must require relinking on Mac.
+        try
+        {
+            return await Task.Run(() => AntigravityProfiles.Current.ReadOnWorkerAsync(id, email, token,
+                requestCredits: requestCredits), token);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(Localization.LocalizationManager.Text("errors.agy_refresh"), ex);
+        }
+    }
+#else
+    private async Task UpdateWindowsAsync(CloudAccount account, CancellationToken cancellationToken,
+        Lazy<Task<string?>>? batchLogin, AntigravityTiming timing)
+    {
+        var (id, email) = (account.id, account.email);
+        TokenResponse? tokens = null;
+        if (!string.IsNullOrEmpty(account.refresh_token))
+        {
+            using var auth = timing.Measure(AgyStage.Auth);
+            tokens = await _googleApi.RefreshTokenAsync(account.refresh_token, cancellationToken);
+        }
+        string accessToken = tokens?.access_token ?? account.access_token;
+        if (string.IsNullOrEmpty(accessToken))
+        {
+            timing.Auth = AgyOutcome.AuthRequired;
+            throw new InvalidOperationException("Antigravity sign-in is required.");
+        }
+        timing.Auth = tokens == null ? AgyOutcome.Skipped : AgyOutcome.Ok;
+        // The Google token and CLI profile have independent authentication.
+        // Drain both reads before validating or publishing any account changes.
+        cancellationToken.ThrowIfCancellationRequested();
+        var previousPlan = account.plan_type;
+        var context = _googleApi.ReadQuotaContextAsync(accessToken, cancellationToken, timing);
+        var google = _googleApi.FetchQuotaAsync(accessToken, cancellationToken, timing, context);
+        async Task<bool> RequestCredits()
+        {
+            var info = await context.ConfigureAwait(false);
+            return NeedsCliCredits(info.tier ?? previousPlan, info.credits);
+        }
+        // Profile discovery, signature verification and the shared login probe
+        // all perform synchronous file I/O before the first asynchronous read.
+        var cli = Task.Run(() => ReadWindowsUsageOnWorkerAsync(id, email, cancellationToken, batchLogin,
+            timing: timing, requestCredits: RequestCredits), cancellationToken);
+        await Task.WhenAll(google, cli).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var quota = await google;
+        var (cliQuotas, needsRelink, cliCredits) = await cli;
+        // System models (chat_, tab_) are not usage quotas. Never let an API
+        // response containing only those records replace a saved AI quota snapshot.
+        var aiModels = quota.models.Values.Where(m =>
+            !AntigravityQuotaRules.IsInternalModel(m.ModelId) &&
+            !AntigravityQuotaRules.IsInternalModel(m.display_name)).ToList();
+
+        var now = DateTimeOffset.UtcNow;
+
+        bool cached;
+        using (timing.Measure(AgyStage.Apply))
+            cached = await MainThread.InvokeOnMainThreadAsync(Apply).ConfigureAwait(false);
+
+#if WINDOWS
+        if (cached) SessionLog.Record(SessionEvent.AgyQuotaCached);
 #endif
 
-    private static async Task<IReadOnlyList<ModelQuotaInfo>> ReadCliQuotasAsync(
-        CloudAccount account, CancellationToken token, Task<string?>? batchLogin)
-    {
-#if MACCATALYST
-        if (AntigravityProfiles.Current.IsLinked(account.id))
+        bool Apply()
         {
-            try { return await AntigravityProfiles.Current.ReadAsync(account.id, account.email, token); }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (id != account.id || !string.Equals(email, account.email, StringComparison.OrdinalIgnoreCase))
+                throw new OperationCanceledException("Account changed during refresh.", cancellationToken);
+            if (needsRelink.HasValue) account.AgyNeedsRelink = needsRelink.Value;
+            var usedCache = AntigravityQuotaRules.ApplyQuotas(account, aiModels, cliQuotas, quota.PlanType, now);
+            account.access_token = accessToken;
+            if (!string.IsNullOrEmpty(tokens?.refresh_token))
+                account.refresh_token = tokens.refresh_token;
+            var balance = quota.Credits ?? cliCredits;
+            account.CreditsStale = !balance.HasValue;
+            if (balance is { } reportedCredits)
             {
-                throw new InvalidOperationException(Localization.LocalizationManager.Text("errors.agy_refresh"), ex);
+                timing.Credits = AgyOutcome.Ok;
+                account.CreditsReported = true;
+                account.CreditsCheckedAt = DateTimeOffset.UtcNow;
+                account.credits = reportedCredits;
+            }
+            if (!string.IsNullOrWhiteSpace(quota.PlanType))
+                account.plan_type = quota.PlanType;
+            account.last_updated = DateTime.Now;
+            return usedCache;
+        }
+    }
+
+    internal static async Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits)> ReadWindowsUsageOnWorkerAsync(
+        string id, string email, CancellationToken token, Lazy<Task<string?>>? batchLogin,
+        AntigravityProfiles? profiles = null, AntigravityTiming? timing = null, Func<Task<bool>>? requestCredits = null)
+    {
+        bool hasPrivate;
+        using (timing?.Measure(AgyStage.Profile))
+        {
+#if WINDOWS_PROJECTS
+            profiles ??= AntigravityProfiles.Current;
+#endif
+            hasPrivate = profiles?.HasPrivateProfile(id) == true;
+        }
+        using var cli = timing?.Measure(AgyStage.Cli);
+        // Once linked, only the verified private profile can supplement this
+        // account. A failed CLI read must not replace its OAuth login.
+        if (profiles != null && hasPrivate)
+        {
+            try
+            {
+                var usage = await profiles.ReadOnWorkerAsync(id, email, token, timing, requestCredits);
+                token.ThrowIfCancellationRequested();
+                return (usage.Quotas, false, usage.Credits);
+            }
+            catch (AgyAuthenticationException) when (!token.IsCancellationRequested)
+            {
+                timing?.Cli = AgyOutcome.AuthRequired;
+                return ([], true, null);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested &&
+                ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                // A profile generation change invalidates even a successful CLI read.
+                if (timing?.Cli is AgyOutcome.NotRun or AgyOutcome.Ok) timing.Cli = AgyOutcome.Failed;
+                Log.Info("Private agy usage unavailable. Using the Google quota snapshot.");
+                return ([], null, null);
             }
         }
+        token.ThrowIfCancellationRequested();
+        var shared = await AntigravityCliStatus.ReadUsageAsync(email, token, batchLogin?.Value, timing, requestCredits);
+        return (shared.Quotas, null, shared.Credits);
+    }
 #endif
-        return await AntigravityCliStatus.ReadUsageAsync(account.email, token, batchLogin);
-    }
-
-    internal static void ApplyQuotas(CloudAccount account, List<ModelQuotaInfo> aiModels,
-        IReadOnlyList<ModelQuotaInfo> cliQuotas)
-    {
-        var windows = AntigravityQuotaRules.UsableWindows(cliQuotas);
-        var merged = aiModels.Where(api => !windows.Any(cli =>
-            cli.WindowDurationSeconds == api.WindowDurationSeconds &&
-            AntigravityQuotaRules.IsGemini(cli.ModelId, cli.display_name) ==
-            AntigravityQuotaRules.IsGemini(api.ModelId, api.display_name))).ToList();
-        foreach (var cli in windows)
-        {
-            var matching = aiModels.Where(api => api.WindowDurationSeconds == cli.WindowDurationSeconds &&
-                AntigravityQuotaRules.IsGemini(api.ModelId, api.display_name) ==
-                AntigravityQuotaRules.IsGemini(cli.ModelId, cli.display_name)).ToArray();
-            if (matching.Length > 0 && matching.All(q => q.RequiresCredits == true)) cli.RequiresCredits = true;
-            else if (matching.Length > 0 && matching.All(q => q.RequiresCredits == false)) cli.RequiresCredits = false;
-            merged.Add(cli);
-        }
-        if (merged.Count == 0) throw new InvalidOperationException("No usable quota data.");
-        account.UpdateQuotas(merged);
-    }
 }

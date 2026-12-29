@@ -1,12 +1,11 @@
 using System.Collections.ObjectModel;
-using System.Text.Json;
 using AIUsageMonitor.Models;
 
 namespace AIUsageMonitor.Services;
 
 public class CodexAccountManagerService
 {
-    private const string FileName = "codex_accounts.json";
+    internal const string FileName = "codex_accounts.json";
     private readonly string _filePath;
     private bool _readFailed;
     private void EnsureWritable()
@@ -27,39 +26,39 @@ public class CodexAccountManagerService
     /// <summary>
     /// Loads stored OpenAI/Codex accounts from file and migrates tokens to local token storage if necessary.
     /// </summary>
-    public async Task LoadAccountsAsync()
+    public Task LoadAccountsAsync() => LoadAccountsAsync(AccountFileData.ReadStartupAsync());
+
+    internal async Task LoadAccountsAsync(Task<AccountFileData.Startup> startup)
     {
-        if (!File.Exists(_filePath)) return;
         try
         {
-            var json = await JsonFileUtility.ReadTextAsync(_filePath);
-            var list = JsonFileUtility.Deserialize<List<CodexAccount>>(json);
-            if (list == null) throw new InvalidDataException();
-            using var doc = JsonDocument.Parse(json);
-            Accounts.Clear();
-            bool needsRewrite = false;
+            var files = await startup;
+            if (files.Codex is not { } json) return;
+            var list = AccountFileData.Codex(json, out bool migrate);
+            foreach (var row in list)
+            {
+                if (row.CliProfileId.HasValue || !files.ConflictsWith(row.id)) continue;
+                if (row.access_token.Length != 0 || row.refresh_token.Length != 0) _readFailed = true;
+                row.access_token = row.refresh_token = "";
+                row.HasCredentialConflict = row.HasError = true;
+            }
             var storedTokens = await _tokenStorage.LoadAccountTokensAsync(
-                list.Where(account => !account.CliProfileId.HasValue).Select(account => account.id));
+                list.Where(account => !account.CliProfileId.HasValue && !account.HasCredentialConflict).Select(account => account.id));
             foreach (var acc in list)
             {
-                var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
-                var oldAccess = legacyTokens.AccessToken;
-                var oldRefresh = legacyTokens.RefreshToken;
-                needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
                 if (acc.CliProfileId is { } profileId)
                 {
                     acc.SubscriptionUntil = await CodexCliService.ReadSubscriptionUntilAsync(profileId, acc.email, acc.plan_type);
-                    Accounts.Add(acc);
                     continue;
                 }
-
-                var (storedAccess, storedRefresh, _) = storedTokens.GetValueOrDefault(acc.id);
-                acc.access_token = string.IsNullOrEmpty(storedAccess) ? oldAccess ?? "" : storedAccess;
-                acc.refresh_token = string.IsNullOrEmpty(storedRefresh) ? oldRefresh ?? "" : storedRefresh;
-                Accounts.Add(acc);
+                var (access, refresh, _) = storedTokens.GetValueOrDefault(acc.id);
+                if (!string.IsNullOrEmpty(access)) acc.access_token = access;
+                if (!string.IsNullOrEmpty(refresh)) acc.refresh_token = refresh;
             }
+            Accounts.Clear();
+            foreach (var acc in list) Accounts.Add(acc);
 
-            if (needsRewrite)
+            if (migrate && !_readFailed)
                 await SaveAccountsAsync();
         }
         catch (Exception ex)
@@ -72,9 +71,15 @@ public class CodexAccountManagerService
     internal async Task SaveCliLoginAsync(CodexAccount account, Guid profile, string plan)
     {
         EnsureWritable();
+        if (account.HasCredentialConflict) throw new InvalidDataException();
         await _saveSemaphore.WaitAsync();
         try
         {
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            var expected = account.CliProfileId;
+            await TerminalProtection.RequireIdleAsync(expected);
+            if (expected != account.CliProfileId) throw new InvalidOperationException("Codex profile changed.");
+#endif
             // Do not attach an uncommitted CLI profile to a live account.
             var staged = JsonFileUtility.Deserialize<List<CodexAccount>>(
                 JsonFileUtility.Serialize(new List<CodexAccount> { account }))!.Single();
@@ -103,7 +108,7 @@ public class CodexAccountManagerService
         try
         {
             // Ensure all tokens are in local token storage before saving JSON.
-            await _tokenStorage.SaveAccountTokensAsync(Accounts.Where(account => !account.CliProfileId.HasValue)
+            await _tokenStorage.SaveAccountTokensAsync(Accounts.Where(account => !account.CliProfileId.HasValue && !account.HasCredentialConflict)
                 .Select(account => (account.id, (string?)account.access_token, (string?)account.refresh_token)).ToArray());
 
             await JsonFileUtility.WriteAsync(_filePath, Accounts.ToList());
@@ -114,60 +119,36 @@ public class CodexAccountManagerService
         }
     }
 
-    /// <summary>
-    /// Adds a new OpenAI/Codex account or updates an existing one based on stable account identity.
-    /// </summary>
-    public void AddOrUpdateAccount(CodexAccount account)
+    private static void Update(CodexAccount existing, CodexAccount account)
     {
-        var existing = FindMatchingAccount(account);
-        if (existing != null)
-        {
-            if (existing.CliProfileId.HasValue)
-                return;
-
-            if (!string.IsNullOrEmpty(account.access_token)) existing.access_token = account.access_token;
-            if (!string.IsNullOrWhiteSpace(account.refresh_token))
-                existing.refresh_token = account.refresh_token;
-            existing.name = account.name;
-            existing.email = account.email;
-            existing.account_id = account.account_id;
-            existing.plan_type = account.plan_type;
-            existing.credits = account.credits;
-            existing.CreditsCheckedAt = account.CreditsCheckedAt;
-            existing.CreditsStale = account.CreditsStale;
-            existing.has_credits = account.has_credits;
-            existing.unlimited_credits = account.unlimited_credits;
-            existing.primaryUsedPercent = account.primaryUsedPercent;
-            existing.primaryWindowLabel = account.primaryWindowLabel;
-            existing.primaryResetDescription = account.primaryResetDescription;
-            existing.secondaryUsedPercent = account.secondaryUsedPercent;
-            existing.secondaryWindowLabel = 
-                string.IsNullOrWhiteSpace(account.secondaryWindowLabel) ? 
-                string.Empty : $"{account.secondaryWindowLabel} ";
-            if (!string.IsNullOrEmpty(account.login_method))
-                existing.login_method = account.login_method;
-            existing.HasError = account.HasError;
-            existing.LastErrorMessage = account.LastErrorMessage;
-            existing.IsTrialExpired = account.IsTrialExpired;
-            existing.PrimaryResetAt = account.PrimaryResetAt;
-            existing.SecondaryResetAt = account.SecondaryResetAt;
-            existing.PrimaryWindowSeconds = account.PrimaryWindowSeconds;
-            existing.SecondaryWindowSeconds = account.SecondaryWindowSeconds;
-            existing.PromoMessage = account.PromoMessage;
-            existing.last_updated = DateTime.Now;
-            RemoveDuplicateAccounts(existing);
-        }
-        else
-        {
-            if (string.IsNullOrEmpty(account.id)) account.id = Guid.NewGuid().ToString();
-            account.last_updated = DateTime.Now;
-            Accounts.Add(account);
-        }
-        SortAccounts();
+        existing.access_token = account.access_token;
+        existing.refresh_token = account.refresh_token;
+        existing.name = account.name;
+        existing.email = account.email;
+        existing.account_id = account.account_id;
+        existing.plan_type = account.plan_type;
+        existing.credits = account.credits;
+        existing.CreditsCheckedAt = account.CreditsCheckedAt;
+        existing.CreditsStale = account.CreditsStale;
+        existing.has_credits = account.has_credits;
+        existing.unlimited_credits = account.unlimited_credits;
+        existing.primaryUsedPercent = account.primaryUsedPercent;
+        existing.primaryWindowLabel = account.primaryWindowLabel;
+        existing.primaryResetDescription = account.primaryResetDescription;
+        existing.secondaryUsedPercent = account.secondaryUsedPercent;
+        existing.secondaryWindowLabel = account.secondaryWindowLabel;
+        existing.secondaryResetDescription = account.secondaryResetDescription;
+        existing.login_method = account.login_method;
+        existing.HasError = account.HasError;
+        existing.LastErrorMessage = account.LastErrorMessage;
+        existing.IsTrialExpired = account.IsTrialExpired;
+        existing.PrimaryResetAt = account.PrimaryResetAt;
+        existing.SecondaryResetAt = account.SecondaryResetAt;
+        existing.PrimaryWindowSeconds = account.PrimaryWindowSeconds;
+        existing.SecondaryWindowSeconds = account.SecondaryWindowSeconds;
+        existing.PromoMessage = account.PromoMessage;
+        existing.last_updated = account.last_updated;
     }
-
-    public CodexAccount? FindMatchingAccount(CodexAccount account) =>
-        Accounts.FirstOrDefault(existing => IsSameAccount(existing, account));
 
     private static bool IsSameAccount(CodexAccount existing, CodexAccount incoming)
     {
@@ -183,27 +164,19 @@ public class CodexAccountManagerService
         if (existing.CliProfileId.HasValue || incoming.CliProfileId.HasValue)
             return false;
 
+        // A workspace can be shared by different people, and one person can
+        // have more than one workspace. Neither alone proves a conflicting match.
+        if (!string.IsNullOrWhiteSpace(existing.email) && !string.IsNullOrWhiteSpace(incoming.email) &&
+            !string.Equals(existing.email, incoming.email, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrWhiteSpace(existing.account_id) && !string.IsNullOrWhiteSpace(incoming.account_id))
+            return string.Equals(existing.account_id, incoming.account_id, StringComparison.OrdinalIgnoreCase);
         return
-            (!string.IsNullOrWhiteSpace(existing.account_id) &&
-             existing.account_id.Equals(incoming.account_id, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrWhiteSpace(existing.email) &&
              existing.email.Equals(incoming.email, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrWhiteSpace(existing.access_token) &&
              existing.access_token == incoming.access_token);
     }
 
-    private void RemoveDuplicateAccounts(CodexAccount canonical)
-    {
-        var duplicates = Accounts
-            .Where(account => !ReferenceEquals(account, canonical) && IsSameAccount(account, canonical))
-            .ToList();
-
-        foreach (var duplicate in duplicates)
-        {
-            Accounts.Remove(duplicate);
-            _ = _tokenStorage.RemoveTokensAsync(duplicate.id);
-        }
-    }
 
     /// <summary>
     /// Sorts OpenAI/Codex accounts by plan priority, usage percentage, and reset time.
@@ -253,6 +226,12 @@ public class CodexAccountManagerService
         try
         {
             var account = Accounts.Single(a => a.id == accountId);
+            if (account.HasCredentialConflict) throw new InvalidDataException();
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            var expected = account.CliProfileId;
+            await TerminalProtection.RequireIdleAsync(expected);
+            if (expected != account.CliProfileId) throw new InvalidOperationException("Codex profile changed.");
+#endif
             await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).ToList());
             Accounts.Remove(account);
         }
@@ -262,36 +241,38 @@ public class CodexAccountManagerService
     /// <summary>
     /// Imports OpenAI/Codex accounts from a JSON file at the specified path.
     /// </summary>
-    public async Task ImportAccountsAsync(string sourcePath)
+    public async Task ImportAccountsAsync(string sourcePath, IEnumerable<string>? reservedIds = null)
     {
+        EnsureWritable();
+        var json = await JsonFileUtility.ReadTextAsync(sourcePath);
+        await _saveSemaphore.WaitAsync();
         try
         {
-            var json = await JsonFileUtility.ReadTextAsync(sourcePath);
-            var list = JsonFileUtility.Deserialize<List<CodexAccount>>(json);
-            if (list == null) throw new InvalidDataException();
-            using var doc = JsonDocument.Parse(json);
-            foreach (var acc in list)
+            var rows = Accounts.ToList();
+            foreach (var incoming in AccountFileData.Codex(json, out _, rows, reservedIds))
             {
-                if (acc.CliProfileId.HasValue)
-                {
-                    if (FindMatchingAccount(acc) is null)
-                        AddOrUpdateAccount(acc);
-                    continue;
-                }
+                int index = rows.FindIndex(a => IsSameAccount(a, incoming));
+                if (index < 0) { rows.Add(incoming); continue; }
 
-                var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
-                if (!string.IsNullOrEmpty(legacyTokens.AccessToken))
-                    acc.access_token = legacyTokens.AccessToken;
-                if (!string.IsNullOrEmpty(legacyTokens.RefreshToken))
-                    acc.refresh_token = legacyTokens.RefreshToken;
-                AddOrUpdateAccount(acc);
+                var existing = rows[index];
+                if (existing.HasCredentialConflict) throw new InvalidDataException();
+                // Only an explicit CLI login may attach or replace a local home.
+                if (existing.CliProfileId.HasValue || incoming.CliProfileId.HasValue) continue;
+                incoming.id = existing.id;
+                if (existing.access_token.Length > 0 || existing.refresh_token.Length > 0)
+                {
+                    incoming.access_token = existing.access_token;
+                    incoming.refresh_token = existing.refresh_token;
+                }
+                if (string.IsNullOrWhiteSpace(incoming.name)) incoming.name = existing.name;
+                if (string.IsNullOrWhiteSpace(incoming.email)) incoming.email = existing.email;
+                if (string.IsNullOrWhiteSpace(incoming.account_id)) incoming.account_id = existing.account_id;
+                if (string.IsNullOrWhiteSpace(incoming.login_method)) incoming.login_method = existing.login_method;
+                rows[index] = incoming;
             }
-            await SaveAccountsAsync();
+            await AccountFileData.CommitAsync(Accounts, rows, _filePath, _tokenStorage, Update);
+            SortAccounts();
         }
-        catch (Exception ex)
-        {
-            Log.Error("Failed to import codex accounts", ex);
-            throw;
-        }
+        finally { _saveSemaphore.Release(); }
     }
 }

@@ -25,9 +25,20 @@ internal static class ThemeCatalog
         IReadOnlyDictionary<string, string>? defaults = null)
     {
         using var document = JsonDocument.Parse(stream);
+        // JsonDocument defers decoding escaped property names and string values.
+        try { return ReadColors(document.RootElement, light, defaults); }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidDataException("Invalid theme text.", ex);
+        }
+    }
+
+    private static Dictionary<string, string> ReadColors(JsonElement root, bool light,
+        IReadOnlyDictionary<string, string>? defaults)
+    {
         var colors = defaults == null ? new Dictionary<string, string>() : new Dictionary<string, string>(defaults);
         var modes = new HashSet<string>();
-        foreach (var mode in ObjectProperties(document.RootElement))
+        foreach (var mode in ObjectProperties(root))
         {
             if (mode.Name is not ("dark" or "light") || !modes.Add(mode.Name))
                 throw new InvalidDataException("Unknown or duplicate theme mode");

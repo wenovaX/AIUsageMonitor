@@ -19,7 +19,8 @@ internal static class RefreshSessionTests
         internal Action<bool>? Change;
         internal bool Stopped;
         public void Start(Action<bool> changed) => Change = changed;
-        public void Check() { }
+        internal Task Probe = Done();
+        public Task CheckAsync() => Probe;
         public void Stop() => Stopped = true;
     }
 
@@ -32,25 +33,128 @@ internal static class RefreshSessionTests
         public Task<bool> LoadAsync() => Task.FromResult(++Loads == 1);
         public Task StopReuseAsync() { ReuseStopped = true; return Done(); }
         public Task SaveAsync(AiProvider provider) => Write(provider);
-        public Lazy<Task<string?>>? BatchLogin((AiProvider, IRefreshableAccount)[] accounts) => null;
+        internal Func<Task<string?>>? Probe;
+        internal List<string?> LoginResults { get; } = [];
+        public Func<Task<string?>>? SharedLoginProbe => Probe;
         public RefreshRequest Create(RefreshKey key, IRefreshableAccount account, Action<RefreshPhase, Exception?> update,
-            Lazy<Task<string?>>? batchLogin, bool reuseServer) =>
-            new(key, token => { Reads++; return Read(key, token); }, 1, TimeSpan.FromSeconds(5), update);
+            SharedLoginBatch? batchLogin, bool reuseServer) =>
+            new(key, async token =>
+            {
+                Reads++;
+                if (key.Provider == Antigravity && batchLogin != null)
+                    LoginResults.Add(await batchLogin.Current.Value);
+                await Read(key, token);
+            }, 1, TimeSpan.FromSeconds(5), update);
     }
 
     internal static async Task RunAsync()
     {
         LocalizationManager.Initialize("en");
         await ObservationLifecycleAsync();
+        await CheckAntigravityOnlyAsync();
+        await CheckCliPriorityAsync();
+        await CheckLoginRecoveryAsync();
+        await CheckSingleSharedCandidateAsync();
         await AccountOperationDuringRefreshAsync();
         await OfflineAndShutdownAsync();
         await SharedStorageAsync();
+        await SaveStatusAsync();
         await RetryAsync();
         await StopDuringLoadAsync();
         await ResetScheduleAsync();
+        await RestartDeadlinesAsync();
+        await PartialDeadlinesAsync();
+        await VisibilityDeadlinesAsync();
         await VisibilityAsync();
+        await NetworkGateAsync();
         await RunningShutdownAsync();
         Console.WriteLine("PASS refresh session startup, offline flush, shared API writer, retries, shutdown and reset deadlines");
+    }
+
+    private static async Task CheckAntigravityOnlyAsync()
+    {
+        var providers = new Providers();
+        var accounts = new AccountDirectory([new CloudAccount(), new CloudAccount()], [new CodexAccount()],
+            [new ApiProjectAccount { Provider = GeminiApi }]);
+        var session = new RefreshSession(accounts, new(), providers, 2);
+        await session.StartAsync(Done, new Network());
+        var seen = new List<AiProvider>();
+        providers.Read = (key, _) => { seen.Add(key.Provider); return Done(); };
+        await session.RefreshAllAsync(Manual, Antigravity);
+        Check(seen is [Antigravity, Antigravity], "CLI check refreshed an unrelated account or skipped a profile");
+        await session.StopAsync(Done, Done);
+        Console.WriteLine("PASS CLI recheck refreshes only Antigravity profiles");
+    }
+
+    private static async Task CheckCliPriorityAsync()
+    {
+        foreach (bool mac in new[] { false, true })
+        {
+            CloudAccount[] rows = [new(), new(), new(), new()];
+            rows[0].quotas.Add(new() { ModelId = "agy-gemini", WindowDurationSeconds = 18000,
+                CachedUntil = DateTimeOffset.UtcNow.AddHours(1) });
+            rows[1].quotas.Add(new() { ModelId = "gemini", WindowDurationSeconds = 18000 });
+            rows[2].quotas.Add(new() { ModelId = "agy-gemini", WindowDurationSeconds = 604800 });
+            rows[3].quotas.Add(new() { ModelId = "agy-gemini", WindowDurationSeconds = 18000 });
+            var original = rows.Select(a => a.id).ToArray();
+            var starts = new List<string>();
+            var providers = new Providers { Read = (key, _) => { starts.Add(key.AccountId!); return Done(); } };
+            var session = new RefreshSession(new(rows, []), new(), providers, 2, menuBar: mac);
+            await session.StartAsync(Done, new Network());
+            await session.RefreshAllAsync(Manual);
+            Check(starts.SequenceEqual(mac ? original : [original[2], original[3], original[0], original[1]]),
+                "Manual refresh did not prioritize verified CLI windows or changed Mac order");
+            Check(rows.Select(a => a.id).SequenceEqual(original), "Changed account display order");
+            starts.Clear();
+            session.Configure(true, 30);
+            await session.RefreshAllAsync(Background);
+            Check(starts.SequenceEqual(original), "Automatic refresh reordered accounts");
+            await session.StopAsync(Done, Done);
+        }
+        Console.WriteLine("PASS manual CLI priority, stable display, automatic and Mac order");
+    }
+
+    private static async Task CheckLoginRecoveryAsync()
+    {
+        foreach (string? initial in new[] { null, "old" })
+        {
+            var network = new Network();
+            int probes = 0, reads = 0;
+            var providers = new Providers
+            {
+                Probe = () => Task.FromResult(++probes == 1 ? initial : "restored"),
+                Read = (_, _) =>
+                {
+                    if (++reads != 1) return Done();
+                    network.Change!(true);
+                    network.Change!(false);
+                    throw new TimeoutException();
+                }
+            };
+            var session = new RefreshSession(new([new() { email = "a@example.com" },
+                new() { email = "b@example.com" }], []), new(), providers, 1);
+            await session.StartAsync(Done, network);
+            await session.RefreshAllAsync(Manual);
+            Check(reads == 3 && probes == 2 && providers.LoginResults.SequenceEqual([initial, "restored", "restored"]),
+                "Reconnect reused a stale shared login or probed once per account");
+            await session.StopAsync(Done, Done);
+        }
+        Console.WriteLine("PASS fresh shared login after reconnect, once per network generation");
+    }
+
+    private static async Task CheckSingleSharedCandidateAsync()
+    {
+        var providers = new Providers { Probe = () => Task.FromResult<string?>("unexpected") };
+        var row = new CloudAccount { email = "single@example.com" };
+        var session = new RefreshSession(new([row, new() { email = "" }], [new CodexAccount()],
+            [new ApiProjectAccount { Provider = GeminiApi }]), new(), providers, 3);
+        await session.StartAsync(Done, new Network());
+        await session.RefreshAllAsync(Manual);
+        await session.RefreshAsync(Antigravity, row, Manual);
+        Check(providers.Reads == 5 && providers.LoginResults.Count == 0,
+            "Single eligible account caused a redundant batch login");
+        await session.StopAsync(Done, Done);
+        Console.WriteLine("PASS single shared candidate in mixed batch and individual refresh");
     }
 
     private sealed class Input : IObservedProvider
@@ -249,6 +353,40 @@ internal static class RefreshSessionTests
         Check(max == 1 && snapshots.SequenceEqual([1, 3]), "Shared file interleaved writes or dropped latest version");
     }
 
+    private static async Task SaveStatusAsync()
+    {
+        var open = new ApiProjectAccount { Provider = OpenAiApi };
+        var gemini = new ApiProjectAccount { Provider = GeminiApi };
+        var providers = new Providers();
+        var network = new Network();
+        var directory = new AccountDirectory([], [], [open, gemini]);
+        var snapshots = new ProviderSnapshots();
+        var session = new RefreshSession(directory, snapshots, providers, 2);
+        await session.StartAsync(Done, network);
+        int writes = 0;
+        providers.Write = _ => ++writes <= 2 ? Task.FromException(new IOException()) : Done();
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            await session.RefreshAsync(GeminiApi, gemini, Manual);
+            while (writes < attempt) await Task.Yield();
+            Check(gemini.HasError && open.HasError &&
+                snapshots.Read(directory, false).All(a => a.HasError), "A read cleared the shared save error");
+        }
+
+        providers.Read = (_, _) => Task.FromException(new UnauthorizedAccessException("fixture"));
+        await session.RefreshAsync(OpenAiApi, open, Manual);
+        // A shared-file retry must clear save errors without clearing a concurrent read error.
+        network.Change!(true);
+        while (writes < 3) await Task.Yield();
+        Check(!gemini.HasError && gemini.LastErrorMessage == "" &&
+            open.HasError && open.LastErrorMessage == "fixture", "Wrong status after writer recovery");
+        Check(snapshots.Read(directory, false).Single(a => a.HasError).Provider == OpenAiApi,
+            "Stale API error after writer recovery");
+        await session.StopAsync(Done, Done);
+        Check(session.FinalSaveSucceeded, "Recovered writer was marked dirty");
+        Console.WriteLine("PASS repeated shared API save failures, retry and independent refresh errors");
+    }
+
     private static async Task RetryAsync()
     {
         var providers = new Providers();
@@ -268,7 +406,7 @@ internal static class RefreshSessionTests
         Check(writes == 4 && warnings == 1, "Final retry missing or repeated warning");
 
         int attempts = 0;
-        var broken = new RefreshSaves(_ => { attempts++; throw new IOException(); }, _ => { });
+        var broken = new RefreshSaves(_ => { attempts++; throw new IOException(); }, (_, _) => { });
         broken.MarkChanged(Codex);
         broken.Request(Codex);
         Check(!await broken.DrainAsync() && attempts == 2, "Permanent failure concealed or unbounded retries");
@@ -285,6 +423,133 @@ internal static class RefreshSessionTests
         release.SetResult();
         await Task.WhenAll(load, stop);
         Check(!session.Loaded && providers.Loads == 0, "Loading restarted during shutdown");
+    }
+
+    private sealed class Clock
+    {
+        internal DateTime Now = new(2026, 1, 1, 12, 0, 0);
+        private TaskCompletionSource? _alarm;
+        private TimeSpan _wait;
+        internal bool Waiting => _alarm is { Task.IsCompleted: false };
+
+        internal Task Delay(TimeSpan wait, CancellationToken token)
+        {
+            Check(!Waiting, "Overlapping scheduled waits");
+            _wait = wait;
+            var alarm = _alarm = Signal();
+            token.Register(() => alarm.TrySetCanceled(token));
+            return alarm.Task;
+        }
+
+        internal async Task ExpectAsync(TimeSpan wait)
+        {
+            while (!Waiting) await Task.Yield();
+            Check(_wait == wait, $"Expected next poll in {wait}, got {_wait}");
+        }
+
+        internal void Tick()
+        {
+            Now += _wait;
+            _alarm!.SetResult();
+        }
+    }
+
+    private static async Task RestartDeadlinesAsync()
+    {
+        var clock = new Clock();
+        var first = new CodexAccount { last_updated = clock.Now.AddMinutes(-25) };
+        var second = new CloudAccount { last_updated = clock.Now.AddMinutes(-17) };
+        var input = new Input();
+        input.Rows.Add(new(input.Descriptor, "observed", "Input"));
+        var providers = new Providers();
+        List<AiProvider> calls = [];
+        providers.Read = (key, _) =>
+        {
+            calls.Add(key.Provider);
+            if (key.Provider == Codex) first.last_updated = clock.Now;
+            else second.last_updated = clock.Now;
+            return Done();
+        };
+        var session = new RefreshSession(new([second], [first], observations: [input]), new(), providers, 1,
+            now: () => clock.Now, delay: clock.Delay);
+        await session.StartAsync(Done, new Network());
+        session.Configure(true, 30, immediate: true);
+        await clock.ExpectAsync(TimeSpan.FromMinutes(5));
+        Check(calls.Count == 0, "Restart refreshed cached accounts early");
+        clock.Tick();
+        await clock.ExpectAsync(TimeSpan.FromMinutes(8));
+        Check(calls is [Codex], "First deadline refreshed a fresh neighbor");
+        clock.Tick();
+        await clock.ExpectAsync(TimeSpan.FromMinutes(22));
+        Check(calls is [Codex, Antigravity], "Second deadline skipped or duplicated a provider");
+        await session.StopAsync(Done, Done);
+        Check(!clock.Waiting, "Shutdown left a poll scheduled");
+        Console.WriteLine("PASS restart at 25/30 minutes, independent deadlines and observation exclusion");
+    }
+
+    private static async Task PartialDeadlinesAsync()
+    {
+        var clock = new Clock();
+        var failed = new CodexAccount();
+        var unchanged = new CloudAccount();
+        var cached = new ApiProjectAccount { Provider = GeminiApi, last_updated = clock.Now.AddMinutes(-25) };
+        List<AiProvider> calls = [];
+        var providers = new Providers();
+        providers.Read = (key, _) =>
+        {
+            calls.Add(key.Provider);
+            if (key.Provider == Codex) throw new IOException("fixture");
+            if (key.Provider == GeminiApi) cached.last_updated = clock.Now;
+            else clock.Now = clock.Now.AddMinutes(6);
+            return Done();
+        };
+        var session = new RefreshSession(new([unchanged], [failed], [cached]), new(), providers, 1,
+            now: () => clock.Now, delay: clock.Delay);
+        await session.StartAsync(Done, new Network());
+        session.Configure(true, 30, immediate: true);
+        await clock.ExpectAsync(TimeSpan.FromSeconds(1));
+        Check(calls is [Antigravity, Codex] && failed.HasError, "Partial startup selected the wrong rows");
+        clock.Tick();
+        await clock.ExpectAsync(TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+        Check(calls is [Antigravity, Codex, GeminiApi], "Missed deadline or repeated unchanged rows");
+        session.OnWindowVisibilityChanged();
+        session.OnWindowVisibilityChanged();
+        await clock.ExpectAsync(TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+        Check(calls.Count == 3, "Visibility changes bypassed the retry interval");
+        await session.RefreshAllAsync(Manual, Codex);
+        Check(calls is [Antigravity, Codex, GeminiApi, Codex], "Retry guard blocked a manual refresh");
+        clock.Tick();
+        await clock.ExpectAsync(TimeSpan.FromSeconds(1));
+        Check(calls is [Antigravity, Codex, GeminiApi, Codex, Antigravity, Codex], "Retry guard never expired");
+        await session.StopAsync(Done, Done);
+        Console.WriteLine("PASS deadlines during a slow pass, failed and unchanged rows, manual override");
+    }
+
+    private static async Task VisibilityDeadlinesAsync()
+    {
+        foreach (bool menuBar in new[] { false, true })
+        {
+            var clock = new Clock();
+            var row = new CodexAccount { last_updated = clock.Now.AddMinutes(-25) };
+            var providers = new Providers();
+            var session = new RefreshSession(new([], [row]), new(), providers, 1, menuBar,
+                now: () => clock.Now, delay: clock.Delay);
+            await session.StartAsync(Done, new Network());
+            session.Configure(true, 30, immediate: true);
+            await clock.ExpectAsync(TimeSpan.FromMinutes(5));
+            session.OnWindowVisibilityChanged();
+            Check(clock.Waiting, "Hiding to tray or menu bar suspended a scheduled refresh");
+            clock.Tick();
+            await clock.ExpectAsync(TimeSpan.FromMinutes(30));
+            session.OnWindowVisibilityChanged();
+            Check(providers.Reads == 1, "Visibility change lost or duplicated a due refresh");
+            session.Configure(false, 30);
+            session.OnWindowVisibilityChanged();
+            session.OnWindowVisibilityChanged();
+            Check(!clock.Waiting && providers.Reads == 1, "Disabled polling resumed on show");
+            await session.StopAsync(Done, Done);
+        }
+        Console.WriteLine("PASS tray and menu bar deadlines, no duplicate on show, disabled polling stays off");
     }
 
     private static async Task VisibilityAsync()
@@ -305,21 +570,47 @@ internal static class RefreshSessionTests
             };
             session.Configure(true, 30, immediate: true);
             await started.Task;
-            session.SetWindowHidden(true);
+            session.OnWindowVisibilityChanged();
             await Task.Yield();
-            Check(menuBar != canceled.Task.IsCompleted, "Wrong background policy on hide");
-            if (!menuBar)
-            {
-                await canceled.Task;
-                while (account.IsRefreshing) await Task.Yield();
-                providers.Read = (_, _) => Done();
-                session.SetWindowHidden(false);
-                while (providers.Reads != 2) await Task.Yield();
-            }
+            Check(!canceled.Task.IsCompleted, "Hiding interrupted a running refresh");
+            session.OnWindowVisibilityChanged();
+            Check(providers.Reads == 1, "Show duplicated an active refresh");
             session.Configure(false, 30);
             await canceled.Task;
             await session.StopAsync(Done, Done);
             Check(!account.IsRefreshing && !account.IsRefreshQueued, "Background request survived disable");
+        }
+    }
+
+    private static async Task NetworkGateAsync()
+    {
+        foreach (var state in new[] { "online", "offline", "hidden", "disabled", "stopped" })
+        {
+            var providers = new Providers();
+            var session = new RefreshSession(new([], [new CodexAccount()]), new(), providers, 1);
+            var release = Signal();
+            var network = new Network { Probe = release.Task };
+            await session.StartAsync(Done, network);
+            session.Configure(true, 30);
+            var pass = session.RefreshAllAsync(Background);
+            Check(!pass.IsCompleted && providers.Reads == 0, "Refresh bypassed pending network check.");
+            switch (state)
+            {
+                case "offline": network.Change!(true); break;
+                case "hidden": session.OnWindowVisibilityChanged(); break;
+                case "disabled": session.Configure(false, 30); break;
+                case "stopped": await session.StopAsync(Done, Done); break;
+            }
+            release.SetResult();
+            if (state == "offline")
+            {
+                await Task.Yield();
+                Check(session.IsOffline && providers.Reads == 0, "Offline resume launched a request.");
+                network.Change!(false);
+            }
+            await pass;
+            Check(providers.Reads == (state is "online" or "offline" or "hidden" ? 1 : 0), $"Unexpected refresh after {state}.");
+            await session.StopAsync(Done, Done);
         }
     }
 

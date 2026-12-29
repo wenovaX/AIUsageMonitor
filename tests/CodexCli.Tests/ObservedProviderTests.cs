@@ -121,7 +121,7 @@ internal static class ObservedProviderTests
             Check(!await session.RefreshAsync(Local, live, RefreshPriority.Manual) && transport.Requests == 0, "Polled a local source");
             if (boot == 0)
             {
-                model.SaveAlias(card.Account, "Alias");
+                await model.SaveAliasAsync(card.Account, "Alias");
                 Render(true);
                 Check(model.VisibleRows("Alias", now).Count == 0 && model.Accounts.Single().DisplayName != "Example",
                     "Anonymous card leaked identity");
@@ -133,7 +133,7 @@ internal static class ObservedProviderTests
                     new ProviderQuota("week", 95, 100, now.AddDays(1), WindowDurationSeconds: 604800));
                 Render();
                 Check(model.VisibleRows("", now).Single().Quotas.Count == 1, "Inferred a missing window");
-                var removal = await actions.RemoveAsync(session.Operations.TryBegin()!, Local, live, model.RemoveAlias);
+                var removal = await actions.RemoveAsync(session.Operations.TryBegin()!, Local, live, model.RemoveAliasAsync);
                 await source.ReceiveAsync(live, now.UtcDateTime.AddMinutes(2), new ProviderQuota("late", 0, 100, null));
                 Render();
                 Check(removal is { ErrorKey: null } && model.Accounts.Count == 0 &&

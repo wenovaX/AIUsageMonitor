@@ -1,0 +1,9 @@
+<Project>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/AntigravityTiming.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/StorageLocation.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../PlatformAbstractions/ICliPlatform.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../PlatformImplementations/*CliPlatform.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/CliProcess.cs" />
+  </ItemGroup>
+</Project>

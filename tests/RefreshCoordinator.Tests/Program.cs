@@ -1,3 +1,4 @@
+using AIUsageMonitor.Views;
 using AIUsageMonitor.Services;
 
 // The exclusive scheduler provides the same serialized execution contract as the window dispatcher.
@@ -8,7 +9,10 @@ await Task.Factory.StartNew(RunAsync, CancellationToken.None, TaskCreationOption
 static async Task RunAsync()
 {
     CheckFullRefreshOrder();
+    CheckDetailFeedback();
     CheckNetworkWatcher();
+    CheckProbeReentry();
+    await CheckActivationAsync();
     await CheckScheduleAsync();
     await RefreshSessionTests.RunAsync();
     await RecoverInterruptedAsync();
@@ -22,13 +26,42 @@ static async Task RunAsync()
     Console.WriteLine("PASS: single-flight join, manual priority, automatic limit, Mac agy scheduling, provider idle, exclusive cancellation, shutdown drain, and retry cleanup.");
 }
 
+static void CheckDetailFeedback()
+{
+    var state = new DetailRefreshState();
+    var a = (AiProvider.Codex, "a");
+    var other = (AiProvider.Codex, "b");
+    var agy = (AiProvider.Antigravity, "a");
+    Check(state.Update(null, null, a, true, false) == DetailFeedback.None, "Closed drawer.");
+    Check(state.Update(a, a, agy, true, false) == DetailFeedback.None, "Same id, different provider.");
+    Check(state.Update(a, a, other, true, false) == DetailFeedback.None, "Different account.");
+    Check(state.Update(a, a, a, false, true, canceled: true) == DetailFeedback.Queued, "Queued is pending.");
+    Check(state.Update(a, a, a, true, false) == DetailFeedback.Running, "Promote queued wash.");
+    Check(state.Update(a, a, a, true, false) == DetailFeedback.None, "Do not restart on snapshots.");
+    Check(state.Update(a, a, other, false, false, false) == DetailFeedback.None, "Unrelated completion.");
+    Check(state.Update(a, a, a, false, false, false) == DetailFeedback.Success, "Matching completion.");
+    Check(state.Update(a, a, a, false, false) == DetailFeedback.None, "Keep result during render.");
+    Check(state.Update(a, a, a, true, false) == DetailFeedback.Running, "Open during refresh.");
+    Check(state.Update(other, a, a, false, false, false) == DetailFeedback.None, "Ignore previous account.");
+    Check(state.Update(other, a, other, true, false) == DetailFeedback.None, "Wait for drawer swap.");
+    state.Reset();
+    Check(state.Update(other, other, other, false, false, false) == DetailFeedback.None, "No inherited check.");
+    state.Update(a, a, a, true, false);
+    Check(state.Update(a, a, a, false, false, true) == DetailFeedback.Failure, "Failed refresh.");
+    state.Update(a, a, a, true, false);
+    Check(state.Update(a, a, a, false, false, false, true) == DetailFeedback.Clear, "Canceled refresh.");
+    state.Update(a, a, a, true, false);
+    Check(state.Update(a, a, a, false, false) == DetailFeedback.Clear, "Snapshot alone cannot prove success.");
+    Console.WriteLine("PASS: detail refresh identity, transitions and outcomes.");
+}
+
 static async Task CheckScheduleAsync()
 {
     int runs = 0;
     var started = Signal();
     var release = Signal();
     var waits = new Queue<(TimeSpan Interval, TaskCompletionSource Alarm)>();
-    var schedule = new RefreshSchedule(() =>
+    var schedule = new RefreshSchedule(_ =>
     {
         if (++runs != 2) return Task.CompletedTask;
         started.SetResult();
@@ -98,6 +131,65 @@ static void CheckNetworkWatcher()
     polls.Dequeue()();
     timers.Dequeue()();
     Check(events.Count == 3, "A stopped watcher resumed work.");
+}
+
+static void CheckProbeReentry()
+{
+    foreach (bool stop in new[] { false, true })
+    {
+        var changes = new List<bool>();
+        var timers = new Queue<Action>();
+        Action? interrupt = null;
+        var watcher = new NetworkWatcher(() =>
+        {
+            interrupt?.Invoke();
+            return true;
+        }, (delay, tick) => { if (delay.TotalSeconds == 3) timers.Enqueue(tick); }, changes.Add);
+        watcher.Observe(false);
+        interrupt = () => watcher.Observe(false);
+        watcher.Check();
+        Check(timers.Count == 0, "A stale connection read started stabilization.");
+        watcher.Observe(true);
+        interrupt = () =>
+        {
+            if (stop) watcher.Stop();
+            else { watcher.Observe(false); watcher.Observe(true); }
+        };
+        timers.Dequeue()();
+        Check(changes.SequenceEqual([true]), "Interrupted confirmation released the queue.");
+        if (stop) continue;
+        interrupt = null;
+        watcher.Check();
+        Check(timers.Count == 1, "Interrupted probe lost or duplicated the new timer.");
+        timers.Dequeue()();
+        Check(changes.SequenceEqual([true, false]), "New confirmation did not recover.");
+    }
+}
+
+static async Task CheckActivationAsync()
+{
+    int reads = 0;
+    NetworkWatcher? watcher = null;
+    Task? nested = null;
+    watcher = new NetworkWatcher(() =>
+    {
+        reads++;
+        nested = watcher!.CheckNextTurnAsync();
+        return true;
+    }, (_, _) => throw new InvalidOperationException("Unexpected poll."), _ => { });
+
+    var resumed = watcher.CheckNextTurnAsync();
+    var activated = watcher.CheckNextTurnAsync();
+    Check(reads == 0 && resumed == activated, "Inline or duplicate activation probe.");
+    await resumed;
+    Check(reads == 1 && nested == resumed, "Reentrant activation queued another probe.");
+    await watcher.CheckNextTurnAsync();
+    Check(reads == 2, "A later activation was lost.");
+    var pending = watcher.CheckNextTurnAsync();
+    watcher.Stop();
+    await pending;
+    await watcher.CheckNextTurnAsync();
+    Check(reads == 2, "Stopped watcher queried connectivity.");
 }
 
 static async Task RecoverInterruptedAsync()
@@ -195,6 +287,11 @@ static void CheckFullRefreshOrder()
     Check(Order(4, 7).SequenceEqual(new[] { 0, 4, 5, 1, 2, 3, 6, 7, 8, 9, 10 }),
         "Stagger the first two agy reads without changing order within a provider.");
     Check(Order(2, 2).SequenceEqual(new[] { 0, 2, 1, 3 }), "Reserve a short read for the tail.");
+    var mixed = Enumerable.Range(0, 11).Select(i =>
+        (i < 4 ? AiProvider.Antigravity : i < 10 ? AiProvider.Codex : AiProvider.GeminiApi, i)).ToArray();
+    new RefreshCoordinator(5).OrderFullRefresh(mixed, RefreshPriority.Manual, row => row == 3);
+    Check(mixed.Select(entry => entry.i).SequenceEqual([3, 4, 5, 6, 0, 7, 8, 9, 1, 2, 10]),
+        "Long read must start first and Codex launches must overlap both waves of Google reads.");
     foreach (var original in new[] { Order(4, 7, 1), Order(4, 7, 3), Order(4, 7, mac: false),
         Order(4, 7, priority: RefreshPriority.Background), Order(0, 5), Order(1, 5), Order(3, 0), Order(2, 1) })
         Check(original.SequenceEqual(Enumerable.Range(0, original.Length)), "Unexpected batch reordering.");

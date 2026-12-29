@@ -17,7 +17,17 @@ internal sealed class RefreshNetwork(Microsoft.Maui.Controls.Window? window, IDi
         catch (Exception) { return true; } // Unsupported status must not disable refresh.
     }
 
-    public void Check() => _network?.Check();
+    public Task CheckAsync()
+    {
+#if WINDOWS
+        // The Windows connectivity query can pump a second deactivation
+        // between MAUI's Resumed and Activated callbacks.
+        return _network?.CheckNextTurnAsync() ?? Task.CompletedTask;
+#else
+        _network?.Check();
+        return Task.CompletedTask;
+#endif
+    }
 
     public void Start(Action<bool> offlineChanged)
     {
@@ -36,7 +46,8 @@ internal sealed class RefreshNetwork(Microsoft.Maui.Controls.Window? window, IDi
 #endif
         }
         _network = new NetworkWatcher(ReadConnection,
-            (delay, action) => dispatcher.DispatchDelayed(delay, action), offlineChanged);
+            (delay, action) => dispatcher.DispatchDelayed(delay, () => UiCallback.Run(UiOperation.Network, action)),
+            offlineChanged);
         if (window != null)
         {
             window.Resumed += CheckConnection;
@@ -64,16 +75,30 @@ internal sealed class RefreshNetwork(Microsoft.Maui.Controls.Window? window, IDi
         window.Activated -= CheckConnection;
     }
 
-    private void CheckConnection(object? sender, EventArgs args) => _network?.Check();
+    private void CheckConnection(object? sender, EventArgs args) => _ = CheckAsync();
 
 #if WINDOWS
     private void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs args)
     {
-        if (args.Mode == Microsoft.Win32.PowerModes.Resume)
-            MainThread.BeginInvokeOnMainThread(() => _network?.Check());
+        if (args.Mode == Microsoft.Win32.PowerModes.Resume && _network is { } network)
+            PostObservation(() => _ = network.CheckNextTurnAsync());
     }
 #endif
 
-    private void OnConnectivityChanged(object? sender, ConnectivityChangedEventArgs args) =>
-        MainThread.BeginInvokeOnMainThread(() => _network?.Observe(HasConnection(args.NetworkAccess)));
+    private void OnConnectivityChanged(object? sender, ConnectivityChangedEventArgs args)
+    {
+        if (_network is { } network)
+            PostObservation(() => network.Observe(HasConnection(args.NetworkAccess)));
+    }
+
+    private void PostObservation(Action action)
+    {
+        // OS events may race teardown. Never dispatch a stale observation to a new watcher.
+        UiCallback.Run(UiOperation.Network, () =>
+        {
+            if (dispatcher.IsDispatchRequired)
+                dispatcher.Dispatch(() => UiCallback.Run(UiOperation.Network, action));
+            else action();
+        });
+    }
 }

@@ -2,10 +2,13 @@ namespace AIUsageMonitor.Views;
 
 #if MACCATALYST
 // Changing ContentView.Content detaches the entire native card tree on Catalyst.
-// Keep the three cached tabs mounted and lay out only the active one.
+// Keep cached tabs mounted and lay out only the active one.
 public sealed class MainPageTabHost : Grid
 {
     public MainPageTabView? Content { get; private set; }
+
+    internal int Visit { get; private set; }
+    internal event Action? Leaving;
 
     internal void Prepare(MainPageTabView tab)
     {
@@ -16,6 +19,8 @@ public sealed class MainPageTabHost : Grid
     internal void Show(MainPageTabView tab)
     {
         if (ReferenceEquals(Content, tab)) return;
+        ++Visit;
+        Leaving?.Invoke();
         if (Content is not null) Content.IsVisible = false;
         Content = tab;
         tab.IsVisible = true;
@@ -25,6 +30,15 @@ public sealed class MainPageTabHost : Grid
 #else
 public sealed class MainPageTabHost : ContentView
 {
-    internal void Show(MainPageTabView tab) => Content = tab;
+    internal int Visit { get; private set; }
+    internal event Action? Leaving;
+
+    internal void Show(MainPageTabView tab)
+    {
+        if (ReferenceEquals(Content, tab)) return;
+        ++Visit;
+        Leaving?.Invoke();
+        Content = tab;
+    }
 }
 #endif

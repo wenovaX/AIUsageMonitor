@@ -10,9 +10,6 @@ namespace AIUsageMonitor.Views;
 
 internal sealed partial class WorkspaceGaugeTile
 {
-    private Storyboard? _waitingMist;
-    private MistWisp[]? _wisps;
-
     // Only a running card needs the two extra images. Retain them for the
     // lifetime of the recycled tile, never for the lifetime of the account.
     private sealed class MistWisp : Image
@@ -22,6 +19,9 @@ internal sealed partial class WorkspaceGaugeTile
         private Storyboard? _story;
         private Color? _ink;
         private bool _active, _dirty, _light;
+#if DOCUMENTATION_PREVIEW
+        internal bool IsPlaying => _active || _story?.GetCurrentState() == ClockState.Active;
+#endif
         private static readonly byte[] Pixels = new byte[RefreshMist.Width * RefreshMist.Height * 4];
 
         internal MistWisp(int layer)
@@ -31,6 +31,12 @@ internal sealed partial class WorkspaceGaugeTile
             InputTransparent = true;
             Opacity = 0;
             Loaded += (_, _) => { if (_active) Play(); };
+            SizeChanged += (_, _) =>
+            {
+                _story?.Stop();
+                _story = null;
+                if (_active && IsLoaded) Play();
+            };
             Unloaded += (_, _) =>
             {
                 Stop();
@@ -54,7 +60,7 @@ internal sealed partial class WorkspaceGaugeTile
 
         private void Play()
         {
-            if (Handler?.PlatformView is not NativeImage image || _ink == null) return;
+            if (Width <= 0 || Height <= 0 || Handler?.PlatformView is not NativeImage image || _ink == null) return;
             if (_bitmap == null || _dirty)
             {
                 _bitmap ??= new WriteableBitmap(RefreshMist.Width, RefreshMist.Height);
@@ -71,8 +77,8 @@ internal sealed partial class WorkspaceGaugeTile
             {
                 var transform = new Translate();
                 image.RenderTransform = transform;
-                double x = RefreshMist.TravelX * CardMetrics.Width * (_layer == 0 ? 1 : -1);
-                double y = RefreshMist.TravelY * CardMetrics.Height * (_layer == 0 ? 1 : -1);
+                double x = RefreshMist.TravelX * Width * (_layer == 0 ? 1 : -1);
+                double y = RefreshMist.TravelY * Height * (_layer == 0 ? 1 : -1);
                 double seconds = RefreshMist.Cycle(_layer);
                 _story = new Storyboard();
                 Animate(_story, transform, "X", seconds, x, -x);
@@ -102,35 +108,43 @@ internal sealed partial class WorkspaceGaugeTile
     }
 
     private static void Animate(Storyboard story, Microsoft.UI.Xaml.DependencyObject target,
-        string property, double duration, double from, double to, bool reverse = false)
+        string property, double duration, double from, double to, bool reverse = false, double delay = 0, bool pulse = false)
     {
-        var motion = new DoubleAnimation
+        // The two mist layers travel linearly. Only the queue dots ease at each end.
+        Timeline motion;
+        if (pulse)
         {
-            From = from, To = to, Duration = TimeSpan.FromSeconds(duration),
-            AutoReverse = reverse, RepeatBehavior = RepeatBehavior.Forever,
-            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            var dots = new DoubleAnimationUsingKeyFrames();
+            dots.KeyFrames.Add(new LinearDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.Zero), Value = from });
+            dots.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromSeconds(duration)),
+                Value = to,
+                KeySpline = new KeySpline { ControlPoint1 = new(.42, 0), ControlPoint2 = new(.58, 1) }
+            });
+            motion = dots;
+        }
+        else motion = new DoubleAnimation
+        {
+            From = from, To = to, Duration = TimeSpan.FromSeconds(duration)
         };
+        motion.BeginTime = TimeSpan.FromSeconds(delay);
+        motion.AutoReverse = reverse;
+        motion.RepeatBehavior = RepeatBehavior.Forever;
         Storyboard.SetTarget(motion, target);
         Storyboard.SetTargetProperty(motion, property);
         story.Children.Add(motion);
     }
 
 #if DOCUMENTATION_PREVIEW
-    internal void SetPreviewFlow(bool active)
-    {
-        StopMistFlow();
-        if (!active || _refreshPhase == RefreshPhase.Idle) return;
-        var meters = _frame.Meters;
-        StartMistFlow(_refreshPhase == RefreshPhase.Running,
-            meters.Length > 0 ? meters[^1].Ink : AppPalette.Get("Accent"), meters.Length == 2 ? meters[0].Ink : null);
-    }
+    internal void SetPreviewFlow(bool active) => _refreshPaint?.SetPreviewFlow(active);
 
     internal async Task CheckMistAsync()
     {
         var root = (Microsoft.UI.Xaml.FrameworkElement)Handler!.PlatformView!;
         var bounds = Bounds;
         if (!CardMotion.Enabled) return;
-        if (_wisps == null || _wisps.Any(w => !w.IsLoaded))
+        if (_refreshPaint?.WispsLoaded != true)
             throw new InvalidOperationException("Refresh mist did not load.");
         for (int i = 0; i < 8; i++)
         {
@@ -140,36 +154,4 @@ internal sealed partial class WorkspaceGaugeTile
         }
     }
 #endif
-
-    private void StopMistFlow()
-    {
-        _waitingMist?.Stop();
-        if (_wisps != null)
-            foreach (var wisp in _wisps) wisp.Stop();
-    }
-
-    private void StartMistFlow(bool running, Color outer, Color? inner)
-    {
-        if (!_mist.IsLoaded || _motionPaused || !CardMotion.Enabled) return;
-        if (!running)
-        {
-            if (_mist.Handler?.PlatformView is not NativeImage image) return;
-            if (_waitingMist == null)
-            {
-                _waitingMist = new Storyboard();
-                Animate(_waitingMist, image, "Opacity", RefreshMist.Wait / 2, .45, 1, reverse: true);
-            }
-            _waitingMist.Begin();
-            return;
-        }
-        if (_wisps == null)
-        {
-            _wisps = [new(0), new(1)];
-            var veil = new Grid { IsClippedToBounds = true, InputTransparent = true };
-            foreach (var wisp in _wisps) veil.Children.Add(wisp);
-            Children.Insert(Children.IndexOf(_cardContent), veil);
-        }
-        _wisps[0].Start(outer);
-        _wisps[1].Start(inner ?? AppPalette.Get("Accent"));
-    }
 }

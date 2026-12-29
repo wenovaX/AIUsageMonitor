@@ -2,13 +2,13 @@ namespace AIUsageMonitor.Services;
 
 // UI-thread state, one writer per physical account file. A second request
 // during an in-flight write must not be acknowledged by the first write.
-internal sealed class RefreshSaves(Func<AiProvider, Task> save, Action<AiProvider> failed)
+internal sealed class RefreshSaves(Func<AiProvider, Task> save, Action<AiProvider, bool> failureChanged)
 {
     private sealed class Writer
     {
         internal bool Dirty;
         internal bool Requested;
-        internal bool Warned;
+        internal bool Failed;
         internal Task Pending = Task.CompletedTask;
     }
 
@@ -41,21 +41,21 @@ internal sealed class RefreshSaves(Func<AiProvider, Task> save, Action<AiProvide
         while (writer.Requested)
         {
             writer.Requested = writer.Dirty = false;
+            bool failed = false;
             try
             {
                 await save(store);
-                writer.Warned = false;
             }
             catch (Exception ex)
             {
                 Log.Error($"Account save failed ({store})", ex);
-                writer.Dirty = true;
-                if (writer.Warned) continue;
-                writer.Warned = true;
-                failed(store);
                 // A failure alone never schedules a busy retry. The next idle
                 // notification, network pause or final flush will retry it.
+                writer.Dirty = failed = true;
             }
+            if (writer.Failed == failed) continue;
+            writer.Failed = failed;
+            failureChanged(store, failed);
         }
     }
 

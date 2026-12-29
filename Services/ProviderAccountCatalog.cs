@@ -13,9 +13,12 @@ internal sealed record ProviderAccount(
     ApiCardMetrics? ApiMetrics = null, DateTimeOffset? SubscriptionUntil = null, bool CanCopyKey = false,
     bool AgyLinked = false, bool HasGoogleLogin = false, ProviderDescriptor? Registration = null)
 {
+    internal bool AgyNeedsRelink { get; init; }
+    internal DateTimeOffset CacheExpiresAt { get; init; } = DateTimeOffset.MaxValue;
     internal ProviderDescriptor Descriptor => Registration?.Id == Provider ? Registration : ProviderRegistry.BuiltIn(Provider)
         ?? throw new ArgumentException("Unregistered account provider.");
-    internal bool CanRefresh => Descriptor.CanRefresh;
+    internal bool HasCredentialConflict { get; init; }
+    internal bool CanRefresh => !HasCredentialConflict && Descriptor.CanRefresh;
 }
 
 internal static class ProviderAccountCatalog
@@ -79,16 +82,51 @@ internal static class ProviderAccountCatalog
         return string.Join(Environment.NewLine, lines);
     }
 
-    internal static ProviderAccount Project(CloudAccount account, int index, bool anonymous, bool agyLinked)
+    private static bool IsCurrentAntigravityQuota(ModelQuotaInfo row, DateTimeOffset now)
     {
+#if MACCATALYST
+        if (!AntigravityCliStatus.IsWindowQuota(row)) return false;
+#endif
+        return row.CachedUntil is not { } until || until > now;
+    }
+
+    // The notification layer only needs anonymous indices and percentages.
+    internal static IEnumerable<(int Account, int Model, double Remaining)> AntigravityDigest(
+        IEnumerable<CloudAccount> accounts, DateTimeOffset now)
+    {
+        int index = 0;
+        foreach (var account in accounts)
+        {
+            index++;
+            if (account.HasCredentialConflict) continue;
+            int model = 0;
+            var hidden = account.HiddenModels.Count == 0 ? null
+                : account.HiddenModels.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var quota in account.quotas)
+            {
+                if (!IsCurrentAntigravityQuota(quota, now) || quota.Disabled ||
+                    hidden?.Contains(quota.display_name) == true) continue;
+                yield return (index, ++model, quota.RemainingPercent);
+            }
+        }
+    }
+
+    internal static ProviderAccount Project(CloudAccount account, int index, bool anonymous, bool agyLinked, DateTimeOffset? at = null)
+    {
+        var now = at ?? DateTimeOffset.UtcNow;
+        var expires = DateTimeOffset.MaxValue;
+        bool IncludeAndTrackExpiry(ModelQuotaInfo row)
+        {
+            if (!IsCurrentAntigravityQuota(row, now)) return false;
+            if (row.CachedUntil is { } until && until < expires) expires = until;
+            return true;
+        }
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
         var plan = ProviderPlans.Resolve(AiProvider.Antigravity, account.plan_type);
         return new ProviderAccount(
             AiProvider.Antigravity, account.id, account.GetDisplayName(anonymous, index), account.HasError, account.last_updated,
             ProviderQuotaSummary.SummarizeAntigravity(account.quotas
-#if MACCATALYST
-                .Where(AntigravityCliStatus.IsWindowQuota)
-#endif
+                .Where(IncludeAndTrackExpiry)
                 .Select(ProviderQuota.FromAntigravity), plan.Tier),
             Email: anonymous ? null : ReadEmail(account.email),
 #if MACCATALYST
@@ -101,7 +139,12 @@ internal static class ProviderAccountCatalog
 #endif
             IsRefreshing: account.IsRefreshing,
             IsRefreshQueued: account.IsRefreshQueued,
-            PlanDisplay: plan.Display, Tier: plan.Tier, AgyLinked: agyLinked, HasGoogleLogin: account.HasGoogleLogin);
+            PlanDisplay: plan.Display, Tier: plan.Tier, AgyLinked: agyLinked, HasGoogleLogin: account.HasGoogleLogin)
+        {
+            AgyNeedsRelink = account.AgyNeedsRelink,
+            HasCredentialConflict = account.HasCredentialConflict,
+            CacheExpiresAt = expires
+        };
     }
 
     internal static ProviderAccount Project(CodexAccount account, int index, bool anonymous)
@@ -126,7 +169,10 @@ internal static class ProviderAccountCatalog
             CreditsDisplay: account.CreditsDisplay, IsRefreshing: account.IsRefreshing,
             IsRefreshQueued: account.IsRefreshQueued, PlanDisplay: plan.Display,
             RequiresSubscription: account.IsTrialExpired, Notice: account.PromoMessage,
-            Tier: plan.Tier, SubscriptionUntil: account.SubscriptionUntil);
+            Tier: plan.Tier, SubscriptionUntil: account.SubscriptionUntil)
+        {
+            HasCredentialConflict = account.HasCredentialConflict
+        };
     }
 
     private static string? ReadEmail(string? value) =>

@@ -32,7 +32,7 @@
                             <Label Text="{loc:Loc Key=about.antigravity}" FontSize="15" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
                         </HorizontalStackLayout>
                         <Label FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
-                               Text="{loc:Loc Key=about.antigravity_steps}" />
+                               x:Name="AntigravitySteps" Text="{OnPlatform Default={loc:Loc Key=about.antigravity_steps}, MacCatalyst={loc:Loc Key=about.antigravity_steps_mac}}" />
                     </VerticalStackLayout>
                 </Border>
 
@@ -62,6 +62,8 @@
                         <Label Text="{loc:Loc Key=about.tips}" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource Info}" />
                         <Label FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextSecondary}" LineHeight="1.5"
                                Text="{OnPlatform Default={loc:Loc Key=about.tips_detail}, MacCatalyst={loc:Loc Key=about.tips_mac}}" />
+                        <Label x:Name="ProjectTips" IsVisible="False" FontSize="{StaticResource CaptionSize}"
+                               LineHeight="1.5" TextColor="{DynamicResource TextSecondary}" />
                     </VerticalStackLayout>
                 </Border>
 

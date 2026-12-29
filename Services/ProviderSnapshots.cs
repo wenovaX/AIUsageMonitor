@@ -27,8 +27,9 @@ internal sealed class ProviderSnapshots
             _dirty.Add(index);
     }
 
-    internal IReadOnlyList<ProviderAccount> Read(AccountDirectory directory, bool anonymous)
+    internal IReadOnlyList<ProviderAccount> Read(AccountDirectory directory, bool anonymous, DateTimeOffset? at = null)
     {
+        var now = at ?? DateTimeOffset.UtcNow;
         int count = directory.Count;
         var language = LocalizationManager.ActiveLanguage;
         ProviderAccount[] Rebuild()
@@ -41,7 +42,7 @@ internal sealed class ProviderSnapshots
             {
                 var source = directory[i];
                 _indices.Add(source, i);
-                initial[i] = directory.Project(i, anonymous);
+                initial[i] = directory.Project(i, anonymous, now);
             }
             return _accounts = initial;
         }
@@ -56,14 +57,15 @@ internal sealed class ProviderSnapshots
             if (!ReferenceEquals(source, directory[index]))
                 return Rebuild();
             var current = _accounts[index];
-            if (!_dirty.Contains(index) && current.LastUpdated == source.last_updated && current.HasError == source.HasError &&
+            if (current.CacheExpiresAt > now && !_dirty.Contains(index) &&
+                current.LastUpdated == source.last_updated && current.HasError == source.HasError &&
                 (source is not CloudAccount cloud || current.HasGoogleLogin == cloud.HasGoogleLogin))
             {
                 if (current.IsRefreshing == source.IsRefreshing && current.IsRefreshQueued == source.IsRefreshQueued)
                     continue;
                 current = current with { IsRefreshing = source.IsRefreshing, IsRefreshQueued = source.IsRefreshQueued };
             }
-            else current = directory.Project(index, anonymous);
+            else current = directory.Project(index, anonymous, now);
             (next ??= (ProviderAccount[])_accounts.Clone())[index] = current;
         }
         _dirty.Clear();

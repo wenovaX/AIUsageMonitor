@@ -12,11 +12,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-#if WINDOWS
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Input;
-using VirtualKey = Windows.System.VirtualKey;
-#endif
+
 namespace AIUsageMonitor;
 
 public partial class MainPage : ContentPage
@@ -25,6 +21,7 @@ public partial class MainPage : ContentPage
     private readonly CodexAccountManagerService _codexAccountManager;
     private readonly CodexCliService _codexCli;
     private readonly PlatformManager _platformManager;
+    private readonly IMainPagePlatform _pagePlatform;
     private readonly NotificationService _notificationService;
     private readonly AccountDigestCoordinator _accountDigestCoordinator;
     private readonly AccountActions _actions;
@@ -53,9 +50,7 @@ public partial class MainPage : ContentPage
 
             OnPropertyChanged(); 
             ShowTabContent(value);
-#if !MACCATALYST
-            NotifyStatsChanged();
-#endif
+            if (!_pagePlatform.UsesMenuBar) NotifyStatsChanged();
         }
     }
 
@@ -71,6 +66,9 @@ public partial class MainPage : ContentPage
             // Sync with all accounts
             foreach (var acc in Accounts) acc.IsAnonymous = _isAnonymousMode;
             foreach (var acc in CodexAccounts) acc.IsAnonymous = _isAnonymousMode;
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            if (_tabContentCache.GetValueOrDefault("Projects") is ProjectsTabView tab) tab.InvalidateCards();
+#endif
             RenderWorkspaceOverview();
         }
     }
@@ -99,9 +97,6 @@ public partial class MainPage : ContentPage
     }
 
     private readonly RefreshSession _refresh;
-#if WINDOWS
-    private Microsoft.UI.Xaml.Window? _platformWindow;
-#endif
 
     private bool _isLoginWaiting;
     public bool IsLoginWaiting
@@ -180,6 +175,10 @@ public partial class MainPage : ContentPage
         UpdateWorkspaceNavigation();
         if (_tabContentCache.TryGetValue("Workspace", out var view) && view is WorkspaceHomeView home)
             home.ApplyTheme();
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (_tabContentCache.GetValueOrDefault("Projects") is ProjectsTabView projects)
+            projects.InvalidateCards();
+#endif
     }
 
     public NotificationSettings NotificationSettings => _notificationService.Settings;
@@ -200,6 +199,7 @@ public partial class MainPage : ContentPage
         CodexCliService codexCli)
     {
         _platformManager = platformManager;
+        _pagePlatform = new MainPagePlatform(this);
         _notificationService = notificationService;
         _accountDigestCoordinator = accountDigestCoordinator;
         _actions = actions;
@@ -209,7 +209,7 @@ public partial class MainPage : ContentPage
         _codexCli = codexCli;
         _directory = directory;
         _refresh = new RefreshSession(_directory, _providerSnapshots, refreshProviders,
-            NotificationSettings.MaxConcurrentRefreshes, menuBar: OperatingSystem.IsMacCatalyst(),
+            NotificationSettings.MaxConcurrentRefreshes, menuBar: _pagePlatform.UsesMenuBar,
             resetAccounts: ReadProviderAccounts);
         _refresh.PhaseChanged += UpdateWorkspaceRefreshState;
         _refresh.Updated += NotifyStatsChanged;
@@ -222,10 +222,16 @@ public partial class MainPage : ContentPage
         Debug.WriteLine($"Refresh concurrency initialized. Max={NotificationSettings.MaxConcurrentRefreshes}");
 
         InitializeComponent();
-#if WINDOWS
-        Content = null;
-        Content = new WorkspaceScaleLayout(WorkspaceRoot);
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        var projects = new WorkspaceNavButton
+        {
+            Text = LocalizationManager.Text("projects.nav"), CommandParameter = "Projects", HeightRequest = 42, FontSize = 15,
+            Style = (Microsoft.Maui.Controls.Style)Microsoft.Maui.Controls.Application.Current!.Resources["WorkspaceNavButtonStyle"]
+        };
+        projects.Clicked += OnWorkspaceNavigationClicked;
+        PrimaryNavigation.Add(projects);
 #endif
+        _pagePlatform.PrepareLayout();
         ShowAppCommand = new Command(() => OnShowAppFromTray(null, EventArgs.Empty));
         ExitAppCommand = new Command(() => OnExitAppFromTray(null, EventArgs.Empty));
         DoubleClickTrayIconCommand = new Command(() => OnShowAppFromTray(null, EventArgs.Empty));
@@ -233,82 +239,14 @@ public partial class MainPage : ContentPage
         ShowTabContent(CurrentTab);
         HandlerChanged += OnHandlerChanged;
         Unloaded += OnUnloaded;
-#if MACCATALYST
-        Loaded += AttachMacPopupInput;
-#endif
-        
+        _pagePlatform.ObserveLoad();
+
         Accounts.CollectionChanged += OnAccountsCollectionChanged;
         CodexAccounts.CollectionChanged += OnCodexAccountsCollectionChanged;
         UpdateDisplayIndices();
         if (!DocumentationPreview.Enabled)
             Loaded += OnInitialLoad;
-#if DOCUMENTATION_PREVIEW && WINDOWS
-        else if (Environment.GetCommandLineArgs().Contains("--capture"))
-            Loaded += CaptureDocumentationAsync;
-#endif
     }
-
-#if DOCUMENTATION_PREVIEW && WINDOWS
-    private async void CaptureDocumentationAsync(object? sender, EventArgs e)
-    {
-        Loaded -= CaptureDocumentationAsync;
-        var options = Environment.GetCommandLineArgs();
-        if (options.Contains("--reference") && !options.Contains("--minimum"))
-        {
-            Window!.Width = 1280;
-            Window.Height = 1055;
-            IsAnonymousMode = true;
-        }
-        else if (options.Contains("--minimum") || options.Contains("--default"))
-        {
-            bool minimum = options.Contains("--minimum");
-            Window!.Width = minimum ? Window.MinimumWidth : 1130;
-            Window.Height = minimum ? Window.MinimumHeight : 900;
-        }
-        await Task.Delay(1500);
-        if (Handler?.PlatformView is not FrameworkElement root || TabContentHost.Content is not WorkspaceHomeView workspace)
-            return;
-        if (options.Contains("--perf"))
-        {
-            await workspace.MeasurePreviewAsync(this);
-            Microsoft.Maui.Controls.Application.Current?.Quit();
-            return;
-        }
-        if (options.Contains("--check-activation"))
-            await SingleInstance.CheckActivationAsync((Microsoft.UI.Xaml.Window)Window!.Handler!.PlatformView!);
-        if (options.Contains("--guide") && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root.XamlRoot) is UIElement focus)
-        {
-            focus.UseSystemFocusVisuals = false;
-            await Task.Delay(100);
-        }
-        await DocumentationPreview.CaptureAsync(root, "Workspace");
-        if (options.Contains("--check-login"))
-        {
-            IsLoginWaiting = true;
-            await Task.Delay(500);
-            await DocumentationPreview.CaptureAsync(root, "LoginWaiting");
-            IsLoginWaiting = false;
-            foreach (var provider in new[] { AiProvider.Antigravity, AiProvider.Codex })
-            {
-                ShowLoginNotice(provider);
-                await Task.Delay(500);
-                await DocumentationPreview.CaptureAsync(root, $"Connected-{provider}");
-            }
-            ClearLoginNotice();
-        }
-        if (options.Contains("--reference"))
-            await workspace.CaptureRefreshPreviewAsync(root);
-        if (options.Contains("--check-cards"))
-            await workspace.CheckPreviewCardsAsync(root);
-        await workspace.OpenPreviewDetailAsync();
-        await Task.Delay(650);
-        await DocumentationPreview.CaptureAsync(root, "Account-Details");
-        CurrentTab = "Settings";
-        await Task.Delay(750);
-        await DocumentationPreview.CaptureAsync(root, "Guide-Settings");
-        Microsoft.Maui.Controls.Application.Current?.Quit();
-    }
-#endif
 
     private MainPageTabView GetTabContent(string tab)
     {
@@ -317,6 +255,9 @@ public partial class MainPage : ContentPage
             content = tab switch
             {
                 "Workspace" => new WorkspaceHomeView(_workspaceHomeViewModel),
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+                "Projects" => new ProjectsTabView(this),
+#endif
                 "Settings" => new SettingsTabView(),
                 "About" => new AboutTabView(),
                 _ => new WorkspaceHomeView(_workspaceHomeViewModel)
@@ -340,13 +281,7 @@ public partial class MainPage : ContentPage
     public ICommand ExitAppCommand { get; }
     public ICommand DoubleClickTrayIconCommand { get; }
 
-    private void OnHandlerChanged(object? sender, EventArgs e)
-    {
-        ConfigurePlatformUi();
-#if WINDOWS
-        AttachWindowInputHandlers();
-#endif
-    }
+    private void OnHandlerChanged(object? sender, EventArgs e) => ConfigurePlatformUi();
 
     private void OnSettingsSaveFailed() => MainThread.BeginInvokeOnMainThread(async () =>
     {
@@ -363,10 +298,7 @@ public partial class MainPage : ContentPage
     {
         if (e.PropertyName == nameof(NotificationSettings.MaxConcurrentRefreshes))
             _refresh.SetMaxConcurrency(NotificationSettings.MaxConcurrentRefreshes);
-#if MACCATALYST
-        if (e.PropertyName == nameof(NotificationSettings.HideDockOnClose))
-            ApplyDockPreference();
-#endif
+        _pagePlatform.OnSettingsChanged(e.PropertyName);
         if (e.PropertyName is nameof(NotificationSettings.RefreshIntervalMinutes) or nameof(NotificationSettings.EnableBackgroundRefresh))
             _refresh.Configure(NotificationSettings.EnableBackgroundRefresh, NotificationSettings.RefreshIntervalMinutes);
     }
@@ -375,18 +307,12 @@ public partial class MainPage : ContentPage
     {
         base.OnAppearing();
         ConfigurePlatformUi();
-#if WINDOWS
-        AttachWindowInputHandlers();
-#endif
     }
 
     private async void OnUnloaded(object? sender, EventArgs e)
     {
         ClearLoginNotice();
-#if MACCATALYST
-        DetachMacPopupInput();
-        RemoveMenuObservers();
-#endif
+        _pagePlatform.BeforeShutdown();
         try { await StopRefreshAsync(); }
         catch (Exception ex) { Log.Error("Unable to finish refresh shutdown", ex); }
         _platformManager.Current.Exiting -= StopRefreshAsync;
@@ -395,38 +321,20 @@ public partial class MainPage : ContentPage
         Accounts.CollectionChanged -= OnAccountsCollectionChanged;
         CodexAccounts.CollectionChanged -= OnCodexAccountsCollectionChanged;
         _platformManager.Current.WindowVisibilityChanged -= OnPlatformWindowVisibilityChanged;
-#if WINDOWS
-        if (_platformWindow?.Content is UIElement rootElement)
-        {
-            DetachWindowInput(_platformWindow, rootElement);
-        }
-        _platformWindow = null;
-#endif
+        _pagePlatform.AfterShutdown();
     }
-
-#if WINDOWS
-    private H.NotifyIcon.TaskbarIcon? _trayIcon;
-#endif
 
     private void ConfigurePlatformUi()
     {
-        if (_refresh.Stopping || DocumentationPreview.Enabled)
-            return;
-
-        _platformManager.Current.WindowVisibilityChanged -= OnPlatformWindowVisibilityChanged;
-        _platformManager.Current.WindowVisibilityChanged += OnPlatformWindowVisibilityChanged;
-#if WINDOWS
-        if (_trayIcon is null)
+        // A late HandlerChanged must not reattach input after shutdown.
+        if (_refresh.Stopping) return;
+        bool interactive = !DocumentationPreview.Enabled;
+        if (interactive)
         {
-            _trayIcon = new H.NotifyIcon.TaskbarIcon
-            {
-                ToolTipText = "AIUsageMonitor",
-                NoLeftClickDelay = true
-            };
-            WorkspaceRoot.Children.Insert(0, _trayIcon);
+            _platformManager.Current.WindowVisibilityChanged -= OnPlatformWindowVisibilityChanged;
+            _platformManager.Current.WindowVisibilityChanged += OnPlatformWindowVisibilityChanged;
         }
-        _platformManager.Current.ConfigureTrayIcon(_trayIcon, ShowAppCommand, ExitAppCommand, DoubleClickTrayIconCommand);
-#endif
+        _pagePlatform.ConnectWindow(interactive);
     }
 
     private void OnAccountsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -453,27 +361,6 @@ public partial class MainPage : ContentPage
     internal void OnIncreaseRefreshConcurrencyClicked(object? sender, EventArgs e) =>
         NotificationSettings.MaxConcurrentRefreshes++;
 
-    // The digest enumerates this once on the UI thread.
-    private IEnumerable<(int Index, int Model, ModelQuotaInfo Quota)> VisibleAntigravityQuotas()
-    {
-        int index = 0;
-        foreach (var account in Accounts)
-        {
-            index++;
-            int model = 0;
-            var hidden = account.HiddenModels.Count == 0 ? null
-                : account.HiddenModels.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var quota in account.quotas)
-            {
-                if (quota.Disabled || hidden?.Contains(quota.display_name) == true) continue;
-#if MACCATALYST
-                if (!AntigravityCliStatus.IsWindowQuota(quota)) continue;
-#endif
-                yield return (index, ++model, quota);
-            }
-        }
-    }
-
     private void OnShowAppFromTray(object? sender, EventArgs e)
     {
         _platformManager.Current.ShowMainWindow();
@@ -497,7 +384,7 @@ public partial class MainPage : ContentPage
 #if !MACCATALYST
     private Task LoginWithGoogleAsync(CloudAccount? existing = null, bool browserConfirmed = false) =>
         LoginAsync(AiProvider.Antigravity, browserConfirmed, request =>
-            _actions.ConnectGoogleAsync(request, existing, IsAnonymousMode));
+            _actions.ConnectGoogleAsync(request, existing, IsAnonymousMode), offerAgy: existing == null);
 #endif
 
     private Task LoginViaCodexCliAsync(CodexAccount? existing = null, bool browserConfirmed = false) =>
@@ -505,15 +392,17 @@ public partial class MainPage : ContentPage
             _actions.ConnectCodexAsync(request, existing, IsAnonymousMode));
 
     private async Task LoginAsync(AiProvider provider, bool browserConfirmed,
-        Func<AccountOperations.Request, Task<AccountResult?>> connect)
+        Func<AccountOperations.Request, Task<AccountResult?>> connect, bool offerAgy = false)
     {
+        int visit = TabContentHost.Visit;
         using var request = _refresh.Operations.TryBegin();
         if (request == null || (!browserConfirmed && !await ConfirmBrowserLoginAsync(provider.Label())) ||
             !request.Ready) return;
 
         IsLoginWaiting = true;
-        var result = await connect(request);
-        IsLoginWaiting = false;
+        AccountResult? result;
+        try { result = await connect(request); }
+        finally { IsLoginWaiting = false; }
         if (_refresh.Stopping || result == null) return;
         if (result.Account is { } account)
         {
@@ -521,7 +410,17 @@ public partial class MainPage : ContentPage
             if (provider == AiProvider.Codex) UpdateCodexDisplayIndices();
             else UpdateDisplayIndices();
             NotifyStatsChanged();
+#if WINDOWS_PROJECTS
+            // Google login has committed and RunAsync released its reservation.
+            // A declined or failed second login still gets the normal Google refresh.
+            bool linked = offerAgy && result.ErrorKey == null && account is CloudAccount && visit == TabContentHost.Visit &&
+                await TryConnectAgyAsync(account.id, AgyLinkIntent.AfterGoogle,
+                    canContinue: () => ReferenceEquals(account, _directory.Find(provider, account.id)));
+            if (_refresh.Stopping || !ReferenceEquals(account, _directory.Find(provider, account.id))) return;
+            if (!linked) ShowLoginNotice(provider);
+#else
             ShowLoginNotice(provider);
+#endif
             QueueInitialRefresh(provider, account);
         }
         await ShowOperationErrorAsync(result, provider == AiProvider.Codex
@@ -562,116 +461,6 @@ public partial class MainPage : ContentPage
     private WorkspaceHomeView? RefreshShortcutTarget =>
         CurrentTab == "Workspace" && !IsLoginWaiting && _refresh.Loaded && !_refresh.Stopping
             ? TabContentHost.Content as WorkspaceHomeView : null;
-
-#if WINDOWS
-    private void AttachWindowInputHandlers()
-    {
-        var platformWindow = Microsoft.Maui.Controls.Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
-        if (platformWindow is null || ReferenceEquals(_platformWindow, platformWindow))
-            return;
-
-        if (_platformWindow?.Content is UIElement previousRoot)
-        {
-            DetachWindowInput(_platformWindow, previousRoot);
-        }
-
-        _platformWindow = platformWindow;
-
-        if (_platformWindow.Content is UIElement rootElement)
-        {
-            rootElement.KeyDown += OnWindowKeyDown;
-            rootElement.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed), true);
-            _platformWindow.Activated += OnWindowActivationChanged;
-        }
-    }
-
-    private void DetachWindowInput(Microsoft.UI.Xaml.Window window, UIElement root)
-    {
-        root.KeyDown -= OnWindowKeyDown;
-        root.RemoveHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed));
-        window.Activated -= OnWindowActivationChanged;
-    }
-
-    private void OnWindowPointerPressed(object sender, PointerRoutedEventArgs e)
-    {
-        var source = e.OriginalSource as UIElement;
-        if (AccountMenuOverlay.IsVisible && !IsNativeDescendant(source, AccountMenuPopup) &&
-            !IsNativeDescendant(source, _accountMenuButton))
-            DismissAccountMenu(restoreFocus: false);
-
-        if (TabContentHost.Content is WorkspaceHomeView workspace)
-            workspace.DismissPopupsOutside(source);
-    }
-
-    private void OnWindowActivationChanged(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs e)
-    {
-        if (e.WindowActivationState != Microsoft.UI.Xaml.WindowActivationState.Deactivated)
-            return;
-
-        DismissAccountMenu(restoreFocus: false);
-        if (TabContentHost.Content is WorkspaceHomeView workspace)
-        {
-            workspace.DismissCardMenu(restoreFocus: false);
-            workspace.DismissViewOptions(restoreFocus: false);
-        }
-    }
-
-    internal static bool IsNativeDescendant(UIElement? source, VisualElement? view)
-    {
-        if (view?.Handler?.PlatformView is not UIElement target)
-            return false;
-
-        for (DependencyObject? current = source; current is not null;
-             current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current))
-        {
-            if (ReferenceEquals(current, target))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool IsModifierDown(VirtualKey key) =>
-        (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) &
-            Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
-
-    private async void OnWindowKeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key == VirtualKey.F5 && RefreshShortcutTarget is { } target &&
-            !IsModifierDown(VirtualKey.Control) && !IsModifierDown(VirtualKey.Shift) &&
-            !IsModifierDown(VirtualKey.Menu) && !IsModifierDown(VirtualKey.LeftWindows) &&
-            !IsModifierDown(VirtualKey.RightWindows))
-        {
-            e.Handled = true;
-            if (!e.KeyStatus.WasKeyDown) await target.RefreshAllAsync();
-            return;
-        }
-
-#if DOCUMENTATION_PREVIEW
-        if (e.Key == VirtualKey.F8 && Handler?.PlatformView is FrameworkElement previewRoot)
-        {
-            e.Handled = true;
-            var name = CurrentTab switch
-            {
-                "Settings" => "Guide-Settings",
-                "About" => "Guide-About",
-                _ when AccountMenuOverlay.IsVisible => "Guide-Accounts",
-                _ when TabContentHost.Content is WorkspaceHomeView { IsPreviewDetailOpen: true } => "Account-Details",
-                _ => "Workspace"
-            };
-            _ = DocumentationPreview.CaptureAsync(previewRoot, name);
-            return;
-        }
-#endif
-        if (e.Key == VirtualKey.Escape && (DismissAccountMenu() ||
-            TabContentHost.Content is WorkspaceHomeView workspace &&
-            (workspace.DismissCardMenu() || workspace.DismissViewOptions() || workspace.DismissSearch() || workspace.DismissDetails())))
-        {
-            e.Handled = true;
-            return;
-        }
-
-    }
-#endif
 
     private async Task ShowAccountErrorAsync(object? account)
     {
@@ -894,23 +683,25 @@ public partial class MainPage : ContentPage
         int index = 0;
         foreach (var acc in CodexAccounts)
         {
+            index++;
+            if (acc.HasCredentialConflict) continue;
             entries.Add(new AccountDigestEntry(
                 Provider: "Codex",
-                AccountName: $"Account {++index}",
+                AccountName: $"Account {index}",
                 UsagePercent: 100 - acc.PrimaryRemainingPercent,
                 IsAvailable: !acc.IsRateLimited && !acc.IsTrialExpired,
                 ResetAt: acc.PrimaryResetAt
             ));
         }
 
-        // Google accounts
-        foreach (var (accountIndex, model, quota) in VisibleAntigravityQuotas())
+        // Take the snapshot after the notification delay, with one timestamp for all accounts.
+        foreach (var (accountIndex, model, remaining) in ProviderAccountCatalog.AntigravityDigest(Accounts, DateTimeOffset.UtcNow))
         {
             entries.Add(new AccountDigestEntry(
                 Provider: "Antigravity",
                 AccountName: $"Account {accountIndex} / Model {model}",
-                UsagePercent: (int)Math.Floor(100 - quota.RemainingPercent),
-                IsAvailable: quota.RemainingPercent > 0,
+                UsagePercent: (int)Math.Floor(100 - remaining),
+                IsAvailable: remaining > 0,
                 ResetAt: 0
             ));
         }
@@ -938,38 +729,39 @@ public partial class MainPage : ContentPage
         }
     }
 
-    // Removed UpdateAccountData as it is now in GoogleRadarService
-
-    internal async void OnOpenCodexSiteClicked(object? sender, EventArgs e)
+    internal async Task OpenLinkAsync(string address)
     {
-        await Microsoft.Maui.ApplicationModel.Launcher.OpenAsync("https://openai.com/codex/");
+        int visit = TabContentHost.Visit;
+        try
+        {
+            if (await Launcher.Default.OpenAsync(new Uri(address))) return;
+        }
+        catch (Exception ex) { Log.Error($"Browser launch failed ({ex.GetType().Name})"); }
+        if (_refresh.Stopping || visit != TabContentHost.Visit || !IsLoaded) return;
+#if WINDOWS
+        await ShowWindowsNoticeAsync("AIUsageMonitor", LocalizationManager.Text("errors.open_link"));
+#else
+        try { await DisplayAlertAsync("AIUsageMonitor", LocalizationManager.Text("errors.open_link"), LocalizationManager.Text("common.ok")); }
+        catch (Exception ex) { Log.Error($"Browser warning unavailable ({ex.GetType().Name})"); }
+#endif
     }
 
-    internal async void OnOpenGitHubSourceClicked(object? sender, EventArgs e)
-    {
-        await Microsoft.Maui.ApplicationModel.Launcher.OpenAsync("https://github.com/wenovaX/AIUsageMonitor");
-    }
+    internal async void OnOpenCodexSiteClicked(object? sender, EventArgs e) =>
+        await OpenLinkAsync("https://openai.com/codex/");
 
-    internal async void OnOpenGitHubReleasesClicked(object? sender, EventArgs e)
-    {
-        await Microsoft.Maui.ApplicationModel.Launcher.OpenAsync("https://github.com/wenovaX/AIUsageMonitor/releases");
-    }
+    internal async void OnOpenGitHubSourceClicked(object? sender, EventArgs e) =>
+        await OpenLinkAsync("https://github.com/wenovaX/AIUsageMonitor");
+
+    internal async void OnOpenGitHubReleasesClicked(object? sender, EventArgs e) =>
+        await OpenLinkAsync("https://github.com/wenovaX/AIUsageMonitor/releases");
+
     internal async void OnSlackTestClicked(object? sender, EventArgs e)
     {
         await _notificationService.SendTestAsync();
     }
 
-    internal async void OnOpenSlackApiClicked(object? sender, EventArgs e)
-    {
-        try
-        {
-            await Launcher.Default.OpenAsync(new Uri("https://api.slack.com/apps"));
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"Failed to open Slack API page: {ex.Message}");
-        }
-    }
+    internal async void OnOpenSlackApiClicked(object? sender, EventArgs e) =>
+        await OpenLinkAsync("https://api.slack.com/apps");
 
     internal async void OnScheduledTestClicked(object? sender, EventArgs e)
     {

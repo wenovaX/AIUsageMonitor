@@ -14,7 +14,7 @@ internal static class LocalAppData
             throw new IOException("Unexpected symbolic link in application data path.");
     }
 
-    internal static void DeleteProfile(Guid id)
+    internal static string CheckedProfileDirectory(Guid id)
     {
         RequireDirectory(Path.GetDirectoryName(AppDataPaths.UserDataDirectory)!);
         RequireDirectory(AppDataPaths.UserDataDirectory);
@@ -22,12 +22,26 @@ internal static class LocalAppData
         RequireDirectory(Path.Combine(AppDataPaths.DataDirectory, "codex-profiles"));
         var path = ProfileDirectory(id);
         RequireDirectory(path);
+        return path;
+    }
+
+    internal static void DeleteProfile(Guid id)
+    {
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        TerminalProtection.RequireIdle(id);
+#endif
+        StorageLocation.RequireActiveStore();
+        var path = CheckedProfileDirectory(id);
         try { Directory.Delete(path, recursive: true); }
         catch (DirectoryNotFoundException) { }
     }
 
     internal static void Reset()
     {
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (TerminalSessions.AnyBusy) throw new TerminalBusyException();
+#endif
+        StorageLocation.RequireActiveStore();
         var path = AppDataPaths.UserDataDirectory;
         RequireDirectory(Path.GetDirectoryName(path)!);
         RequireDirectory(path);

@@ -73,21 +73,6 @@ public partial class WorkspaceHomeView
             SearchField.SetDynamicResource(Border.StrokeProperty, "Accent");
         };
         AccountSearch.Unfocused += (_, _) => SearchField.SetDynamicResource(Border.StrokeProperty, "Outline");
-        AccountSearch.HandlerChanged += (_, _) =>
-        {
-#if WINDOWS
-            if (AccountSearch.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.TextBox box)
-            {
-                box.BorderThickness = new Microsoft.UI.Xaml.Thickness(0);
-                box.Padding = new Microsoft.UI.Xaml.Thickness(3, 0, 0, 0);
-                box.VerticalContentAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center;
-                box.MinHeight = 0;
-            }
-#elif MACCATALYST
-            if (AccountSearch.Handler?.PlatformView is UIKit.UITextField field)
-                field.BorderStyle = UIKit.UITextBorderStyle.None;
-#endif
-        };
         _filtersReady = true;
         RefreshFilters(save: false);
     }
@@ -317,6 +302,8 @@ public partial class WorkspaceHomeView
         ViewOptionsOverlay.IsVisible = true;
         ViewOptionsPopup.Reveal();
         UpdateToolbar();
+        var current = _providerButtons.Find(button => Equals(button.CommandParameter, _providerFilter));
+        (current ?? _providerButtons[0]).Focus();
     }
 
     private void OnViewOptionsBackdropTapped(object? sender, TappedEventArgs e) => DismissViewOptions();
@@ -357,6 +344,16 @@ public partial class WorkspaceHomeView
             DismissViewOptions(restoreFocus: false);
         if (_cardMenuAccount.HasValue && !MainPage.IsNativeDescendant(source, CardMenu))
             DismissCardMenu(restoreFocus: false);
+
+        // A null source is a window deactivation, including our native folder picker.
+        // Tile clicks own their toggle/switch animation. Do not close on pointer-down
+        // and then reopen the same account on the button's click.
+        if (source == null || !_selected.HasValue || MainPage.IsNativeDescendant(source, DetailDock))
+            return;
+        if (MainPage.IsNativeDescendant(source, RefreshAllHost)) return;
+        foreach (var tile in _tiles.Values)
+            if (MainPage.IsNativeDescendant(source, tile)) return;
+        _ = CloseDetailsAsync(restoreFocus: false);
     }
 #endif
 }

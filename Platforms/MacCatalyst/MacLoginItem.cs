@@ -21,10 +21,19 @@ internal static class MacLoginItem
             _ => State.NotFound
         };
 
-    internal static void SetEnabled(bool enabled)
+    private static readonly SemaphoreSlim Changes = new(1, 1);
+
+    internal static async Task SetEnabledAsync(bool enabled)
     {
         if (!OperatingSystem.IsMacCatalystVersionAtLeast(16)) return;
-        var previous = Current;
+        await Changes.WaitAsync();
+        try { await ChangeRegistrationAsync(enabled); }
+        finally { Changes.Release(); }
+    }
+
+    private static async Task ChangeRegistrationAsync(bool enabled)
+    {
+        var previous = await Task.Run(() => Current);
         if (enabled && previous == State.Enabled ||
             !enabled && previous is State.Off or State.NotFound) return;
 
@@ -34,10 +43,15 @@ internal static class MacLoginItem
             return;
         }
 
-        NSError? error;
-        bool ok = enabled ? SMAppService.MainApp.Register(out error) : SMAppService.MainApp.Unregister(out error);
-        if (!ok && !(enabled && Current == State.ApprovalRequired))
-            throw new InvalidOperationException(error?.LocalizedDescription);
+        // Opening System Settings above stays on the UI thread. Registration
+        // and its status check both wait for replies from the service daemon.
+        await Task.Run(() =>
+        {
+            NSError? error;
+            bool ok = enabled ? SMAppService.MainApp.Register(out error) : SMAppService.MainApp.Unregister(out error);
+            if (!ok && !(enabled && Current == State.ApprovalRequired))
+                throw new InvalidOperationException(error?.LocalizedDescription);
+        });
     }
 
     internal static void OpenSettings()

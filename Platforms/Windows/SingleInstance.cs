@@ -52,12 +52,13 @@ internal static class SingleInstance
     internal static void Listen(Action show)
     {
         _listener ??= ThreadPool.RegisterWaitForSingleObject(_activation!,
-            static (callback, _) => ((Action)callback!)(), show, Timeout.Infinite, executeOnlyOnce: false);
+            static (callback, _) => UiCallback.Run(UiOperation.Activation, (Action)callback!),
+            show, Timeout.Infinite, executeOnlyOnce: false);
     }
 
 #if DOCUMENTATION_PREVIEW
     // Launch the isolated preview again. A broken gate must not leave a second preview running.
-    internal static async Task CheckActivationAsync(Microsoft.UI.Xaml.Window window)
+    internal static async Task CheckActivationAsync(Microsoft.UI.Xaml.Window window, Action<bool> checkVisibility)
     {
         var app = window.AppWindow;
         var presenter = (Microsoft.UI.Windowing.OverlappedPresenter)app.Presenter;
@@ -70,6 +71,7 @@ internal static class SingleInstance
             if (state == "minimized" && presenter.State != Microsoft.UI.Windowing.OverlappedPresenterState.Minimized ||
                 state == "hidden" && app.IsVisible)
                 throw new InvalidOperationException($"Preview failed to enter {state}.");
+            checkVisibility(state != "visible");
             using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false })!;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
             try { await child.WaitForExitAsync(timeout.Token); }
@@ -81,6 +83,7 @@ internal static class SingleInstance
             if (child.ExitCode != 0 || !app.IsVisible ||
                 presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
                 throw new InvalidOperationException($"Failed to restore {state} preview.");
+            checkVisibility(false);
         }
     }
 

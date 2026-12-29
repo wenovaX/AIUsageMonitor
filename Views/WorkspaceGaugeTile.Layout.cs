@@ -13,31 +13,34 @@ internal sealed partial class WorkspaceGaugeTile
     private readonly Label[] _percentages = [CreateLabel(CardMetrics.ValueFont, true), CreateLabel(CardMetrics.ValueFont, true)];
     private readonly Label[] _resets = [CreateLabel(CardMetrics.LabelFont), CreateLabel(CardMetrics.LabelFont)];
 
+    partial void AttachReadout();
+    partial void RefreshSelectedSurface();
+
+    // Native renderers use the same three stops and meter light positions.
+    // Catalyst can layer translucent glass over its tint, WinUI composites the stops.
+    private readonly record struct SelectionGlass(Color? Underlay, Color Start, Color Middle, Color End, float TrackAlpha)
+    {
+        internal static SelectionGlass For(WorkspaceProviderIdentity provider)
+        {
+            if (AppPalette.IsLight)
+            {
+                var ink = provider.ShortArc;
+                return new(provider.DrawerTint, ink.WithAlpha(.18f), ink.WithAlpha(.025f), ink.WithAlpha(.10f), .10f);
+            }
+            var surface = AppPalette.Get("Surface");
+            return new(null, provider.DrawerTint, surface.WithAlpha(.94f), surface.WithAlpha(.68f), .062f);
+        }
+
+        internal static double TrackY(int count, int index) => count == 1 ? .5 : index == 0 ? .15 : .85;
+    }
+
     private void CreateCard()
     {
         WidthRequest = CardMetrics.Width;
         HeightRequest = CardMetrics.Height;
         Margin = new Thickness(0, 0, CardMetrics.Spacing, CardMetrics.Spacing);
         var content = _cardContent;
-#if MACCATALYST
-        _hitArea.Loaded += (_, _) =>
-        {
-            // A secondary-click recognizer must not hold back the primary button release.
-            if (_hitArea.Handler?.PlatformView is UIKit.UIView button && button.GestureRecognizers is { } recognizers)
-                foreach (var tap in recognizers.OfType<UIKit.UITapGestureRecognizer>())
-                    tap.DelaysTouchesEnded = false;
-        };
-        CreateHoverBackground();
-        Loaded += (_, _) => UpdateSelectionBackground();
-        SizeChanged += (_, _) => UpdateSelectionBackground();
-        Unloaded += (_, _) => ClearSelectionBackground();
-        ConfigureRefreshMotion();
-        _gauge.Loaded += (_, _) => UpdateRefillMarks(DateTimeOffset.Now);
-        _gauge.SizeChanged += (_, _) => UpdateRefillMarks(DateTimeOffset.Now);
-        _gauge.Unloaded += (_, _) => ClearRefillMarks();
-#else
-        ConfigureWindowsCard();
-#endif
+        TilePlatform.ConfigureLayers();
         Children.Add(content);
         _name.Margin = new Thickness(4, 0, 40, 0);
         _name.FontSize = CardMetrics.NameFont;
@@ -54,11 +57,7 @@ internal sealed partial class WorkspaceGaugeTile
         _gauge.Drawable = _frame;
         _gauge.Margin = 0;
         content.Children.Add(_gauge);
-#if WINDOWS
-        _readout.Drawable = new WorkspaceGaugeDrawable.Readout(_frame);
-        content.Children.Add(_readout);
-        _statusText.FontSize = 11;
-#endif
+        AttachReadout();
         _subscription.IsVisible = false;
         SizePlanTag();
         _planLine.Children.Add(_planTag);
@@ -67,9 +66,7 @@ internal sealed partial class WorkspaceGaugeTile
         content.Children.Add(new VerticalStackLayout
         {
             InputTransparent = true, VerticalOptions = LayoutOptions.Center,
-#if MACCATALYST
-            Margin = new Thickness(0, 0, 0, 12),
-#endif
+            Margin = new Thickness(0, 0, 0, NameBottomInset),
             Spacing = 1, Children = { _name, _statusText }
         });
 
@@ -77,7 +74,6 @@ internal sealed partial class WorkspaceGaugeTile
         for (int i = 0; i < CardMetrics.Rows; i++)
         {
             _periods[i].HorizontalTextAlignment = TextAlignment.Start;
-            _periods[i].WidthRequest = LocalizationManager.ActiveLanguage == "ko" ? 34 : 53;
             var row = new Grid
             {
                 InputTransparent = true, HeightRequest = CardMetrics.RowHeight, VerticalOptions = LayoutOptions.End,
@@ -86,12 +82,7 @@ internal sealed partial class WorkspaceGaugeTile
                 ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = CardMetrics.ColumnGap
             };
             _resets[i].HorizontalTextAlignment = TextAlignment.Start;
-            if (LocalizationManager.ActiveLanguage == "en") _resets[i].FontSize = 13;
-#if WINDOWS
-            _resets[i].FontAttributes = FontAttributes.Bold;
-            _periods[i].WidthRequest = LocalizationManager.ActiveLanguage == "ko" ? 28 : 45;
-            _resets[i].FontSize = 11;
-#endif
+            TilePlatform.ConfigureQuotaRow(_periods[i], _resets[i]);
             row.Add(_periods[i]);
             row.Add(_resets[i], 1);
             row.Add(_percentages[i], 2);
@@ -111,7 +102,8 @@ internal sealed partial class WorkspaceGaugeTile
         if (_account is not { CanRefresh: true, RequiresSubscription: false }) return 0;
         int rows = 0;
         for (int i = 0; i < Math.Min(CardMetrics.Rows, _quotas.Count); i++)
-            if (!_quotas[i].Disabled && _quotas[i].Limit > 0 && _quotas[i].ResetsAt <= now)
+            if (!_quotas[i].Disabled && _quotas[i].Limit > 0 &&
+                (_quotas[i].ResetsAt <= now || _quotas[i].CachedUntil <= now))
                 rows |= 1 << i;
         return rows;
     }
@@ -127,8 +119,8 @@ internal sealed partial class WorkspaceGaugeTile
         {
             _resetAction = new Button
             {
-                Style = PlainButtonStyle, Padding = 0, FontSize = CardMetrics.LabelFont, FontAttributes = FontAttributes.Bold,
-                MinimumHeightRequest = 0, MinimumWidthRequest = 0, WidthRequest = 112, HeightRequest = CardMetrics.ActionHeight,
+                Style = PlainButtonStyle, Padding = 0, FontAttributes = FontAttributes.Bold,
+                MinimumHeightRequest = 0, MinimumWidthRequest = 0, HeightRequest = CardMetrics.ActionHeight,
                 CornerRadius = 10, HorizontalOptions = LayoutOptions.Start, VerticalOptions = LayoutOptions.End
             };
             _resetAction.Clicked += async (_, _) =>
@@ -136,14 +128,7 @@ internal sealed partial class WorkspaceGaugeTile
                 if (BindingContext is MainPage page && _account is { } account)
                     await page.RefreshWorkspaceAccountAsync(account.Provider, account.Id);
             };
-#if WINDOWS
-            _resetAction.WidthRequest = 82;
-            _resetAction.FontSize = 11;
-            var pointer = new PointerGestureRecognizer();
-            pointer.PointerEntered += (_, _) => _resetAction.BackgroundColor = AppPalette.Get("WorkspaceSelection");
-            pointer.PointerExited += (_, _) => _resetAction.BackgroundColor = AppPalette.Get("ResetButtonSurface");
-            _resetAction.GestureRecognizers.Add(pointer);
-#endif
+            TilePlatform.ConfigureResetButton(_resetAction);
             Children.Add(_resetAction);
         }
         int row = _dueRows == 2 ? 1 : 0;
@@ -154,11 +139,7 @@ internal sealed partial class WorkspaceGaugeTile
         _resetAction.Text = LocalizationManager.Text("workspace.refresh_due_mac");
         _resetAction.TextColor = AppPalette.Get("CodexAccent");
         _resetAction.BackgroundColor = AppPalette.Get("ResetButtonSurface");
-#if MACCATALYST
-        _resetAction.IsVisible = !_cardInfoHidden;
-#else
-        _resetAction.IsVisible = _quotaRows[row].Opacity > 0;
-#endif
+        _resetAction.IsVisible = TilePlatform.CanShowReset(row);
         SemanticProperties.SetDescription(_resetAction, LocalizationManager.Text("workspace.refresh_account"));
     }
 
@@ -212,9 +193,7 @@ internal sealed partial class WorkspaceGaugeTile
         UpdateResetAction();
         UpdateRefillMarks(now);
         AnimateQuotaChange(previous);
-#if MACCATALYST
-        if (_selected) UpdateSelectionBackground();
-#endif
+        RefreshSelectedSurface();
         UpdateCardHighlight();
     }
 
@@ -261,39 +240,14 @@ internal sealed partial class WorkspaceGaugeTile
         _name.TextColor = AppPalette.Get(!_selected && (_pressed || _hover) ? "Accent" : "TextPrimary");
     }
 
-    internal void ApplyMotionPreference()
-    {
-#if WINDOWS
-        if (_motionPaused) return;
-#endif
-        if (ReduceCardMotion)
-        {
-            this.AbortAnimation(Fill);
-            _frame.Previous = null;
-        }
-#if MACCATALYST
-        UpdateRefillMarks(DateTimeOffset.Now);
-        if (_refreshPhase != RefreshPhase.Idle) ResumeRefreshMotion();
-        if (_mist.Active)
-        {
-            _mist.Active = false;
-            UpdateHoverBackground();
-        }
-        _gauge.Invalidate();
-#else
-        UpdateGaugeMotion();
-        if (_refreshPhase != RefreshPhase.Idle) PaintRefresh();
-        else UpdateHoverBackground();
-        InvalidateGauge();
-#endif
-    }
+    internal void ApplyMotionPreference() => TilePlatform.ApplyMotionPreference();
 
-    private static bool ReduceCardMotion =>
-#if MACCATALYST
-        UIKit.UIAccessibility.IsReduceMotionEnabled;
-#else
-        !CardMotion.Enabled;
-#endif
+    private void StopFillIfReduced()
+    {
+        if (!ReduceCardMotion) return;
+        this.AbortAnimation(Fill);
+        _frame.Previous = null;
+    }
 
     private void AnimateQuotaChange(WorkspaceGaugeDrawable.Meter[] previous)
     {

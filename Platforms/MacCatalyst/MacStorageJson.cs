@@ -5,6 +5,11 @@ namespace AIUsageMonitor.Services;
 
 // Keep the existing on-disk property names and defaults under full trimming.
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(string[][]))]
+[JsonSerializable(typeof(ProjectDocument))]
+#if MAC_PERSONAL
+[JsonSerializable(typeof(PickerAccount[]))]
+#endif
 [JsonSerializable(typeof(NotificationSettings))]
 [JsonSerializable(typeof(WorkspaceViewOptions))]
 [JsonSerializable(typeof(List<CloudAccount>))]

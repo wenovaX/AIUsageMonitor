@@ -1,12 +1,11 @@
 using System.Collections.ObjectModel;
-using System.Text.Json;
 using AIUsageMonitor.Models;
 
 namespace AIUsageMonitor.Services;
 
 public class AccountManagerService
 {
-    private const string FileName = "accounts.json";
+    internal const string FileName = "accounts.json";
     private readonly string _filePath;
     private bool _readFailed;
     private void EnsureWritable()
@@ -27,36 +26,38 @@ public class AccountManagerService
     /// <summary>
     /// Loads stored Google/Gemini accounts from file and migrates tokens to local token storage if necessary.
     /// </summary>
-    public async Task LoadAccountsAsync()
-    {
-        if (!File.Exists(_filePath)) return;
+    public Task LoadAccountsAsync() => LoadAccountsAsync(AccountFileData.ReadStartupAsync());
 
+    internal async Task LoadAccountsAsync(Task<AccountFileData.Startup> startup)
+    {
         try
         {
-            var json = await JsonFileUtility.ReadTextAsync(_filePath);
-            var list = JsonFileUtility.Deserialize<List<CloudAccount>>(json);
-            if (list == null) throw new InvalidDataException();
-            using var doc = JsonDocument.Parse(json);
-            Accounts.Clear();
-            // Deduplicate by email just in case the file is corrupted
-            var uniqueList = list.GroupBy(a => a.email, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First()).ToArray();
-            bool needsRewrite = uniqueList.Length != list.Count;
-            var storedTokens = await _tokenStorage.LoadAccountTokensAsync(uniqueList.Select(account => account.id));
-            foreach (var acc in uniqueList)
+            var files = await startup;
+            if (files.Google is not { } json) return;
+            var list = AccountFileData.Google(json, out bool migrate);
+            foreach (var row in list)
             {
-                var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
-                var oldAccess = legacyTokens.AccessToken;
-                var oldRefresh = legacyTokens.RefreshToken;
-                needsRewrite |= !string.IsNullOrEmpty(oldAccess) || !string.IsNullOrEmpty(oldRefresh);
-
-                var (storedAccess, storedRefresh, _) = storedTokens.GetValueOrDefault(acc.id);
-                acc.access_token = string.IsNullOrEmpty(storedAccess) ? oldAccess ?? "" : storedAccess;
-                acc.refresh_token = string.IsNullOrEmpty(storedRefresh) ? oldRefresh ?? "" : storedRefresh;
-                Accounts.Add(acc);
+                if (!files.ConflictsWith(row.id)) continue;
+                // An inline legacy credential must stay in its original file.
+                if (row.HasGoogleLogin) _readFailed = true;
+                row.access_token = "";
+                row.refresh_token = null;
+                row.HasCredentialConflict = row.HasError = true;
             }
+            // Legacy accounts with no email are identified by their stored ID.
+            var unique = list.DistinctBy(a => string.IsNullOrWhiteSpace(a.email)
+                ? "id:" + a.id : "email:" + a.email, StringComparer.OrdinalIgnoreCase).ToList();
+            var storedTokens = await _tokenStorage.LoadAccountTokensAsync(unique.Where(a => !a.HasCredentialConflict).Select(a => a.id));
+            foreach (var acc in unique)
+            {
+                var (access, refresh, _) = storedTokens.GetValueOrDefault(acc.id);
+                if (!string.IsNullOrEmpty(access)) acc.access_token = access;
+                if (!string.IsNullOrEmpty(refresh)) acc.refresh_token = refresh;
+            }
+            Accounts.Clear();
+            foreach (var acc in unique) Accounts.Add(acc);
 
-            if (needsRewrite)
+            if (!_readFailed && (migrate || unique.Count != list.Count))
                 await SaveAccountsAsync();
         }
         catch (Exception ex)
@@ -91,7 +92,7 @@ public class AccountManagerService
         await _saveSemaphore.WaitAsync();
         try
         {
-            if (!Accounts.Contains(account) || string.IsNullOrWhiteSpace(info.email) ||
+            if (account.HasCredentialConflict || !Accounts.Contains(account) || string.IsNullOrWhiteSpace(info.email) ||
                 !string.Equals(info.email, account.email, StringComparison.OrdinalIgnoreCase) ||
                 string.IsNullOrWhiteSpace(tokens.access_token))
                 throw new InvalidDataException();
@@ -126,15 +127,13 @@ public class AccountManagerService
             var previous = Accounts.FirstOrDefault(a => string.Equals(a.email, account.email, StringComparison.OrdinalIgnoreCase));
             if (previous != null)
             {
+                if (previous.HasCredentialConflict) throw new InvalidDataException();
                 account.id = previous.id;
                 account.HiddenModels = previous.HiddenModels;
                 // Reconnecting updates credentials only. Keep the last successful
                 // reading until the first post-login refresh actually completes.
                 account.quotas = previous.quotas;
-                account.credits = previous.credits;
-                account.CreditsReported = previous.CreditsReported;
-                account.CreditsCheckedAt = previous.CreditsCheckedAt;
-                account.CreditsStale = previous.CreditsStale;
+                CopyCredits(account, previous);
                 account.last_updated = previous.last_updated;
                 if (string.IsNullOrWhiteSpace(account.plan_type)) account.plan_type = previous.plan_type;
                 if (string.IsNullOrWhiteSpace(account.refresh_token)) account.refresh_token = previous.refresh_token;
@@ -157,7 +156,7 @@ public class AccountManagerService
         try
         {
             // Ensure all tokens are in local token storage before saving JSON.
-            await _tokenStorage.SaveAccountTokensAsync(Accounts.Where(account => !account.GoogleSessionOnly).Select(account =>
+            await _tokenStorage.SaveAccountTokensAsync(Accounts.Where(account => !account.GoogleSessionOnly && !account.HasCredentialConflict).Select(account =>
                 (account.id, (string?)account.access_token, account.refresh_token)).ToArray());
 
             await JsonFileUtility.WriteAsync(_filePath, Accounts.ToList());
@@ -175,29 +174,41 @@ public class AccountManagerService
     {
         if (string.IsNullOrEmpty(account.email)) return;
         var existing = Accounts.FirstOrDefault(a => string.Equals(a.email, account.email, StringComparison.OrdinalIgnoreCase));
-        if (existing != null)
-        {
-            if (!string.IsNullOrEmpty(account.access_token)) existing.access_token = account.access_token;
-            if (!string.IsNullOrEmpty(account.refresh_token)) existing.refresh_token = account.refresh_token;
-            existing.name = account.name;
-            existing.avatar_url = account.avatar_url;
-            if (!string.IsNullOrWhiteSpace(account.plan_type))
-                existing.plan_type = account.plan_type;
-            existing.credits = account.credits;
-            existing.CreditsCheckedAt = account.CreditsCheckedAt;
-            existing.CreditsStale = account.CreditsStale;
-            existing.CreditsReported = account.CreditsReported;
-            existing.quotas = account.quotas;
-            existing.last_updated = account.last_updated;
-            existing.HasError = account.HasError;
-            existing.LastErrorMessage = account.LastErrorMessage;
-        }
+        if (existing != null) Update(existing, account);
         else
         {
             if (string.IsNullOrEmpty(account.id)) account.id = Guid.NewGuid().ToString();
             Accounts.Add(account);
         }
         SortAccounts();
+    }
+
+    private static void Update(CloudAccount existing, CloudAccount account)
+    {
+        if (!string.IsNullOrEmpty(account.access_token)) existing.access_token = account.access_token;
+        if (!string.IsNullOrEmpty(account.refresh_token)) existing.refresh_token = account.refresh_token;
+        existing.name = account.name;
+        existing.avatar_url = account.avatar_url;
+        if (!string.IsNullOrWhiteSpace(account.plan_type))
+            existing.plan_type = account.plan_type;
+        CopyCredits(existing, account);
+        CopyQuota(existing, account);
+    }
+
+    private static void CopyCredits(CloudAccount target, CloudAccount source)
+    {
+        target.CreditsReported = source.CreditsReported;
+        target.CreditsCheckedAt = source.CreditsCheckedAt;
+        target.CreditsStale = source.CreditsStale;
+        target.credits = source.credits;
+    }
+
+    private static void CopyQuota(CloudAccount target, CloudAccount source)
+    {
+        target.quotas = source.quotas;
+        target.last_updated = source.last_updated;
+        target.HasError = source.HasError;
+        target.LastErrorMessage = source.LastErrorMessage;
     }
 
     /// <summary>
@@ -243,6 +254,7 @@ public class AccountManagerService
         try
         {
             var account = Accounts.Single(a => a.id == accountId);
+            if (account.HasCredentialConflict) throw new InvalidDataException();
             await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).ToList());
             Accounts.Remove(account);
         }
@@ -252,29 +264,47 @@ public class AccountManagerService
     /// <summary>
     /// Imports Google/Gemini accounts from a JSON file at the specified path.
     /// </summary>
-    public async Task ImportAccountsAsync(string sourcePath)
+    public async Task ImportAccountsAsync(string sourcePath, IEnumerable<string>? reservedIds = null)
     {
+        EnsureWritable();
+        var json = await JsonFileUtility.ReadTextAsync(sourcePath);
+        await _saveSemaphore.WaitAsync();
         try
         {
-            var json = await JsonFileUtility.ReadTextAsync(sourcePath);
-            var list = JsonFileUtility.Deserialize<List<CloudAccount>>(json);
-            if (list == null) throw new InvalidDataException();
-            using var doc = JsonDocument.Parse(json);
-            foreach (var acc in list)
+            var rows = Accounts.ToList();
+            foreach (var incoming in AccountFileData.Google(json, out _, rows, reservedIds))
             {
-                var legacyTokens = LegacyAccountTokenReader.FindForAccount(doc.RootElement, acc.id);
-                if (!string.IsNullOrEmpty(legacyTokens.AccessToken))
-                    acc.access_token = legacyTokens.AccessToken;
-                if (!string.IsNullOrEmpty(legacyTokens.RefreshToken))
-                    acc.refresh_token = legacyTokens.RefreshToken;
-                AddOrUpdateAccount(acc);
+                if (string.IsNullOrWhiteSpace(incoming.email)) throw new InvalidDataException("Missing Google email.");
+                int index = rows.FindIndex(a => string.Equals(a.email, incoming.email, StringComparison.OrdinalIgnoreCase));
+                if (index < 0) { rows.Add(incoming); continue; }
+
+                var existing = rows[index];
+                if (existing.HasCredentialConflict) throw new InvalidDataException();
+                incoming.id = existing.id;
+                incoming.HiddenModels = existing.HiddenModels;
+                if (existing.HasGoogleLogin)
+                {
+                    incoming.access_token = existing.access_token;
+                    incoming.refresh_token = existing.refresh_token;
+                }
+                if (string.IsNullOrWhiteSpace(incoming.name)) incoming.name = existing.name;
+                // A plan belongs to the quota reading. A newer credit timestamp
+                // or a metadata-only backup cannot prove a change of plan.
+                bool newerQuota = incoming.quotas.Count > 0 &&
+                    Nullable.Compare(incoming.last_updated?.ToUniversalTime(), existing.last_updated?.ToUniversalTime()) > 0;
+                if (string.IsNullOrWhiteSpace(incoming.plan_type) ||
+                    (!newerQuota && !string.IsNullOrWhiteSpace(existing.plan_type)))
+                    incoming.plan_type = existing.plan_type;
+                if (incoming.quotas.Count == 0 || (!newerQuota && existing.quotas.Count > 0))
+                    CopyQuota(incoming, existing);
+                if (!incoming.HasCreditBalance || existing.HasCreditBalance &&
+                    Nullable.Compare(incoming.CreditsCheckedAt, existing.CreditsCheckedAt) <= 0)
+                    CopyCredits(incoming, existing);
+                rows[index] = incoming;
             }
-            await SaveAccountsAsync();
+            await AccountFileData.CommitAsync(Accounts, rows, _filePath, _tokenStorage, Update);
+            SortAccounts();
         }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Failed to import accounts: {ex.Message}");
-            throw;
-        }
+        finally { _saveSemaphore.Release(); }
     }
 }

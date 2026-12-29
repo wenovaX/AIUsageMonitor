@@ -11,6 +11,7 @@
 *.sln.docstates
 *.env
 userdata/
+.aiusage-move-*/
 build/
 
 # User-specific files (MonoDevelop/Xamarin Studio)

@@ -1,5 +1,12 @@
 {
   "dark": {
+    "AgentLaunchText": "#FFFFFF",
+    "CodexLaunchStart": "#134E7C",
+    "CodexLaunchEnd": "#293982",
+    "CodexLaunchSpark": "#8CFFEF",
+    "AgyLaunchStart": "#433581",
+    "AgyLaunchEnd": "#793360",
+    "AgyLaunchSpark": "#FFDE9D",
     "Canvas": "#11151E",
     "Surface": "#1A202C",
     "SurfaceInset": "#141A24",
@@ -121,6 +128,13 @@
     "GaugeRefreshLight": "#FFFFFF"
   },
   "light": {
+    "AgentLaunchText": "#FFFFFF",
+    "CodexLaunchStart": "#155A87",
+    "CodexLaunchEnd": "#2E4494",
+    "CodexLaunchSpark": "#8CFFEF",
+    "AgyLaunchStart": "#563993",
+    "AgyLaunchEnd": "#8B336E",
+    "AgyLaunchSpark": "#FFDE9D",
     "Canvas": "#F8F9FC",
     "Surface": "#FFFFFF",
     "SurfaceInset": "#F1F4FA",

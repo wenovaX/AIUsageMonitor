@@ -10,6 +10,7 @@ internal sealed record WorkspaceViewOptions(
 
 internal sealed class WorkspaceViewOptionsStore(string path)
 {
+    internal bool SaveSucceeded { get; private set; } = true;
     internal Task PendingSave { get; private set; } = Task.CompletedTask;
 
     internal WorkspaceViewOptions Load(ProviderRegistry? registry = null)
@@ -41,9 +42,11 @@ internal sealed class WorkspaceViewOptionsStore(string path)
         {
             await previous.ConfigureAwait(false);
             await JsonFileUtility.WriteAsync(path, options).ConfigureAwait(false);
+            SaveSucceeded = true;
         }
         catch (Exception ex)
         {
+            SaveSucceeded = false;
             Log.Error("Could not save workspace view options", ex);
         }
     }

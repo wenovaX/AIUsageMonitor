@@ -27,7 +27,7 @@ public partial class WorkspaceHomeView
     private void ScrambleDetailName()
     {
         StopNameScramble();
-        if (UIKit.UIAccessibility.IsReduceMotionEnabled || UIKit.UIAccessibility.IsVoiceOverRunning ||
+        if (!AllowsNameScramble || _editingAlias || _windowHidden ||
             string.IsNullOrWhiteSpace(EditAlias.Text)) return;
 
         // Keep the button's real title and hit area stable. Animate only the label above it.

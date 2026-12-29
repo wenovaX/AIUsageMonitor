@@ -4,8 +4,8 @@
                       xmlns:loc="clr-namespace:AIUsageMonitor.Localization"
                       xmlns:views="clr-namespace:AIUsageMonitor.Views"
                       x:Class="AIUsageMonitor.Views.WorkspaceHomeView">
-    <Grid Padding="{OnPlatform Default='16,14,16,12', MacCatalyst='24,22,24,20'}" RowDefinitions="Auto,*">
-        <Grid x:Name="Header" ColumnDefinitions="*,Auto" Margin="{OnPlatform Default='0,0,0,12', MacCatalyst='0,0,0,20'}" ColumnSpacing="12" MinimumHeightRequest="38">
+    <Grid Padding="{OnPlatform Default='16,17,16,16', MacCatalyst='24,22,24,20'}" RowDefinitions="Auto,*">
+        <Grid x:Name="Header" ColumnDefinitions="*,Auto" Margin="{OnPlatform Default='0,0,0,16', MacCatalyst='0,0,0,20'}" ColumnSpacing="12" MinimumHeightRequest="38">
             <Grid x:Name="WorkspaceTitle" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="9" VerticalOptions="Center">
                 <Label Text="{loc:Loc Key=workspace.title}" FontSize="{OnPlatform Default=26, MacCatalyst=30}" FontAttributes="Bold"
                        TextColor="{DynamicResource TextPrimary}" VerticalOptions="Center" />
@@ -39,12 +39,12 @@
                         ToolTipProperties.Text="{loc:Loc Key=workspace.view_hint}"
                         Style="{StaticResource WorkspaceToolbarButtonStyle}" FontSize="14"
                         HeightRequest="{OnPlatform Default=35, MacCatalyst=37}" />
-                <Grid WidthRequest="37" HeightRequest="{OnPlatform Default=35, MacCatalyst=37}">
+                <Grid x:Name="RefreshAllHost" WidthRequest="37" HeightRequest="{OnPlatform Default=35, MacCatalyst=37}">
                     <Button x:Name="RefreshAllButton" Text="↻" Clicked="OnRefreshAllClicked"
                             Padding="0" FontSize="22" Style="{StaticResource WorkspaceToolbarButtonStyle}"
                             HeightRequest="{OnPlatform Default=35, MacCatalyst=37}"
                             SemanticProperties.Description="{loc:Loc Key=dashboard.refresh_all_tooltip}"
-                            ToolTipProperties.Text="{loc:Loc Key=workspace.refresh_shortcut}" />
+                            ToolTipProperties.Text="{OnPlatform Default={loc:Loc Key=workspace.refresh_shortcut}, MacCatalyst={loc:Loc Key=workspace.refresh_shortcut_mac}}" />
                     <ActivityIndicator x:Name="RefreshBusy" Color="{DynamicResource Accent}" IsVisible="False"
                                        WidthRequest="18" HeightRequest="18" InputTransparent="True" />
                 </Grid>
@@ -80,10 +80,7 @@
                 <VerticalStackLayout x:Name="ServiceJumpButtons" Spacing="2" />
             </Border>
             <Grid x:Name="DetailDock" VerticalOptions="End" IsVisible="False" IsClippedToBounds="True">
-                <Image x:Name="PreviousDetailFace" Aspect="Fill" Opacity="0" InputTransparent="True"
-                       AutomationProperties.IsInAccessibleTree="False" />
-                <Grid x:Name="LiveDetailFace">
-                <views:WorkspaceDrawer x:Name="DetailPanel" Stroke="{DynamicResource Outline}" StrokeShape="RoundRectangle 13" StrokeThickness="1"
+                <Border x:Name="DetailPanel" Stroke="{DynamicResource Outline}" StrokeShape="RoundRectangle 13" StrokeThickness="1"
                                        Padding="15,11" HeightRequest="180">
                     <Grid RowDefinitions="36,*" RowSpacing="4">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -91,12 +88,12 @@
                                 <Grid x:Name="AliasDisplay" VerticalOptions="Center" HeightRequest="34">
                                     <views:WorkspaceMenuButton x:Name="EditAlias" Clicked="OnAliasEditClicked"
                                             Style="{StaticResource QuietButtonStyle}" Padding="6,0" CornerRadius="6"
-                                            HorizontalOptions="Start" FontSize="19" LineBreakMode="TailTruncation"
+                                            HorizontalOptions="Start" FontSize="19" FontAttributes="{OnPlatform Default=Bold, MacCatalyst=None}" LineBreakMode="TailTruncation"
                                             TextColor="{DynamicResource TextPrimary}"
                                             MinimumWidthRequest="0" MinimumHeightRequest="0" IsVisible="False"
                                             SemanticProperties.Description="{loc:Loc Key=workspace.alias_edit}"
                                             ToolTipProperties.Text="{loc:Loc Key=workspace.alias_edit}" />
-                                    <Label x:Name="DetailName" Text="{loc:Loc Key=workspace.quota_details}" FontSize="19"
+                                    <Label x:Name="DetailName" InputTransparent="True" Text="{loc:Loc Key=workspace.quota_details}" FontSize="19"
                                            FontAttributes="Bold" MaxLines="1" LineBreakMode="TailTruncation"
                                            Margin="6,0,0,0" TextColor="{DynamicResource TextPrimary}" VerticalOptions="Center"
                                            IsVisible="False" />
@@ -119,17 +116,21 @@
                             <HorizontalStackLayout Grid.Column="1" Spacing="2" VerticalOptions="Center">
                                 <Label x:Name="DetailSubscription" FontSize="{StaticResource CaptionSize}" FontAttributes="Bold"
                                        VerticalOptions="Center" IsVisible="False" Margin="0,0,8,0" MaxLines="1" />
-                                <Button x:Name="AgyMetadata" IsVisible="False" Style="{StaticResource QuietButtonStyle}"
+                                <views:AgentLaunchButton x:Name="OpenAgentTerminal" AutomationId="OpenAgentTerminal"
+                                                         IsVisible="False" Style="{StaticResource AgentLaunchStyle}" Margin="0,0,6,0" />
+                                <Button x:Name="AgyConnect" ToolTipProperties.Text="{loc:Loc Key=workspace.agy_hint}"
+                                        IsVisible="False" Style="{StaticResource QuietButtonStyle}"
                                         Padding="9,0" FontSize="14" HeightRequest="32" MinimumHeightRequest="0"
-                                        ToolTipProperties.Text="{loc:Loc Key=workspace.agy_metadata}"
                                         TextColor="{DynamicResource Accent}" />
-                                <Button x:Name="AgyConnect" IsVisible="False" Style="{StaticResource QuietButtonStyle}"
+                                <Button x:Name="ExtraInfo" AutomationId="ExtraInfo" Text="{loc:Loc Key=workspace.extra_info}"
+                                        IsVisible="False" Style="{StaticResource QuietButtonStyle}"
                                         Padding="9,0" FontSize="14" HeightRequest="32" MinimumHeightRequest="0"
-                                        TextColor="{DynamicResource Accent}" />
+                                        ToolTipProperties.Text="{loc:Loc Key=workspace.google_hint}"
+                                        TextColor="{DynamicResource TextSecondary}" />
                                 <Button x:Name="DetailNotice" Text="!" Clicked="OnDetailNoticeClicked"
                                         Style="{StaticResource WorkspaceDrawerActionStyle}" TextColor="{DynamicResource Warning}"
                                         IsVisible="False" />
-                                <Button x:Name="RefreshSelectedAccount" Text="↻" Clicked="OnRefreshSelectedAccountClicked"
+                                <Button x:Name="RefreshSelectedAccount" AutomationId="RefreshSelectedAccount" Text="↻" Clicked="OnRefreshSelectedAccountClicked"
                                         Style="{StaticResource WorkspaceDrawerActionStyle}"
                                         SemanticProperties.Description="{loc:Loc Key=workspace.refresh_account}"
                                         ToolTipProperties.Text="{loc:Loc Key=workspace.refresh_account}" />
@@ -146,28 +147,29 @@
                                         ToolTipProperties.Text="{loc:Loc Key=workspace.close_details}" />
                             </HorizontalStackLayout>
                         </Grid>
-                        <Grid x:Name="DetailContent" Grid.Row="1" ColumnDefinitions="1.05*,1,2*" ColumnSpacing="13">
-                            <Grid x:Name="DetailSummary" RowDefinitions="{OnPlatform Default='16,18,18', MacCatalyst='Auto,Auto,Auto'}" RowSpacing="{OnPlatform Default=0, MacCatalyst=5}" VerticalOptions="Center">
-                                <Label x:Name="DetailEmail" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextSecondary}"
-                                       MaxLines="{OnPlatform Default=1, MacCatalyst=2}" LineBreakMode="{OnPlatform Default=TailTruncation, MacCatalyst=CharacterWrap}" IsVisible="False" VerticalOptions="Center" />
-                                <HorizontalStackLayout x:Name="DetailCredits" Grid.Row="1" IsVisible="False" Spacing="6" VerticalOptions="Center">
-                                    <Label Text="{loc:Loc Key=workspace.credits}" FontSize="{StaticResource FinePrintSize}" TextColor="{DynamicResource TextMuted}" VerticalOptions="Center" />
-                                    <Label x:Name="DetailCreditsValue" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
-                                </HorizontalStackLayout>
-                                <Label x:Name="DetailStatus" Grid.Row="2" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource Warning}"
-                                       MaxLines="1" LineBreakMode="TailTruncation" VerticalOptions="Center" />
-                            </Grid>
-                            <BoxView x:Name="DetailDivider" Grid.Column="1" Color="{DynamicResource Outline}" Margin="0,6" />
-                            <Grid x:Name="DetailQuotaPanel" Grid.Column="2" VerticalOptions="Center">
-                                <Grid x:Name="DetailQuotas" />
-                                <ScrollView x:Name="AntigravityDetailsScroll" IsVisible="False" VerticalOptions="Fill" HeightRequest="114">
-                                    <VerticalStackLayout x:Name="AntigravityDetailsRows" Spacing="3" />
-                                </ScrollView>
+                        <Grid x:Name="DetailBody" Grid.Row="1">
+                            <Grid x:Name="DetailContent" ColumnDefinitions="1.05*,1,2*" ColumnSpacing="13">
+                                <Grid x:Name="DetailSummary" RowDefinitions="Auto,Auto,Auto" RowSpacing="{OnPlatform Default=4, MacCatalyst=5}" VerticalOptions="Center">
+                                    <Label x:Name="DetailEmail" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource TextSecondary}"
+                                           MaxLines="2" LineBreakMode="CharacterWrap" IsVisible="False" VerticalOptions="Center" />
+                                    <HorizontalStackLayout x:Name="DetailCredits" Grid.Row="1" IsVisible="False" Spacing="6" VerticalOptions="Center">
+                                        <Label Text="{loc:Loc Key=workspace.credits}" FontSize="{StaticResource FinePrintSize}" TextColor="{DynamicResource TextMuted}" VerticalOptions="Center" />
+                                        <Label x:Name="DetailCreditsValue" FontSize="{StaticResource SupportingTextSize}" FontAttributes="Bold" TextColor="{DynamicResource TextStrong}" VerticalOptions="Center" />
+                                    </HorizontalStackLayout>
+                                    <Label x:Name="DetailStatus" Grid.Row="2" FontSize="{StaticResource CaptionSize}" TextColor="{DynamicResource Warning}"
+                                           MaxLines="1" LineBreakMode="TailTruncation" VerticalOptions="Center" />
+                                </Grid>
+                                <BoxView x:Name="DetailDivider" Grid.Column="1" Color="{DynamicResource Outline}" Margin="0,6" />
+                                <Grid x:Name="DetailQuotaPanel" Grid.Column="2" VerticalOptions="Center">
+                                    <Grid x:Name="DetailQuotas" />
+                                    <ScrollView x:Name="AntigravityDetailsScroll" IsVisible="False" VerticalOptions="Fill" HeightRequest="114">
+                                        <VerticalStackLayout x:Name="AntigravityDetailsRows" Spacing="3" />
+                                    </ScrollView>
+                                </Grid>
                             </Grid>
                         </Grid>
                     </Grid>
-                </views:WorkspaceDrawer>
-                </Grid>
+                </Border>
             </Grid>
             <Grid x:Name="CardMenuOverlay" Grid.ColumnSpan="2" IsVisible="False">
                 <BoxView Color="Transparent" BackgroundColor="Transparent">
@@ -178,15 +180,23 @@
                 <views:WorkspacePopup x:Name="CardMenu" Style="{StaticResource WorkspacePopupStyle}"
                                       HorizontalOptions="Start" WidthRequest="168" HeightRequest="77"
                                       Padding="3" StrokeShape="RoundRectangle 8">
-                    <Grid RowDefinitions="*,1,*" RowSpacing="2">
-                        <views:WorkspaceMenuButton x:Name="CardMenuRefresh" Text="{loc:Loc Key=workspace.refresh_account}"
-                                                   Clicked="OnCardMenuRefreshClicked" Style="{StaticResource QuietButtonStyle}"
-                                                   FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
-                        <BoxView x:Name="CardMenuDivider" Grid.Row="1" Margin="8,0" Color="{DynamicResource Outline}" InputTransparent="True" />
-                        <views:WorkspaceMenuButton x:Name="CardMenuDelete" Grid.Row="2" Text="{loc:Loc Key=common.remove_account}"
-                                                   Clicked="OnCardMenuDeleteClicked" Style="{StaticResource QuietButtonStyle}"
-                                                   TextColor="{DynamicResource Danger}" FontSize="{StaticResource SupportingTextSize}"
-                                                   Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
+                    <Grid RowDefinitions="Auto,Auto,*">
+                        <views:AgentLaunchButton x:Name="CardMenuTerminal" AutomationId="CardMenuTerminal"
+                                                 IsVisible="False" Style="{StaticResource AgentLaunchStyle}" Margin="0,0,0,3" />
+                        <views:WorkspaceMenuButton x:Name="CardMenuAgy" AutomationId="CardMenuAgy" Grid.Row="1"
+                                                   IsVisible="False" Text="{loc:Loc Key=workspace.agy_relink}"
+                                                   Style="{StaticResource QuietButtonStyle}" HeightRequest="32" Margin="0,0,0,2"
+                                                   FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" />
+                        <Grid Grid.Row="2" RowDefinitions="*,1,*" RowSpacing="2">
+                            <views:WorkspaceMenuButton x:Name="CardMenuRefresh" Text="{loc:Loc Key=workspace.refresh_account}"
+                                                       Clicked="OnCardMenuRefreshClicked" Style="{StaticResource QuietButtonStyle}"
+                                                       FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
+                            <BoxView x:Name="CardMenuDivider" Grid.Row="1" Margin="8,0" Color="{DynamicResource Outline}" InputTransparent="True" />
+                            <views:WorkspaceMenuButton x:Name="CardMenuDelete" Grid.Row="2" Text="{loc:Loc Key=common.remove_account}"
+                                                       Clicked="OnCardMenuDeleteClicked" Style="{StaticResource QuietButtonStyle}"
+                                                       TextColor="{DynamicResource Danger}" FontSize="{StaticResource SupportingTextSize}"
+                                                       Padding="8,0" CornerRadius="5" MinimumHeightRequest="0" />
+                        </Grid>
                     </Grid>
                 </views:WorkspacePopup>
             </Grid>

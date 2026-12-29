@@ -8,6 +8,7 @@ namespace AIUsageMonitor.Models;
 
 public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 {
+    [JsonIgnore] public bool HasCredentialConflict { get; internal set; }
 	private string _accessToken = string.Empty;
 	private string _name = string.Empty;
 	private string _email = string.Empty;

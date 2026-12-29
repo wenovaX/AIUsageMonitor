@@ -6,26 +6,10 @@ public readonly record struct LegacyAccountTokens(string? AccessToken, string? R
 
 public static class LegacyAccountTokenReader
 {
-    public static LegacyAccountTokens FindForAccount(JsonElement root, string accountId)
-    {
-        if (root.ValueKind != JsonValueKind.Array)
-            return default;
-
-        foreach (var element in root.EnumerateArray())
-        {
-            if (element.ValueKind != JsonValueKind.Object ||
-                !element.TryGetProperty("id", out var idProperty) ||
-                idProperty.ValueKind != JsonValueKind.String ||
-                !string.Equals(idProperty.GetString(), accountId, StringComparison.Ordinal))
-                continue;
-
-            return new LegacyAccountTokens(
-                GetStringProperty(element, "access_token"),
-                GetStringProperty(element, "refresh_token"));
-        }
-
-        return default;
-    }
+    // Read the credentials from the exact row that owns them, even when a
+    // legacy backup omits the ID and the model generates one on load.
+    internal static LegacyAccountTokens Read(JsonElement row) =>
+        new(GetStringProperty(row, "access_token"), GetStringProperty(row, "refresh_token"));
 
     private static string? GetStringProperty(JsonElement element, string name) =>
         element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String

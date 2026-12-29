@@ -6,38 +6,44 @@ namespace AIUsageMonitor;
 public partial class MainPage
 {
     private long _lastMacInput;
-    private Action? _deferredSettingsPreparation;
+    private Action? _deferredTabPreparation;
 
-    private void EnableLazySettings()
+    private void PrepareIdleTabs()
     {
-        // Only warm the settings tree on intent. Keyboard activation and a fast
-        // click still use the same cached instance through ShowTabContent.
+        // Only one queue owns native preparation. A click can mount any
+        // partially prepared tab immediately through the normal Show path.
+        string[] tabs = ["Settings",
+#if MAC_PERSONAL
+            "Projects",
+#endif
+            "About"];
+        int index = 0;
+        MainPageTabView? tab = null;
+        Queue<View>? pending = null;
+        bool scheduled = false;
         var button = SecondaryNavigation.Children.OfType<Button>()
             .First(b => Equals(b.CommandParameter, "Settings"));
         var hover = new PointerGestureRecognizer();
         hover.PointerEntered += OnSettingsEntered;
         button.GestureRecognizers.Add(hover);
+        Dispatcher.DispatchDelayed(TimeSpan.FromSeconds(1.5), Start);
 
-        void OnSettingsEntered(object? sender, PointerEventArgs args)
+        void OnSettingsEntered(object? sender, PointerEventArgs args) => Start();
+
+        void Start()
         {
+            if (scheduled || _refresh.Stopping) return;
+            scheduled = true;
             hover.PointerEntered -= OnSettingsEntered;
-            if (!_tabContentCache.ContainsKey("Settings")) ScheduleSettingsPreparation();
+            Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(80), Prepare);
         }
-    }
-
-    private void ScheduleSettingsPreparation()
-    {
-        SettingsTabView? settings = null;
-        Queue<View>? pending = null;
-        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(80), Prepare);
 
         void Prepare()
         {
-            if (_refresh.Stopping || !IsLoaded || Handler?.MauiContext is not { } context ||
-                _tabContentCache.GetValueOrDefault("Settings")?.Parent is not null) return;
+            if (_refresh.Stopping || !IsLoaded || Handler?.MauiContext is not { } context) return;
             if (_menuOnly)
             {
-                _deferredSettingsPreparation = Prepare;
+                _deferredTabPreparation = Prepare;
                 return;
             }
             if (Environment.TickCount64 - _lastMacInput < 100 || _refresh.Operations.Busy || AccountMenuOverlay.IsVisible)
@@ -46,15 +52,23 @@ public partial class MainPage
                 return;
             }
 
-            if (settings is null)
+            while (index < tabs.Length && _tabContentCache.GetValueOrDefault(tabs[index])?.Parent is not null)
             {
-                settings = (SettingsTabView)GetTabContent("Settings");
-                pending = new Queue<View>(SettingsControls(settings.Content));
+                tab = null;
+                pending = null;
+                index++;
+            }
+            if (index == tabs.Length) return;
+
+            if (tab is null)
+            {
+                tab = GetTabContent(tabs[index]);
+                pending = new Queue<View>(TabControls(tab.Content));
             }
             else if (pending!.Count > 0)
             {
-                // Build child handlers before their containers so a single layout
-                // doesn't synchronously create every native control on one frame.
+                // Build child handlers before their containers. Leave room
+                // for input and animation between batches of native controls.
                 long start = Environment.TickCount64;
                 while (pending.TryDequeue(out var control))
                 {
@@ -64,24 +78,33 @@ public partial class MainPage
             }
             else
             {
-                TabContentHost.Prepare(settings);
-                return;
+                TabContentHost.Prepare(tab);
+                if (tab is SettingsTabView settings)
+                    Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), () =>
+                    {
+                        if (_menuOnly || _refresh.Stopping || !IsLoaded || settings.IsVisible ||
+                            Environment.TickCount64 - _lastMacInput < 100) return;
+                        settings.PrepareViewport(TabContentHost.Width, TabContentHost.Height);
+                    });
+                tab = null;
+                pending = null;
+                if (++index == tabs.Length) return;
             }
             Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), Prepare);
         }
     }
 
-    private static IEnumerable<View> SettingsControls(View? view)
+    private static IEnumerable<View> TabControls(View? view)
     {
         if (view is null) yield break;
         if (view is Layout layout)
         {
             foreach (var child in layout.Children.OfType<View>())
-                foreach (var item in SettingsControls(child)) yield return item;
+                foreach (var item in TabControls(child)) yield return item;
         }
         else if (view is IContentView { Content: View content })
         {
-            foreach (var item in SettingsControls(content)) yield return item;
+            foreach (var item in TabControls(content)) yield return item;
         }
         yield return view;
     }

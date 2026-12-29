@@ -1,5 +1,6 @@
 using System.Globalization;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.PlatformAbstractions;
 using AIUsageMonitor.Services;
 
 namespace AIUsageMonitor.Views;
@@ -12,19 +13,21 @@ public partial class WorkspaceHomeView : MainPageTabView
     }
 
     private readonly WorkspaceHomeViewModel _viewModel;
+    private readonly IWorkspaceViewport _viewportPlatform;
+    private readonly IWorkspaceDetailPlatform _detailPlatform;
     private readonly Dictionary<(AiProvider Provider, string Id), WorkspaceGaugeTile> _tiles = new();
     private (AiProvider Provider, string Id)? _selected;
     private (AiProvider Provider, string Id)? _presentedAccount;
     private (AiProvider Provider, string Id)? _cardMenuAccount;
     private bool _editingAlias;
-    private bool _detailSlideFinished;
+    private bool DetailOpen => DetailDock.IsVisible && !DetailDock.InputTransparent;
     private AiProvider? _detailTheme;
     private bool _compactDetailLayout;
     private int _detailTransition;
-    private int _detailSwapVersion;
+    private int _aliasVersion;
     private double _detailScrollInset;
     private readonly DetailMetricView[] _detailMetrics;
-    private readonly Label _detailMessage = DetailText("");
+    private readonly Label _detailMessage;
     private readonly IDispatcherTimer _resetCueTimer;
     private readonly IDispatcherTimer _searchTimer;
     private string _appliedSearch = "";
@@ -48,12 +51,27 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     internal WorkspaceHomeView(WorkspaceHomeViewModel viewModel)
     {
-        InitializeComponent();
         _viewModel = viewModel;
-#if MACCATALYST
-        ConfigureMacWorkspace();
-#else
-        Loaded += (_, _) => QueueViewportUpdate();
+        _viewportPlatform = new WorkspaceViewportPlatform(this);
+        _detailPlatform = new WorkspaceDetailPlatform(this);
+        _detailMessage = DetailText("");
+        InitializeComponent();
+        _viewportPlatform.Attach();
+        _detailPlatform.ConfigureActions();
+        AntigravityDetailsRows.Spacing = _detailPlatform.Layout.RowSpacing;
+        ConfigureDetailRefresh();
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        OpenAgentTerminal.Clicked += async (_, _) => await OpenSelectedTerminalAsync();
+        CardMenuTerminal.Clicked += async (_, _) =>
+        {
+            if (_cardMenuAccount is not { } target ||
+                BindingContext is not MainPage owner || !CardMenuTerminal.IsVisible) return;
+            // A native sheet can suspend the dismiss animation mid-frame.
+            // Remove the menu synchronously before the sheet takes key focus.
+            _cardMenuAccount = null;
+            CardMenuOverlay.IsVisible = false;
+            await owner.ChooseProjectAsync(this, target, fromMenu: true);
+        };
 #endif
         AccountScroll.Scrolled += (_, _) => QueueViewportUpdate();
         AccountScroll.SizeChanged += (_, _) => QueueViewportUpdate();
@@ -89,73 +107,52 @@ public partial class WorkspaceHomeView : MainPageTabView
         _searchTimer = Dispatcher.CreateTimer();
         _searchTimer.Interval = TimeSpan.FromMilliseconds(130);
         _searchTimer.IsRepeating = false;
-        _searchTimer.Tick += (_, _) => ApplySearch();
+        _searchTimer.Tick += (_, _) => UiCallback.Run(UiOperation.Search, ApplySearch);
         _resetCueTimer = Dispatcher.CreateTimer();
         _resetCueTimer.Interval = QuotaWindows.CheckInterval;
-        _resetCueTimer.Tick += (_, _) => RefreshResetCues();
+        _resetCueTimer.Tick += (_, _) => UiCallback.Run(UiOperation.ResetCue, RefreshResetCues);
         TabShown += (_, _) =>
         {
-#if WINDOWS
-            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                CardMotion.Settings.AnimationsEnabledChanged += OnMotionChanged;
-            else
-                PlatformImplementations.WindowsController.ClientAnimationChanged += OnMotionChanged;
-#else
-            _motionObserver = UIKit.UIApplication.Notifications.ObserveReduceMotionStatusDidChange(OnMotionChanged);
-#endif
+            _viewportPlatform.Show();
             if (_selected.HasValue)
                 RenderDetail();
             QueueViewportUpdate();
-#if MACCATALYST
-            foreach (var tile in _tiles.Values) tile.ResumeRefreshMotion();
-#endif
             ResumeTimers();
         };
         TabHidden += (_, _) =>
         {
-#if WINDOWS
-            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                CardMotion.Settings.AnimationsEnabledChanged -= OnMotionChanged;
-            else
-                PlatformImplementations.WindowsController.ClientAnimationChanged -= OnMotionChanged;
-#else
-            _motionObserver?.Dispose();
-            _motionObserver = null;
-            ClearMacHover();
-            foreach (var tile in _tiles.Values)
-            {
-                tile.StopRefreshMotion();
-                tile.ClearRefillMarks();
-            }
-#endif
-            _searchTimer.Stop();
-            _resetCueTimer.Stop();
-            ResetDetailStack();
+            _viewportPlatform.Hide();
+            StopTimers();
+            ResetDetailEffects();
             _presentedAccount = _selected;
         };
         InitializeFilters();
     }
 
-#if MACCATALYST
-    private Foundation.NSObject? _motionObserver;
-#endif
+    private void StopTimers()
+    {
+        _searchTimer.Stop();
+        _resetCueTimer.Stop();
+    }
+
     private void OnMotionChanged(object? sender, object args) => Dispatcher.Dispatch(ApplyMotionPreference);
+
+    partial void ApplyDetailMotionPreference();
 
     private void ApplyMotionPreference()
     {
         if (_windowHidden || !IsVisible || !IsLoaded) return;
+        if (_scrambledName != null && !AllowsNameScramble) StopNameScramble();
+        ApplyDetailMotionPreference();
+        RedrawDetailRefresh();
         foreach (var tile in _tiles.Values)
             if (tile.IsLoaded) tile.ApplyMotionPreference();
     }
 
     internal void ApplyTheme()
     {
-#if MACCATALYST
-        // UIKit can retain the previous button fill while this tab is detached.
-        AccountMenuButton.BackgroundColor = AppPalette.Get("ActionBackground");
-        AccountMenuButton.TextColor = AppPalette.Get("ActionText");
+        _detailPlatform.ApplyTheme();
         if (_scrambledName == null) EditAlias.TextColor = AppPalette.Get("TextPrimary");
-#endif
         foreach (var tile in _tiles.Values)
             tile.ApplyTheme();
 
@@ -185,8 +182,14 @@ public partial class WorkspaceHomeView : MainPageTabView
             _filtersReady = true;
             _editingAlias = false;
             AliasInput.Text = "";
-            ResetDetailStack();
+            ResetDetailEffects();
             _presentedAccount = _selected;
+            // Pointer-down may have started a close just before privacy toggled.
+            if (!_selected.HasValue && DetailDock.IsVisible)
+            {
+                _detailTransition++;
+                HideDetailDock();
+            }
         }
 
         RenderTiles();
@@ -200,14 +203,17 @@ public partial class WorkspaceHomeView : MainPageTabView
     internal void UpdateAccountRefreshState(AiProvider provider, string id, bool refreshing, bool queued, bool failed, bool canceled)
     {
         var key = (provider, id);
-        if (!_viewModel.UpdateRefreshState(provider, id, refreshing, queued, out _))
+        if (!_viewModel.UpdateRefreshState(provider, id, refreshing, queued, out var account))
             return;
         if (_tiles.TryGetValue(key, out var tile))
             tile.UpdateRefreshState(refreshing, queued, failed, canceled);
 
         bool canRefresh = !refreshing;
         if (_selected == key)
+        {
             SetDetailRefreshEnabled(canRefresh);
+            UpdateDetailRefresh(account, failed, canceled);
+        }
         if (_cardMenuAccount == key)
             CardMenuRefresh.IsEnabled = canRefresh;
     }
@@ -226,7 +232,11 @@ public partial class WorkspaceHomeView : MainPageTabView
             if (target is null)
                 DismissCardMenu(restoreFocus: false);
             else
+            {
                 CardMenuRefresh.IsEnabled = target.CanRefresh && !target.IsRefreshing;
+                // A refresh can invalidate a private login while its menu is open.
+                _detailPlatform.UpdateMenu(target);
+            }
         }
         EmptyAccounts.Text = LocalizationManager.Text(_viewModel.Accounts.Count == 0 ? "workspace.accounts_empty" : "workspace.no_results");
         EmptyAccounts.IsVisible = rows.Count == 0;
@@ -247,6 +257,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         var quotas = account?.Quotas ?? [];
         if (account is { } current)
         {
+            UpdateDetailRefresh(current, redraw: _detailTheme != current.Provider);
             if (_detailTheme != current.Provider)
             {
                 var identity = WorkspaceProviderIdentity.For(current.Descriptor);
@@ -276,27 +287,21 @@ public partial class WorkspaceHomeView : MainPageTabView
             DetailStatus.Text = "";
         }
         string name = account is null ? LocalizationManager.Text("workspace.quota_details") : DisplayName(account);
-#if MACCATALYST
         if (_editingAlias || EditAlias.Text != name) StopNameScramble();
-        if (_scrambledName == null)
-#endif
-            DetailName.Text = name;
+        bool animatingName = _scrambledName != null;
+        if (!animatingName) DetailName.Text = name;
         EditAlias.Text = name;
         UpdateDetailSubscription(account, DateTimeOffset.Now);
         DetailEmail.Text = _viewModel.IsAnonymous ? null : account?.Email;
         DetailEmail.IsVisible = !string.IsNullOrWhiteSpace(DetailEmail.Text);
         DetailCreditsValue.Text = account?.CreditsDisplay;
         DetailCredits.IsVisible = !string.IsNullOrEmpty(DetailCreditsValue.Text) &&
-            (!OperatingSystem.IsMacCatalyst() || DetailCreditsValue.Text != "—");
+            DetailCreditsValue.Text != "—";
         DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
-#if MACCATALYST
-        AgyConnect.IsVisible = account?.Descriptor.Connection == ProviderConnection.Antigravity;
-        AgyMetadata.IsVisible = AgyConnect.IsVisible;
-        if (account is { Provider: AiProvider.Antigravity })
-        {
-            AgyMetadata.Text = LocalizationManager.Text(account.HasGoogleLogin ? "workspace.google_relink" : "workspace.google_link");
-            AgyConnect.Text = LocalizationManager.Text(account.AgyLinked ? "workspace.agy_relink" : "workspace.agy_link");
-        }
+        _detailPlatform.UpdateActions(account?.HasCredentialConflict == true ? null : account, CanLaunch(account));
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (OpenAgentTerminal.IsVisible && account != null)
+            SetTerminalLabel(OpenAgentTerminal, account);
 #endif
         DetailNotice.IsVisible = account is not null &&
             (account.HasError || !string.IsNullOrWhiteSpace(account.Notice));
@@ -310,14 +315,11 @@ public partial class WorkspaceHomeView : MainPageTabView
         AliasEditor.IsVisible = account is not null && !_viewModel.IsAnonymous && _editingAlias;
         AliasDisplay.IsVisible = !AliasEditor.IsVisible;
         EditAlias.IsVisible = account is not null && !_viewModel.IsAnonymous;
-        DetailName.IsVisible = !EditAlias.IsVisible;
-#if MACCATALYST
-        if (_scrambledName != null) DetailName.IsVisible = true;
-#endif
+        DetailName.IsVisible = animatingName || !EditAlias.IsVisible;
         CopyApiCredential.IsVisible = account is { CanCopyKey: true, Descriptor.CanCopyKey: true };
         RefreshSelectedAccount.IsVisible = account?.CanRefresh == true;
         SetDetailRefreshEnabled(account is { IsRefreshing: false, CanRefresh: true });
-        DeleteSelectedAccount.IsEnabled = account is not null;
+        DeleteSelectedAccount.IsEnabled = account is { HasCredentialConflict: false };
         if (account is null)
         {
             AliasInput.Text = "";
@@ -331,39 +333,20 @@ public partial class WorkspaceHomeView : MainPageTabView
             var identity = WorkspaceProviderIdentity.For(account.Descriptor);
             UpdateDetailMetric(0, api.Label, api.Value, null, identity.ShortArc);
             UpdateDetailMetric(1, api.SecondaryLabel, api.SecondaryValue, null, identity.LongArc);
-#if WINDOWS
-            if (account.Provider == AiProvider.GeminiApi && account.LastUpdated is { } checkedAt)
-            {
-                var local = checkedAt.ToLocalTime();
-                var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-                var stamp = _detailMetrics[1];
-                stamp.Value.Text = local.ToString("t", culture);
-                stamp.Value.TextColor = AppPalette.Get("TextStrong");
-                stamp.ResetTime.Text = local.ToString("D", culture);
-                stamp.ResetTime.TextColor = AppPalette.Get("TextSecondary");
-                stamp.ResetTime.IsVisible = true;
-            }
-#endif
+            _detailPlatform.UpdateApiDetails(account);
             SetDetailContent(2, "workspace.no_snapshot");
             return;
         }
 
         if (account.HasError)
         {
-            SetDetailContent(0, "workspace.quota_unavailable");
+            SetDetailContent(0, account.HasCredentialConflict ? "workspace.login_conflict_detail" : "workspace.quota_unavailable");
             return;
         }
 
         if (account.Provider == AiProvider.Antigravity)
         {
-#if MACCATALYST
-            if (quotas.Count == 0 && !account.AgyLinked)
-            {
-                SetDetailContent(0, "workspace.agy_instruction");
-                return;
-            }
-#endif
-            RenderAntigravityDetails(quotas);
+            _detailPlatform.RenderAntigravity(account);
             return;
         }
 
@@ -386,7 +369,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (DetailPanel.Width <= 0)
             return;
 
-        bool compact = DetailPanel.Width < (OperatingSystem.IsMacCatalyst() ? 510 : 620);
+        bool compact = DetailPanel.Width < _detailPlatform.Layout.CompactWidth;
         if (_compactDetailLayout == compact)
             return;
 
@@ -398,7 +381,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         if (compact)
         {
-            DetailPanel.HeightRequest = OperatingSystem.IsMacCatalyst() ? 328 : 280;
+            DetailPanel.HeightRequest = _detailPlatform.Layout.CompactHeight;
             DetailContent.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
             DetailContent.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
             DetailContent.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -448,50 +431,26 @@ public partial class WorkspaceHomeView : MainPageTabView
         for (int index = 0; index < _detailMetrics.Length; index++)
         {
             var metric = _detailMetrics[index];
-#if MACCATALYST
             Grid.SetColumnSpan(metric.Layout, 1);
             Grid.SetColumn(metric.Layout, compact ? 0 : index);
             Grid.SetRow(metric.Layout, compact ? index : 0);
-#else
-            metric.Layout.RowDefinitions.Clear();
-            if (compact)
-            {
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(14)));
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(22)));
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(15)));
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(12)));
-                Grid.SetColumn(metric.Layout, 0);
-                Grid.SetRow(metric.Layout, index);
-            }
-            else
-            {
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(16)));
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(28)));
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(18)));
-                metric.Layout.RowDefinitions.Add(new RowDefinition(new GridLength(15)));
-                Grid.SetColumn(metric.Layout, index);
-                Grid.SetRow(metric.Layout, 0);
-            }
-#endif
         }
 
         if (_selected.HasValue)
             RenderDetail();
-        if (_detailSlideFinished)
-            SetDetailScrollInset(DetailSlideDistance);
+        if (DetailOpen)
+            SetDetailScrollInset(DetailPanel.HeightRequest);
     }
 
     private void SetDetailContent(int metricCount, string emptyMessageKey)
     {
         AntigravityDetailsScroll.IsVisible = false;
         DetailQuotas.IsVisible = true;
-#if MACCATALYST
         if (!_compactDetailLayout)
         {
             DetailContent.ColumnDefinitions[0].Width = new GridLength(metricCount == 1 ? 2 : 1.3, GridUnitType.Star);
             Grid.SetColumnSpan(_detailMetrics[0].Layout, metricCount == 1 ? 2 : 1);
         }
-#endif
         _detailMessage.IsVisible = metricCount == 0;
         if (metricCount == 0)
             _detailMessage.Text = LocalizationManager.Text(emptyMessageKey);
@@ -510,60 +469,6 @@ public partial class WorkspaceHomeView : MainPageTabView
         rows.Insert(index, row);
         return row;
     }
-
-#if MACCATALYST
-    private static Grid CreateQuotaRow()
-    {
-        var row = new Grid { ColumnSpacing = 6, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
-        row.Add(new Label { FontSize = OperatingSystem.IsMacCatalyst() ? 16 : 13, FontAttributes = FontAttributes.Bold }, 0);
-        row.Add(new Label { FontSize = OperatingSystem.IsMacCatalyst() ? 14 : 10, VerticalOptions = LayoutOptions.Center }, 1);
-        return row;
-    }
-
-    private void RenderAntigravityDetails(IReadOnlyList<ProviderQuota> quotas)
-    {
-        bool mac = OperatingSystem.IsMacCatalyst();
-        var identity = WorkspaceProviderIdentity.For(_viewModel.Registry[AiProvider.Antigravity]);
-        var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
-        if (quotas.Count == 0 || !AntigravityDetailsScroll.IsVisible)
-            SetDetailContent(0, "workspace.no_snapshot");
-        if (quotas.Count == 0) return;
-        DetailQuotas.IsVisible = false;
-        int index = 0;
-        foreach (var group in quotas.GroupBy(q => q.Scope))
-        {
-            var accent = group.Key == "gemini" ? identity.ShortArc : identity.LongArc;
-            var header = DetailRow(index++, static () => new Label());
-            header.Text = QuotaDisplay.ScopeLabel(group.First());
-            header.FontSize = mac ? 15 : 11;
-            header.TextColor = accent;
-            foreach (var quota in group)
-            {
-                var row = DetailRow(index++, CreateQuotaRow);
-                var caption = (Label)row.Children[0];
-                var reset = (Label)row.Children[1];
-                caption.Text = $"{QuotaDisplay.WindowLabel(quota)} {QuotaDisplay.RemainingLabel(quota, windows: group)}".TrimEnd();
-                caption.TextColor = accent;
-                reset.Text = mac && quota.Disabled ? QuotaDisplay.DisabledWindowLabel(quota, group)
-                    : mac && quota.Limit <= 0 ? LocalizationManager.Text("workspace.missing_window_mac")
-                    : quota.ResetsAt?.ToLocalTime().ToString("g", culture) ?? "—";
-                reset.TextColor = AppPalette.Get("TextSecondary");
-            }
-            if (group.Key == "non_gemini" && group.Any(q => q.RequiresCredits != false))
-            {
-                var note = DetailRow(index++, static () => new Label());
-                note.Text = LocalizationManager.Text(group.All(q => q.RequiresCredits == true)
-                    ? "workspace.external_credits_required" : "workspace.external_access_unknown");
-                note.FontSize = mac ? 14 : 10;
-                note.TextColor = AppPalette.Get("Warning");
-            }
-        }
-        while (AntigravityDetailsRows.Children.Count > index)
-            AntigravityDetailsRows.Children.RemoveAt(AntigravityDetailsRows.Children.Count - 1);
-        AntigravityDetailsScroll.HeightRequest = _compactDetailLayout ? (mac ? 148 : 126) : 114;
-        AntigravityDetailsScroll.IsVisible = true;
-    }
-#endif
 
     private void UpdateDetailMetric(int index, string scope, string value, ProviderQuota? quota, Color accent)
     {
@@ -596,7 +501,9 @@ public partial class WorkspaceHomeView : MainPageTabView
     private void RefreshResetCues()
     {
         var now = DateTimeOffset.Now;
-        if (now >= _viewModel.NextSortAt)
+        if (now >= _viewModel.NextCacheExpiry && BindingContext is MainPage page)
+            UpdateOverview(page.ReadProviderAccounts(), page.IsAnonymousMode);
+        else if (now >= _viewModel.NextSortAt)
             RenderTiles();
         foreach (var tile in _tiles.Values)
             tile.UpdateResetCue(now);
@@ -640,19 +547,19 @@ public partial class WorkspaceHomeView : MainPageTabView
         }
     }
 
-    private static DetailMetricView CreateDetailMetric()
+    private DetailMetricView CreateDetailMetric()
     {
         var scope = DetailText("");
         scope.MaxLines = 1;
         scope.LineBreakMode = LineBreakMode.TailTruncation;
         var resetTime = new Label
         {
-            FontSize = OperatingSystem.IsMacCatalyst() ? 16 : 13, FontAttributes = FontAttributes.Bold, TextColor = AppPalette.Get("TextStrong"),
+            FontSize = _detailPlatform.Layout.TimeSize, FontAttributes = FontAttributes.Bold, TextColor = AppPalette.Get("TextStrong"),
             MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation
         };
         var resetDate = new Label
         {
-            FontSize = OperatingSystem.IsMacCatalyst() ? 14 : 10, TextColor = AppPalette.Get("TextSecondary"), MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation
+            FontSize = _detailPlatform.Layout.DateSize, TextColor = AppPalette.Get("TextSecondary"), MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation
         };
         var value = new Label
         {
@@ -664,12 +571,8 @@ public partial class WorkspaceHomeView : MainPageTabView
         var layout = new Grid
         {
             VerticalOptions = LayoutOptions.Center,
-#if MACCATALYST
-            RowDefinitions = { new(GridLength.Auto), new(GridLength.Auto), new(GridLength.Auto), new(GridLength.Auto) },
-            RowSpacing = 3
-#else
-            RowDefinitions = { new(16), new(28), new(18), new(15) }
-#endif
+            RowSpacing = _detailPlatform.Layout.RowSpacing,
+            RowDefinitions = { new(GridLength.Auto), new(GridLength.Auto), new(GridLength.Auto), new(GridLength.Auto) }
         };
         layout.Add(scope, 0, 0);
         layout.Add(value, 0, 1);
@@ -678,34 +581,45 @@ public partial class WorkspaceHomeView : MainPageTabView
         return new(layout, scope, value, resetTime, resetDate);
     }
 
-    private static Label DetailText(string text)
+    private Label DetailText(string text)
     {
-        var label = new Label { Text = text, FontSize = OperatingSystem.IsMacCatalyst() ? 15 : 11, LineBreakMode = LineBreakMode.WordWrap };
+        var label = new Label { Text = text, FontSize = _detailPlatform.Layout.CaptionSize, LineBreakMode = LineBreakMode.WordWrap };
         label.SetDynamicResource(Label.TextColorProperty, "TextSecondary");
         return label;
     }
 
     private async void OnAliasSaveClicked(object? sender, EventArgs e)
     {
-        if (_viewModel.IsAnonymous || !_editingAlias || SelectedAccount() is not { } account)
-            return;
+        if (!AliasEditor.IsEnabled || _viewModel.IsAnonymous || !_editingAlias ||
+            SelectedAccount() is not { } account || BindingContext is not MainPage page) return;
 
-        try
+        var version = _aliasVersion;
+        var alias = AliasInput.Text?.Trim() ?? "";
+        AliasEditor.IsEnabled = false;
+        bool saved;
+        try { saved = await page.SaveWorkspaceAliasAsync(account, alias); }
+        finally { AliasEditor.IsEnabled = true; }
+
+        if (_viewModel.IsAnonymous) return;
+        bool visible = IsLoaded && IsVisible && !_windowHidden;
+        if (saved && visible) RenderTiles();
+        if (!_editingAlias || version != _aliasVersion || _selected != (account.Provider, account.Id))
+            return;
+        if (!visible)
         {
-            _viewModel.SaveAlias(account, AliasInput.Text?.Trim() ?? "");
-            _editingAlias = false;
-            AliasInput.Unfocus();
-            RenderTiles();
-            RenderDetail();
-            EditAlias.Focus();
+            if (saved) _editingAlias = false;
+            return;
         }
-        catch (Exception ex)
+        if (!saved)
         {
-            Log.Error("Could not save workspace alias", ex);
-            if (BindingContext is MainPage page)
-                await page.DisplayAlertAsync(LocalizationManager.Text("workspace.alias"),
-                    LocalizationManager.Text("workspace.alias_save_failed"), LocalizationManager.Text("common.ok"));
+            await page.DisplayAlertAsync(LocalizationManager.Text("workspace.alias"),
+                LocalizationManager.Text("workspace.alias_save_failed"), LocalizationManager.Text("common.ok"));
+            return;
         }
+        _editingAlias = false;
+        AliasInput.Unfocus();
+        RenderDetail();
+        EditAlias.Focus();
     }
 
     private void OnAliasEditClicked(object? sender, EventArgs e)
@@ -761,7 +675,7 @@ public partial class WorkspaceHomeView : MainPageTabView
     private void OpenCardMenu((AiProvider Provider, string Id) key, Point? position)
     {
         var account = _viewModel.Find(key.Provider, key.Id);
-        if (account is null || position is not { } point)
+        if (account is null || account.HasCredentialConflict || position is not { } point)
             return;
 
         (BindingContext as MainPage)?.DismissAccountMenu(restoreFocus: false);
@@ -769,7 +683,10 @@ public partial class WorkspaceHomeView : MainPageTabView
         _cardMenuAccount = key;
         CardMenuRefresh.IsVisible = CardMenuDivider.IsVisible = account.CanRefresh;
         CardMenuRefresh.IsEnabled = account.CanRefresh && !account.IsRefreshing;
-        CardMenu.HeightRequest = account.CanRefresh ? 77 : 39;
+        UpdateCardMenuActions(account);
+        CardMenu.HeightRequest = (account.CanRefresh ? 77 : 39) +
+            (CardMenuTerminal.IsVisible ? CardMenuTerminal.HeightRequest + CardMenuTerminal.Margin.VerticalThickness : 0) +
+            (CardMenuAgy.IsVisible ? CardMenuAgy.HeightRequest + CardMenuAgy.Margin.VerticalThickness : 0);
         Grid.SetRowSpan(CardMenuDelete, account.CanRefresh ? 1 : 3);
         Grid.SetRow(CardMenuDelete, account.CanRefresh ? 2 : 0);
         const double inset = 4;
@@ -780,9 +697,10 @@ public partial class WorkspaceHomeView : MainPageTabView
         CardMenu.Margin = new Thickness(x, y, 0, 0);
         CardMenuOverlay.IsVisible = true;
         CardMenu.Reveal();
-        if (CardMenuRefresh.IsEnabled)
-            CardMenuRefresh.Focus();
-        else if (!account.CanRefresh) CardMenuDelete.Focus();
+        if (CardMenuRefresh.IsVisible && CardMenuRefresh.IsEnabled) CardMenuRefresh.Focus();
+        else if (CardMenuTerminal.IsVisible && CardMenuTerminal.IsEnabled) CardMenuTerminal.Focus();
+        else if (CardMenuAgy.IsVisible && CardMenuAgy.IsEnabled) CardMenuAgy.Focus();
+        else CardMenuDelete.Focus();
     }
 
     private void OnCardMenuBackdropTapped(object? sender, TappedEventArgs e) => DismissCardMenu();
@@ -829,97 +747,57 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (_selected is { } previous && _tiles.TryGetValue(previous, out var previousTile))
             previousTile.SetSelected(false);
         _selected = key;
-        if (DetailPanel.AnimationsEnabled && DetailDock.IsVisible && !DetailDock.InputTransparent)
-            DetailPanel.InputTransparent = true;
+        _aliasVersion++;
         if (_tiles.TryGetValue(key, out var selectedTile))
             selectedTile.SetSelected(true);
 
-#if MACCATALYST
-        await PresentSelectionAsync(key);
-#else
-        // Queue the panel work after committing the card's selection state.
-        await Dispatcher.DispatchAsync(() => PresentSelectionAsync(key));
-#endif
-    }
-
-    private async Task PresentSelectionAsync((AiProvider Provider, string Id) key)
-    {
-        if (_selected != key)
-            return;
-
-        if (AliasInput.IsFocused)
-            AliasInput.Unfocus();
-        var previous = _presentedAccount;
-        bool opening = !DetailDock.IsVisible || DetailDock.InputTransparent;
-        bool switching = !opening && _detailSlideFinished && previous is { } oldKey && oldKey != key;
-        bool captured = false;
-        if (switching && DetailPanel.AnimationsEnabled)
-        {
-            int version = ++_detailSwapVersion;
-            DetailPanel.StopStackTransition(LiveDetailFace, PreviousDetailFace);
-            DetailPanel.StopContentTransition(AliasDisplay, DetailContent);
-            captured = await DetailPanel.CapturePreviousFaceAsync(PreviousDetailFace,
-                () => version == _detailSwapVersion && _selected == key);
-            if (version != _detailSwapVersion || _selected != key)
-                return;
-        }
-
+        if (AliasInput.IsFocused) AliasInput.Unfocus();
+        var prior = _presentedAccount;
+        bool opening = !DetailOpen;
+        _resetQuotaScroll = prior != key;
+        if (prior != key) StopDetailRefresh();
         _presentedAccount = key;
         RenderDetail();
-#if MACCATALYST
         ScrambleDetailName();
-#endif
-        DetailPanel.InputTransparent = false;
+
+        // Commit the new hit targets immediately. A previous close must never hide this selection.
         if (opening)
         {
-            int transition = ++_detailTransition;
-            _detailSlideFinished = false;
-            double? initialOffset = DetailDock.IsVisible ? null : DetailSlideDistance;
+            _detailTransition++;
             DetailDock.InputTransparent = false;
             DetailDock.IsVisible = true;
-            await DetailPanel.SlideToAsync(0, 265, opening: true, initialOffset);
-            if (_detailTransition != transition)
-                return;
-
-            _detailSlideFinished = true;
-            SetDetailScrollInset(DetailSlideDistance);
-            if (_selected is not { } current)
-                return;
-            key = current;
+            WorkspaceMotion.OpenDrawer(DetailPanel);
+            SetDetailScrollInset(DetailPanel.HeightRequest);
         }
-        else if (switching)
+        else if (prior != key)
         {
-            int oldIndex = Array.FindIndex(_displayOrder, entry => entry == previous);
-            int newIndex = Array.FindIndex(_displayOrder, entry => entry == key);
-            int direction = oldIndex >= 0 && newIndex >= 0 && newIndex < oldIndex ? -1 : 1;
-#if MACCATALYST
-            MacWorkspaceMotion.Reveal(DetailContent, CardMotion.DrawerSwitch, 5 * direction, 0, .72f);
-#else
-            if (captured)
-                DetailPanel.TransitionStack(LiveDetailFace, PreviousDetailFace, direction);
-            else
-                DetailPanel.TransitionContent(direction, AliasDisplay, DetailContent);
-#endif
+            WorkspaceMotion.SwitchAccount(DetailBody, SlideDirection(prior, key));
         }
 
         await EnsureDetailTileVisibleAsync(key);
     }
 
+    private int SlideDirection((AiProvider Provider, string Id)? previous, (AiProvider Provider, string Id) target)
+    {
+        // Sections include the final service order and the API credentials appended to each list.
+        if (previous.HasValue)
+            foreach (var section in _sections)
+                foreach (var key in section.Keys)
+                {
+                    if (key == previous.Value) return 1;
+                    if (key == target) return -1;
+                }
+        return 1;
+    }
+
     private async Task EnsureDetailTileVisibleAsync((AiProvider Provider, string Id) key)
     {
-        if (_detailSlideFinished && _selected == key && _tiles.TryGetValue(key, out var tile) && GetTileTop(tile) is { } top)
+        if (DetailOpen && _selected == key && _tiles.TryGetValue(key, out var tile) && GetTileTop(tile) is { } top)
         {
             double target = top + tile.Height - (AccountScroll.Height - _detailScrollInset);
             if (target > AccountScroll.ScrollY + 1)
             {
-#if MACCATALYST
-                if (AccountScroll.Handler?.PlatformView is UIKit.UIScrollView scroll)
-                {
-                    scroll.SetContentOffset(new CoreGraphics.CGPoint(0, target), false);
-                    return;
-                }
-#endif
-                await AccountScroll.ScrollToAsync(0, target, animated: DetailPanel.AnimationsEnabled);
+                await _viewportPlatform.ScrollToAsync(target);
             }
         }
     }
@@ -940,7 +818,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         var lastSelected = _selected;
         _selected = null;
         _presentedAccount = null;
-        ResetDetailStack();
+        ResetDetailEffects();
         _editingAlias = false;
         if (lastSelected is { } selected && _tiles.TryGetValue(selected, out var selectedTile))
             selectedTile.SetSelected(false);
@@ -949,31 +827,29 @@ public partial class WorkspaceHomeView : MainPageTabView
             return;
 
         int transition = ++_detailTransition;
-        _detailSlideFinished = false;
         DetailDock.InputTransparent = true;
-        DetailPanel.StopContentTransition(AliasDisplay, DetailContent);
-        await DetailPanel.SlideToAsync(DetailSlideDistance, 195, opening: false);
+        await WorkspaceMotion.CloseDrawerAsync(DetailPanel);
         if (_detailTransition != transition)
             return;
 
-        DetailDock.IsVisible = false;
-        SetDetailScrollInset(0);
+        HideDetailDock();
         if (restoreFocus && lastSelected is { } key && _tiles.TryGetValue(key, out var tile) &&
             GetTileTop(tile) is { } top && top + tile.Height > AccountScroll.ScrollY &&
             top < AccountScroll.ScrollY + AccountScroll.Height)
             tile.FocusTile();
     }
 
-    private double DetailSlideDistance => DetailPanel.HeightRequest;
-
-    private void ResetDetailStack()
+    private void HideDetailDock()
     {
-#if MACCATALYST
+        DetailDock.IsVisible = false;
+        SetDetailScrollInset(0);
+    }
+
+    private void ResetDetailEffects()
+    {
         StopNameScramble();
-#endif
-        _detailSwapVersion++;
-        DetailPanel.StopStackTransition(LiveDetailFace, PreviousDetailFace);
-        DetailPanel.InputTransparent = false;
+        StopDetailRefresh();
+        _aliasVersion++;
     }
 
     private void SetDetailScrollInset(double height)
@@ -982,12 +858,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (_detailScrollInset == inset)
             return;
         _detailScrollInset = inset;
-#if MACCATALYST
-        // Changing a spacer height remeasures every account tile on each click.
-        if (AccountScroll.Handler?.PlatformView is UIKit.UIScrollView scroll) ApplyMacDetailInset(scroll);
-#else
-        DetailScrollSpacer.HeightRequest = inset;
-#endif
+        _viewportPlatform.SetDetailInset(inset);
     }
 
     private double? GetTileTop(WorkspaceGaugeTile tile)
@@ -1001,6 +872,49 @@ public partial class WorkspaceHomeView : MainPageTabView
         }
         return null;
     }
+
+    private bool CanLaunch(ProviderAccount? account) =>
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        account != null && BindingContext is MainPage page && page.CanStartTerminal(account);
+#else
+        false;
+#endif
+
+    private void UpdateCardMenuActions(ProviderAccount account)
+    {
+        CardMenuTerminal.IsVisible = CanLaunch(account);
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (CardMenuTerminal.IsVisible) SetTerminalLabel(CardMenuTerminal, account, reveal: true);
+#endif
+        _detailPlatform.UpdateMenu(account);
+    }
+
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+    private void SetTerminalLabel(AgentLaunchButton button, ProviderAccount account, bool reveal = false)
+    {
+        var provider = account.Provider;
+        var agy = provider == AiProvider.Antigravity;
+        button.Text = LocalizationManager.Text(agy ? "workspace.launch_agy" : "workspace.launch_codex");
+        button.Present(provider, reveal);
+        SemanticProperties.SetDescription(button, LocalizationManager.Text(agy ? "workspace.agy_terminal" : "workspace.codex_terminal"));
+        ToolTipProperties.SetText(button, LocalizationManager.Text(_detailPlatform.TerminalHint(account)));
+    }
+
+    internal (AiProvider Provider, string Id)? SelectedTerminal =>
+        _selected == _presentedAccount && DetailOpen && !_editingAlias &&
+        _cardMenuAccount == null && !_viewOptionsOpen &&
+        SelectedAccount() != null ? _selected : null;
+
+    internal async Task OpenSelectedTerminalAsync()
+    {
+        if (!OpenAgentTerminal.IsVisible || !OpenAgentTerminal.IsEnabled ||
+            SelectedTerminal is not { } key || BindingContext is not MainPage page) return;
+
+        OpenAgentTerminal.IsEnabled = false;
+        try { await page.ChooseProjectAsync(this, key); }
+        finally { OpenAgentTerminal.IsEnabled = true; }
+    }
+#endif
 
     private ProviderAccount? SelectedAccount() => _selected is { } key
         ? _viewModel.Find(key.Provider, key.Id)

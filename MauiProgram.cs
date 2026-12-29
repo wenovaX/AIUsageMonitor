@@ -5,9 +5,7 @@ using CommunityToolkit.Maui;
 using H.NotifyIcon;
 #endif
 using AIUsageMonitor.PlatformAbstractions;
-#if WINDOWS || MACCATALYST
 using AIUsageMonitor.PlatformImplementations;
-#endif
 using AIUsageMonitor.Services;
 using AIUsageMonitor.Views;
 
@@ -39,6 +37,7 @@ namespace AIUsageMonitor
             builder.Services.AddSingleton<IPlatformController, MacCatalystController>();
 #endif
             builder.Services.AddSingleton<PlatformManager>();
+            builder.Services.AddSingleton<ICliPlatform>(CliPlatform.Current);
             builder.Services.AddSingleton<TokenStorageService>();
             builder.Services.AddSingleton<NotificationService>();
             builder.Services.AddSingleton<AccountDigestCoordinator>();
@@ -47,9 +46,10 @@ namespace AIUsageMonitor
             builder.Services.AddTransient(services => new AccountDirectory(
                 services.GetRequiredService<AccountManagerService>().Accounts,
                 services.GetRequiredService<CodexAccountManagerService>().Accounts,
-#if MACCATALYST
+#if MACCATALYST || WINDOWS_PROJECTS
                 isAgyLinked: AntigravityProfiles.Current.IsLinked,
-#else
+#endif
+#if !MACCATALYST
                 projects: services.GetRequiredService<ApiProjectUsageService>().Accounts,
 #endif
                 observations: services.GetServices<IObservedProvider>()));

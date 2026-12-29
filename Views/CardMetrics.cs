@@ -5,11 +5,12 @@ namespace AIUsageMonitor.Views;
 internal static class CardMetrics
 {
 #if WINDOWS
-    internal const int Width = 214, Height = 114, Rows = 2;
-    internal const int Spacing = 3, PitchX = Width + 2 * Spacing, PitchY = Height + 2 * Spacing;
-    internal const int Left = 5, Right = 3, Vertical = 5;
+    internal const int Width = 212, Height = 110, Rows = 2;
+    internal const int Spacing = 4, PitchX = Width + 2 * Spacing, PitchY = Height + 2 * Spacing;
+    internal const int Left = 6, Right = 3, Vertical = 5;
     internal const int RowInset = 4, RowHeight = 18, ColumnGap = 3;
     internal const int ActionHeight = 18;
+    internal const int CornerRadius = 14;
     internal const int NameFont = 15, ValueFont = 13, LabelFont = 12;
 #else
     internal const int Width = 266, Height = 138, Rows = 2;
@@ -18,8 +19,8 @@ internal static class CardMetrics
     internal const int RowInset = 4, RowHeight = 22, ColumnGap = 4;
     internal const int ActionHeight = 20;
     internal const int NameFont = 18, ValueFont = 16, LabelFont = 14;
-#endif
     internal const int CornerRadius = 17;
+#endif
 }
 
 // Urgency uses wall time, independent of the quota window and amount consumed.
@@ -68,6 +69,10 @@ internal readonly record struct RefillMark(float Fraction, float Strength, float
     internal bool HasGlow => Visible && Strength > 0;
     internal bool HasTrail => Visible && Strength > .12f;
     internal bool Drift => HasTrail && Moving;
+    internal float TrailWidth => 1 + Strength * (.8f + .45f * (Pulse ?? 0));
+    internal float TrailOpacity => Strength * (.82f + .18f * (Pulse ?? 0));
+    internal double DriftPeriod => (Pulse.HasValue ? CardMotion.FastDrift : CardMotion.Drift)
+        + 1.6 * (1 - Strength);
 }
 
 // Core Animation uses seconds. MAUI animation scheduling uses milliseconds.

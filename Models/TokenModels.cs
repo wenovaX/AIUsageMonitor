@@ -9,6 +9,7 @@ namespace AIUsageMonitor.Models;
 
 public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 {
+    [JsonIgnore] public bool HasCredentialConflict { get; internal set; }
 
     private ObservableCollection<ModelQuotaInfo> _quotas = new();
     private double _credits;
@@ -16,6 +17,9 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     public DateTimeOffset? CreditsCheckedAt { get; set; }
     public bool CreditsStale { get; set; }
     internal bool GoogleSessionOnly { get; set; }
+    // Only a confirmed private CLI login failure can request repair. This is
+    // independent of the Google connection and is rechecked on each app run.
+    [JsonIgnore] internal bool AgyNeedsRelink { get; set; }
     internal bool HasGoogleLogin => !string.IsNullOrWhiteSpace(refresh_token) || !string.IsNullOrWhiteSpace(access_token);
     internal bool HasCreditBalance => CreditsReported ?? (credits != 0);
     private string _access_token = "";
@@ -27,7 +31,7 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     private bool _hasError;
 
     public string id { get; set; } = Guid.NewGuid().ToString();
-    public string name { get; set; } = "";
+    public string name { get; set => field = value ?? ""; } = "";
     public string email { get; set; } = "";
     public string avatar_url
     {
@@ -120,7 +124,8 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
     [JsonIgnore]
     public string DisplayName => GetDisplayName(IsAnonymous, DisplayIndex);
-    internal string GetDisplayName(bool anonymous, int index) => anonymous ? $"Account {index + 1}" : name;
+    internal string GetDisplayName(bool anonymous, int index) =>
+        anonymous || string.IsNullOrWhiteSpace(name) ? $"Account {index + 1}" : name;
     
     [JsonIgnore]
     public string DisplayEmail => IsAnonymous ? provider : email;
@@ -128,14 +133,14 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     public ObservableCollection<string> HiddenModels
     {
         get => _hiddenModels;
-        set { _hiddenModels = value; OnPropertyChanged(); }
+        set { _hiddenModels = value ?? []; OnPropertyChanged(); }
     }
 
     public ObservableCollection<ModelQuotaInfo> quotas 
     { 
         get => _quotas; 
         set { 
-            _quotas = value; 
+            _quotas = value ?? [];
             OnPropertyChanged(); 
         } 
     }
@@ -149,7 +154,7 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
         foreach (var quota in newQuotas)
         {
             var key = Key(quota);
-            if (!incoming.TryGetValue(key, out var current) || quota.RemainingPercent < current.RemainingPercent)
+            if (!incoming.TryGetValue(key, out var current) || quota.IsPreferredTo(current))
                 incoming[key] = quota;
         }
 
@@ -172,6 +177,7 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
                 oldQ.ResetAt = newQ.ResetAt;
                 oldQ.RemainingFraction = newQ.RemainingFraction;
                 oldQ.Disabled = newQ.Disabled;
+                oldQ.CachedUntil = newQ.CachedUntil;
                 oldQ.ModelId = newQ.ModelId;
                 oldQ.RequiresCredits = newQ.RequiresCredits;
             }
@@ -210,15 +216,24 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
 
 public class ModelQuotaInfo : INotifyPropertyChanged
 {
+    // Only set on a previously verified CLI window carried through a failed probe.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? CachedUntil { get; set; }
     public double? RemainingFraction { get; set; }
     [JsonIgnore]
     public double RemainingPercent => RemainingFraction is double fraction && double.IsFinite(fraction) && fraction is >= 0 and <= 1
         ? fraction * 100 : Math.Clamp(percentage, 0, 100);
     public bool Disabled { get; set; }
+
+    // A disabled row has no balance. Prefer a reported value (including zero),
+    // then the more restrictive reading for the same window.
+    internal bool IsPreferredTo(ModelQuotaInfo other) =>
+        Disabled != other.Disabled ? !Disabled : RemainingPercent < other.RemainingPercent;
+
     private int _percentage;
     private string _resetTime = "";
 
-    public string display_name { get; set; } = "";
+    public string display_name { get; set => field = value ?? ""; } = "";
     public string? ModelId { get; set; }
     public DateTimeOffset? ResetAt { get; set; }
     public int? WindowDurationSeconds { get; set; }
@@ -245,6 +260,7 @@ public class QuotaData
 {
     public Dictionary<string, ModelQuotaInfo> models { get; set; } = new();
     public string PlanType { get; set; } = "";
+    internal double? Credits { get; init; }
 }
 
 public class TokenResponse

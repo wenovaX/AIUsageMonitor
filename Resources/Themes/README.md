@@ -8,11 +8,10 @@
 2. Mac Catalyst는 `mac.json`의 같은 키를 우선 적용한다.
 3. 사용자 데이터 폴더의 `theme.json`이 있으면 해당 모드에서 지정한 키만 바꾼다. 파일을 삭제하고 테마를 다시 선택하면 기본 색상으로 돌아간다.
 
-두 기본 파일은 빌드에 포함된다. 설치한 앱에서 색상을 바꿀 때는 앱 번들 밖의 `userdata/theme.json`을 사용한다. 맥 샌드박스 기준 경로는 아래와 같다.
+두 기본 파일은 빌드에 포함된다. 설치한 앱에서 색상을 바꿀 때는 앱 번들 밖의 `userdata/theme.json`을 사용한다. Mac에서는 [배포 방식](../../MAC_PORT.kr.md#저장-및-이전)에 따라 경로가 달라진다.
 
-```text
-~/Library/Containers/com.wenovax.aiusagemonitor/Data/Library/Application Support/AIUsageMonitor/userdata/theme.json
-```
+- Personal은 설정에서 선택한 저장 위치의 `userdata/theme.json`을 읽는다. 기본 위치는 `~/Library/Application Support/AIUsageMonitor/`이다.
+- 샌드박스 빌드는 `~/Library/Containers/com.wenovax.aiusagemonitor/Data/Library/Application Support/AIUsageMonitor/userdata/theme.json`을 읽는다.
 
 예를 들어 아래 내용은 라이트 모드의 선택된 중간 잔량과 다크 모드의 일반 텍스트만 변경한다.
 
@@ -29,6 +28,7 @@
 - `Plan*Surface`와 `Plan*Text`는 플랜 배경과 글자색이다.
 - `Plan*Short`와 `Plan*Long`은 짧은 한도와 긴 한도의 게이지 색상이다. 잔량이 줄면 경고색이 우선한다.
 - `*Drawer`와 `*Accent`는 서비스별 상세 패널과 선택 카드에 쓰인다.
+- Windows와 Mac의 `CodexLaunch*`와 `AgyLaunch*`는 상세 버튼과 우클릭 메뉴의 그라데이션 및 기호 색상입니다. `AgentLaunchText`는 공통 글자색입니다.
 - 색상 외의 글꼴, 여백, 그라데이션 배치와 애니메이션은 XAML 또는 렌더링 코드에서 정의한다. 새 모드를 추가하려면 설정 모델과 테마 선택 UI도 변경해야 한다. macOS 메뉴바는 시스템 색상을 따른다.
 
 기본 팔레트의 키 누락과 주요 대비는 `dotnet run --project tests/Theme.Tests`로 점검한다. 사용자 지정 색상은 자동 보정하지 않는다.

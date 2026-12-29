@@ -4,15 +4,27 @@ namespace AIUsageMonitor.Services;
 
 public static class AppDataPaths
 {
+#if MACCATALYST && MAC_PERSONAL
+    public static string UserDataDirectory => StorageManager.UserDataDirectory;
+    public static string DataDirectory { get; } = Path.Combine(UserDataDirectory, "data");
+#elif MACCATALYST
     public static string UserDataDirectory { get; } = EnsureDirectory(Path.Combine(StorageRoot,
         DocumentationPreview.Enabled ? "documentation-preview-data" : "userdata"));
     public static string DataDirectory { get; } = EnsureDirectory(Path.Combine(UserDataDirectory, "data"));
-
-#if MACCATALYST
-    private static string StorageRoot => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "AIUsageMonitor");
+    private static string StorageRoot => StorageLocation.DefaultMacParent;
 #else
-    private static string StorageRoot => GetExecutableDirectory();
+    // Resolve the instance key without touching storage. Only the owner may initialize it.
+    public static string UserDataDirectory { get; } = Path.Combine(GetExecutableDirectory(),
+        DocumentationPreview.Enabled ? "documentation-preview-data" : "userdata");
+    public static string DataDirectory { get; } = Path.Combine(UserDataDirectory, "data");
+
+    internal static void PrepareStorage()
+    {
+        Directory.CreateDirectory(DataDirectory);
+        // Never start a second, empty store if the portable store is inaccessible.
+        using var probe = new FileStream(Path.Combine(DataDirectory, Path.GetRandomFileName()),
+            FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+    }
 #endif
 
     public static string GetDataFilePath(string fileName, string? legacyDirectory = null)
@@ -31,7 +43,8 @@ public static class AppDataPaths
             var sourcePath = Path.Combine(sourceDirectory, fileName);
             if (File.Exists(sourcePath) && !PathsEqual(sourcePath, path))
             {
-                File.Copy(sourcePath, path, overwrite: false);
+                // A failed copy must not shadow the original on the next launch.
+                CopyLegacyFile(sourcePath, path);
                 TryDeleteFile(sourcePath);
                 Debug.WriteLine($"[Migration] Moved legacy data file to userdata: {fileName}");
             }
@@ -40,6 +53,25 @@ public static class AppDataPaths
 #endif
         return path;
     }
+
+#if !MACCATALYST
+    private static void CopyLegacyFile(string source, string destination)
+    {
+        string staging = Path.Combine(DataDirectory, Path.GetRandomFileName());
+        using var input = File.OpenRead(source);
+        var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output) input.CopyTo(output);
+            File.Move(staging, destination, overwrite: false);
+        }
+        catch
+        {
+            TryDeleteFile(staging);
+            throw;
+        }
+    }
+#endif
 
     private static string GetExecutableDirectory()
     {
@@ -111,7 +143,7 @@ public static class AppDataPaths
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[Migration] Failed to scan extracted userdata directories: {ex.Message}");
+            Debug.WriteLine($"[Migration] Failed to scan extracted userdata directories ({ex.GetType().Name})");
             return Array.Empty<string>();
         }
     }
@@ -124,21 +156,20 @@ public static class AppDataPaths
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[Migration] Failed to delete legacy data file '{path}': {ex.Message}");
+            Debug.WriteLine($"[Migration] Failed to delete legacy data file ({ex.GetType().Name})");
         }
     }
 
+#if MACCATALYST && !MAC_PERSONAL
     private static string EnsureDirectory(string path)
     {
-#if MACCATALYST
         if (new DirectoryInfo(StorageRoot).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null)
             throw new IOException("Unexpected symbolic link in app storage.");
         Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-#else
-        Directory.CreateDirectory(path);
-#endif
         return path;
     }
+
+#endif
 
     private static bool PathsEqual(string left, string right)
     {

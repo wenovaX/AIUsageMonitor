@@ -16,10 +16,11 @@ internal sealed class AccountFileService(
         switch (provider)
         {
             case AiProvider.Antigravity:
-                await antigravity.ImportAccountsAsync(path);
+                // Google and legacy Codex credentials share one vault.
+                await antigravity.ImportAccountsAsync(path, codex.Accounts.SelectMany(a => new[] { a.id, a.account_id }));
                 break;
             case AiProvider.Codex:
-                await codex.ImportAccountsAsync(path);
+                await codex.ImportAccountsAsync(path, antigravity.Accounts.Select(a => a.id));
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(provider), provider, "Account import is unsupported.");

@@ -186,15 +186,29 @@ try
     Console.WriteLine("PASS enc1 migration, Google/Codex login persistence and failed-write rollback");
     var aliases = new WorkspaceAliases();
     var agy = new AntigravityProfiles(root);
-    AccountCleanup Cleanup() => new(store, aliases.Remove,
+    AccountCleanup Cleanup() => new(store, aliases.RemoveAsync,
         key => Task.Run(() => LocalAppData.DeleteProfile(key)), agy.Remove);
     var first = Guid.NewGuid().ToString();
     var second = Guid.NewGuid().ToString();
     var profile = Guid.NewGuid();
     var g = new ProviderAccount(AiProvider.Antigravity, first);
     var c = new ProviderAccount(AiProvider.Codex, second);
-    aliases.Save(g, "first");
-    aliases.Save(c, "second");
+    // A queued deletion cannot reappear when an earlier write resumes.
+    var sameId = new ProviderAccount(AiProvider.Codex, first);
+    await Task.WhenAll(aliases.SaveAsync(g, "first"), aliases.SaveAsync(c, "second"),
+        aliases.SaveAsync(sameId, "temporary"), aliases.RemoveAsync(sameId.Provider, sameId.Id));
+    var afterSave = new WorkspaceAliases();
+    Check(afterSave.Read(g) == "first" && afterSave.Read(c) == "second" && afterSave.Read(sameId) == null,
+        "Concurrent alias edits lost a different provider or restored a deletion");
+    var aliasPath = FileFor("account_aliases.json");
+    var previousAliases = File.ReadAllBytes(aliasPath);
+    File.WriteAllText(aliasPath, "{");
+    try { await aliases.SaveAsync(g, "unexpected"); throw new Exception("Clobbered unreadable alias data"); }
+    catch (System.Text.Json.JsonException) { }
+    Check(aliases.Read(g) == "first" && aliases.Read(c) == "second" && File.ReadAllText(aliasPath) == "{",
+        "Failed alias edit changed memory or disk");
+    File.WriteAllBytes(aliasPath, previousAliases);
+    Console.WriteLine("PASS concurrent alias edits, scoped deletion, reload and corrupt-store rollback");
     foreach (string key in new[] { first, second, "legacy", "other" })
         await store.SaveTokensAsync(key, key, null);
     async Task<bool> HasToken(string key) => (await store.LoadTokensAsync(key)).AccessToken == key;

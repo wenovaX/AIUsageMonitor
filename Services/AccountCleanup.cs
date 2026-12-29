@@ -2,7 +2,7 @@ namespace AIUsageMonitor.Services;
 
 // Only explicit deletions are retried. Never infer orphaned credentials from an empty UI.
 internal sealed class AccountCleanup(
-    TokenStorageService tokens, Action<AiProvider, string> removeAlias,
+    TokenStorageService tokens, Func<AiProvider, string, Task> removeAlias,
     Func<Guid, Task> deleteCodexProfile, Action<string> deleteAgyProfile)
 {
     internal sealed record Target(AiProvider Provider, string Id, Guid? Profile = null, string? LegacyTokenKey = null);
@@ -11,6 +11,10 @@ internal sealed class AccountCleanup(
 
     internal async Task RemoveAsync(Target target, Func<Task> commitAccounts)
     {
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (target.Provider == AiProvider.Codex) await TerminalProtection.RequireIdleAsync(target.Profile);
+        if (target.Provider == AiProvider.Antigravity) await Task.Run(() => AntigravityProfiles.Current.RequireIdle(target.Id));
+#endif
         var path = Path.Combine(Root, $"cleanup-{Guid.NewGuid():N}.json");
         await JsonFileUtility.WriteAsync(path, target);
         await commitAccounts();
@@ -54,6 +58,7 @@ internal sealed class AccountCleanup(
         if (target.Provider is not (AiProvider.Codex or AiProvider.Antigravity) ||
             string.IsNullOrWhiteSpace(target.Id)) throw new InvalidDataException();
 
+        StorageLocation.RequireActiveStore();
         var google = await OwnersAsync("accounts.json");
         var codex = await OwnersAsync("codex_accounts.json");
         var owners = target.Provider == AiProvider.Codex ? codex : google;
@@ -64,8 +69,23 @@ internal sealed class AccountCleanup(
             return;
         }
 
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        // Leave the receipt intact so a later startup can retry after Terminal exits.
+        var probe = target.Provider == AiProvider.Codex
+            ? new TerminalProtection.Profile(target.Profile, null)
+            : new TerminalProtection.Profile(null, target.Id);
+        if (await Task.Run(probe.IsBusy)) return;
+#endif
         var failures = new List<Exception>();
-        try { removeAlias(target.Provider, target.Id); }
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (ProjectOwner.ForAccount(target.Provider, target.Id) is { } owner &&
+            !owners.Any(o => ProjectOwner.ForAccount(target.Provider, o.id) == owner))
+        {
+            try { await new ProjectStore().UpdateIfAsync(c => c.ForgetAccount(owner)); }
+            catch (Exception ex) { failures.Add(ex); }
+        }
+#endif
+        try { await removeAlias(target.Provider, target.Id); }
         catch (Exception ex) { failures.Add(ex); }
 
         var keys = new HashSet<string>(StringComparer.Ordinal) { target.Id };
@@ -90,6 +110,7 @@ internal sealed class AccountCleanup(
         catch (Exception ex) { failures.Add(ex); }
 
         if (failures.Count > 0) throw new AggregateException(failures);
+        StorageLocation.RequireActiveStore();
         File.Delete(path);
     }
 }

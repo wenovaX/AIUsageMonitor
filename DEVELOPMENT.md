@@ -4,24 +4,63 @@
 
 ## Architecture
 
-The app uses .NET 10 and .NET MAUI with WinUI 3 on Windows and [Mac Catalyst](MAC_PORT.kr.md) on macOS.
+AIUsageMonitor v1.5.0 uses .NET 10 and .NET MAUI.<br>
+Windows uses WinUI 3. For macOS builds and data migration, see the [Mac Catalyst guide](MAC_PORT.kr.md).
 
 | Area | Entry points |
 | --- | --- |
 | Startup and accounts | `MauiProgram.cs`, `MainPage.xaml.cs`, `MainPage.Workspace.cs` |
 | Refresh | `MainPage.Refresh.cs`, `RefreshSchedule`, `RefreshCoordinator`, `NetworkWatcher` |
 | Providers | `GoogleRadarService`, `AntigravityCliStatus`, `CodexCliService`, `ApiProjectUsageService` |
+| Projects and terminals | `ProjectsTabView`, `ProjectStore`, `MainPage.Terminal.cs`, `DesktopTerminal` |
 | Storage | `AppDataPaths`, `TokenStorageService`, `NotificationService`, `WorkspaceViewOptionsStore` |
 | UI | `WorkspaceHomeViewModel`, `WorkspaceGaugeTile`, `WorkspaceGaugeDrawable`, [themes](Resources/Themes/README.md) |
 
+## Desktop UI
+
+Keep selection, search and sorting in the shared views. The build selects the implementation in `Platforms/Windows` or `Platforms/MacCatalyst`.
+
+| Change | Interface in `PlatformAbstractions/` |
+| --- | --- |
+| Window input, tray and menu bar | `IMainPagePlatform` |
+| Tab visibility, scrolling and offscreen cards | `IWorkspaceViewport` |
+| Account details and launch menus | `IWorkspaceDetailPlatform` |
+| Card layout, animation and reuse | `IWorkspaceTilePlatform` |
+| Drawer and popup transitions | `IWorkspaceMotion` |
+| Settings and CLI status | `ISettingsViewPlatform` |
+
+Adjust card dimensions and spacing in `CardMetrics` and transition times in `CardMotion`.
+Both platforms share quota formatting and refresh state. Each OS draws its own effects.
+
+## Projects and CLI sessions
+
+Unpackaged Windows builds (`WINDOWS_PROJECTS`) and Mac Personal (`MAC_PERSONAL`) share the project and launch flow.<br>
+Store builds omit interactive terminals.
+
+- `MainPage.TerminalProject.cs` selects the account and folders. Windows can connect agy on first launch. On Mac, link agy first.
+- `ProjectCatalog` supports eight folders per project and eight recent projects per account. Quick launches with no folder skip history.
+- `ProjectMigration` reads legacy `.aiusage-projects.json` files only for linked profiles. It skips ambiguous owners and leaves the originals intact.
+- `ProjectStore` writes format 2 to `projects-v1.json`. Shared projects and account-specific folder choices live in the same file.
+- `DesktopTerminal` delegates to `WindowsCliTerminal` or `MacCliTerminal`. An active session blocks another launch, sign-in changes and deletion for that account.
+- After the CLI exits, refresh the account when online. Deleting a project leaves its files in place.
+
 ## Sign-in and refresh
 
-- Codex signs in with a fresh CLI profile. The old profile is replaced only after identity verification and a successful save.
+- Codex verifies the account in a fresh profile. For profiles with terminal history, replace only the credentials and roll back if saving fails.
 - Save the account before queuing its first refresh. Users can manage accounts while the queue is offline.
-- `RefreshSchedule` combines edits within 300 ms and waits for an active pass before starting another.
+- Check Google and Codex IDs together at startup. Leave conflicting logins untouched and pause their refresh.
+- Recover a legacy Codex workspace login only when the account's own stored login matches.
+- Import a Google plan with a newer quota reading. Compare credit balances by their own timestamps.
+- `RefreshSchedule` uses each account's last update. Restarting the app preserves the time left until the next refresh.
+- Automatic refresh continues in the tray or menu bar when enabled. Hiding the window pauses its animations.
 - `RefreshCoordinator` joins duplicate requests per account and prioritizes manual work. The queue resumes after three seconds of stable connectivity.
-- Merge Antigravity CLI data only for a matching account. Keep the last valid quota if a response has no usable limits.
-- Call `Invalidate(account)` for a changed snapshot or `Clear()` for a changed list.
+- On Windows, check known install folders, the app folder, then `PATH`. An adjacent `agy.exe` must carry Google's signature.
+- Merge CLI quotas only when the login matches. Mac reads quotas from the linked agy profile. Google supplies optional plan and credit data.
+- Read `command.data.groups[].buckets[]` from `agy usage --json`. Use text rows for missing windows on older CLIs.
+- Keep the balance from `loadCodeAssist`, including zero. If missing on Pro or Ultra, check `/credits` on a matching agy 1.x profile (1.6.4 or later). Never convert quota percentages into credits.
+- If the Windows CLI probe fails, mark saved Gemini windows as **Cached** until reset or five hours after the last reading, whichever comes first. A verified weekly-only response clears 5h.
+- Exclude expired quota readings from alerts. Slack summaries omit email addresses and nicknames.
+- Call `ProviderSnapshots.Invalidate(account)` for a changed snapshot or `Clear()` for a changed list.
 - Windows shares a timer across visible cards. Mac uses Core Animation and Metal.
 
 ## Local data
@@ -35,17 +74,18 @@ userdata/data/
   tokens.json
   notification_settings.json
   workspace_view.json
+  projects-v1.json
   codex-profiles/
+  agy-profiles/
 ```
 
 - `NotificationService` retries a failed write twice. It warns once and keeps the latest settings for the next edit or shutdown.
 - `workspace_view.json` saves filters, sort order and grouping. Search text stays in memory.
-- Windows stores runtime files beside the executable. Mac uses the app’s Application Support folder.<br>
+- Windows stores runtime files beside the executable. Mac defaults to Application Support. Mac Personal also supports portable and custom locations.<br>
   Credentials are stored separately from normal account exports and encrypted where applicable.
 - App tokens and Slack secrets use Windows user protection or a key stored in Mac Keychain.<br>
   Existing tokens migrate after verification. Do not share the data folder with older versions.
-- Slack alerts use account numbers and omit email addresses and nicknames.
-- The Device build runs verify-bundle.ps1 before creating the ZIP.
+- Workspaces without a selected folder live under `AIUsageMonitor Workspaces` in the user home directory. Moving app data leaves these files in place.
 - Each Codex CLI profile uses its own `CODEX_HOME` and temporary directory.<br>
   A missing profile requires sign-in.
 - Local encryption helps prevent accidental exposure.<br>
@@ -55,9 +95,15 @@ userdata/data/
 ### Windows session logs
 
 The app keeps the last 10 runs in `userdata/diagnostics/`.<br>
-The queue pauses offline and resumes pending work after three seconds of stable connectivity.<br>
-Batch logs show completed and total requests. Failed, deferred and slow requests (at least five seconds) include the provider and elapsed time.<br>
+Batch logs show successful reads out of all targets in `completed`. The `skipped` count includes `busy` accounts.<br>
+Failed, deferred and slow requests (at least five seconds) include the provider and elapsed time.<br>
+`AgyTiming` shows each Antigravity attempt in milliseconds. A skipped step is `-1`.<br>
+Use `totalMs` for elapsed time. `usageMs` and the optional `creditsMs` can overlap within `cliMs`.<br>
+`ok=1` means the app applied the result. Check `models`, `credits` and `cli` separately for Google quota, balance and CLI results.<br>
+`Skipped` means the step did not apply. `Timeout` means the deadline passed. `AuthRequired` means the login needs attention.<br>
 Diagnostics use UTC timestamps, build IDs, fixed events, exit and error codes, and numeric app frame locations.<br>
+`UiCallbackFailed` identifies the operation that caught an error. The app may continue running.<br>
+If storage is unavailable, the app stops at startup and shows a warning. A log requires a writable diagnostics folder.<br>
 Logs omit account details, paths, exception messages, and response bodies.
 
 - `active.log` tracks the current run.
@@ -65,7 +111,7 @@ Logs omit account details, paths, exception messages, and response bodies.
 - `fault.log` records an observed unhandled exception followed by process exit.
 - `unknown.log` marks an unfinished session found on the next launch. It cannot distinguish a forced stop from a crash.
 
-## Build and clean
+## Windows builds and cleanup
 
 Requires the .NET 10 SDK and MAUI Windows workload.
 
@@ -76,7 +122,8 @@ Requires the .NET 10 SDK and MAUI Windows workload.
 | Microsoft Store | `./build.ps1 -Target Store` | `build/store/` |
 | Preview | `./build.ps1 -Target Preview` | `build/temp/preview/` |
 
-Device replaces `build/device/AIUsageMonitor.exe` and `AIUsageMonitor.zip` in place.<br>
+Device checks the bundle with `verify-bundle.ps1` before creating the ZIP.<br>
+It replaces `build/device/AIUsageMonitor.exe` and `AIUsageMonitor.zip` in place.<br>
 The ZIP contains only the EXE. Keep a separate copy before building if you need an older release.
 
 Run `./run-build.ps1 -Target Device` to extract native files under `build/temp/runtime/`.<br>
@@ -92,11 +139,6 @@ Before submission, adapt runtime data paths for the packaged app and verify the 
 ```powershell
 ./clean-build.ps1 -Target Cache
 ./clean-build.ps1 -Target Legacy -WhatIf
-dotnet run --project tests/Localization.Tests/Localization.Tests.csproj -c Release
-dotnet run --project tests/RefreshCoordinator.Tests/RefreshCoordinator.Tests.csproj -c Release
-dotnet run --project tests/SessionLog.Tests -c Release
-dotnet run --project tests/Privacy.Tests -c Release
-dotnet run --project tests/AccountCleanup.Tests -c Release
 ```
 
 `Cache` clears development builds, temporary files and unused app extractions under the user's temp folders.<br>
@@ -105,15 +147,34 @@ dotnet run --project tests/AccountCleanup.Tests -c Release
 Folders holding `userdata` and active app caches are preserved.<br>
 The entire `build/` tree is excluded from Git and publish inputs.
 
+## Regression tests
+
+Run the test projects from the repository root in PowerShell. Each project reports its own skipped checks.
+
+```powershell
+foreach ($test in Get-ChildItem -Path 'tests/*.Tests/*.csproj') {
+    dotnet run --project $test.FullName -c Release
+    if ($LASTEXITCODE -ne 0) { throw $test.Name }
+}
+```
+
+Run the console tests on Windows and the full storage tests on macOS.<br>
+Finish the console tests before UI checks. Losing window focus dismisses open menus.
+
 ## Documentation screenshots
 
-Capture the isolated sample accounts. Copy the PNGs before changing languages.
+The preview uses sample accounts and an in-memory project list. Each capture overwrites the last set of PNGs.
 
 ```powershell
 ./build.ps1 -Target Preview
 ./run-build.ps1 -Target Preview -AppArgs '--capture','--guide'
+# Save Workspace.png and Projects.png before the light capture.
 ./run-build.ps1 -Target Preview -AppArgs '--capture','--guide','--default','--light'
 ```
 
-Append `,'--ko'` for Korean.<br>
-Find the images in `build/temp/preview/documentation-preview-data/`.
+Use the light capture for `Account-Details.png` and `Guide-Settings.png` (published as `Settings.png`).<br>
+Copy from `build/temp/preview/documentation-preview-data/` before switching languages. Append `,'--ko'` to each command for Korean.
+
+On Windows, run the preview executable with
+`--capture --ko --default --check-cards --check-projects --check-sheets --check-tray --check-activation --check-login` to check cards, pickers and sign-in feedback.<br>
+Replace `--default` with `--minimum` to check the smallest window.

@@ -25,9 +25,13 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
     };
 
 #if WINDOWS
-    internal const int Inset = 10, Gap = 18, Start = 98, End = 167;
+    internal const int Inset = 10, Gap = 17, Start = 98, End = 162;
+    private const int OuterRadius = 13, InnerRadius = 8;
+    private const float StrokeScale = .84f;
 #else
     internal const int Inset = 12, Gap = 21, Start = 118, End = 202;
+    private const int OuterRadius = 16, InnerRadius = 10;
+    private const float StrokeScale = 1;
 #endif
     private const int CornerSteps = 16;
     // Starting point, three straight segments and two rounded corners.
@@ -80,7 +84,7 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
     public void Draw(ICanvas canvas, RectF bounds)
     {
         canvas.StrokeLineCap = LineCap.Round;
-        canvas.StrokeSize = (Meters.Length == 1 ? 7 : 5) + PlanWeight;
+        canvas.StrokeSize = ((Meters.Length == 1 ? 7 : 5) + PlanWeight) * StrokeScale;
         for (int i = 0; i < Meters.Length; ++i)
         {
             int index = Meters.Length - 1 - i;
@@ -93,7 +97,6 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         }
 #if WINDOWS
         DrawTrails(canvas, bounds);
-        if (Queued) DrawRefresh(canvas, bounds);
 #if DOCUMENTATION_PREVIEW
         TrackFrames++;
 #endif
@@ -119,7 +122,7 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         }
     }
 
-    internal bool Running, Queued;
+    internal bool Running;
     internal bool RedrawReadout { get; private set; }
     internal bool RedrawTrack { get; private set; }
     internal double Seconds { get; private set; }
@@ -131,7 +134,7 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         double delta = Seconds > 0 ? seconds - Seconds : 0;
         Seconds = seconds;
         RedrawReadout = Running;
-        RedrawTrack = Queued;
+        RedrawTrack = false;
         for (int i = 0; i < Meters.Length; i++)
         {
             var mark = Marks[i];
@@ -151,11 +154,14 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
     internal void StopMotion()
     {
         Seconds = 0;
-        Running = Queued = false;
+        Running = false;
     }
 
     private readonly Stroke[] _trails = new Stroke[CardMetrics.Rows];
+    private readonly (Color? Ink, float Opacity, Color? Paint)[] _trailPaint = new (Color?, float, Color?)[CardMetrics.Rows];
     private readonly PathF _sweep = new();
+    private Color? _refreshInk;
+    private Color _sweepGlow = Colors.Transparent, _sweepCore = Colors.Transparent;
     private readonly (string? Text, PathF? Path)[] _digits = new (string?, PathF?)[CardMetrics.Rows];
     internal RefillMark[] Marks { get; } = new RefillMark[CardMetrics.Rows];
     internal Color RefillInk { get; set; } = Colors.Transparent;
@@ -172,14 +178,13 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
             int row = Meters.Length - i - 1;
             canvas.SaveState();
             canvas.StrokeDashPattern = Dashes;
-            canvas.StrokeSize = 1 + mark.Strength;
+            canvas.StrokeSize = mark.TrailWidth;
             if (mark.Drift)
-            {
-                double period = (mark.Pulse.HasValue ? CardMotion.FastDrift : CardMotion.Drift)
-                    + 1.6 * (1 - mark.Strength);
-                canvas.StrokeDashOffset = (float)(Seconds / period % 1 * (Dashes[0] + Dashes[1]));
-            }
-            _trails[row].Draw(canvas, bounds, row, mark.Fraction, RefillInk.WithAlpha(mark.Strength * .85f));
+                canvas.StrokeDashOffset = (float)(Seconds / mark.DriftPeriod % 1 * (Dashes[0] + Dashes[1]));
+            ref var paint = ref _trailPaint[row];
+            if (paint.Ink != RefillInk || paint.Opacity != mark.TrailOpacity)
+                paint = (RefillInk, mark.TrailOpacity, RefillInk.WithAlpha(mark.TrailOpacity));
+            _trails[row].Draw(canvas, bounds, row, mark.Fraction, paint.Paint!);
             canvas.RestoreState();
         }
     }
@@ -303,34 +308,33 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
 
     private void DrawRefresh(ICanvas canvas, RectF bounds)
     {
-        if (Queued)
-        {
-            var accent = AppPalette.Get("Accent");
-            for (int i = 0; i < 3; i++)
-            {
-                float alpha = .59f - .35f * (float)Math.Cos(Math.PI * (Seconds + (2 - i) * .23) / CardMotion.QueuePulse);
-                canvas.FillColor = accent.WithAlpha(alpha);
-                canvas.FillCircle(bounds.Width / 2 - 1 + (i - 1) * 9, bounds.Height / 2 + 15, 1.8f);
-            }
-            return;
-        }
         // Sample a short moving segment on the same curve as the quota fill.
         float head = 1.065f * (1 - (float)(Seconds / CardMotion.Sweep % 1));
         Span<PointF> points = stackalloc PointF[MaxPoints];
-        canvas.StrokeColor = AppPalette.Get("GaugeRefreshLight").WithAlpha(.85f);
-        canvas.StrokeSize = 2.5f;
+        var ink = AppPalette.Get("GaugeRefreshLight");
+        if (_refreshInk != ink)
+        {
+            _refreshInk = ink;
+            _sweepGlow = ink.WithAlpha(.15f);
+            _sweepCore = ink.WithAlpha(.82f);
+        }
         for (int row = 0; row < Meters.Length; row++)
         {
             bool create = _sweep.LastPointIndex < 6;
             for (int j = 0; j <= 6; j++)
             {
                 int n = Trace(points, bounds.Width, bounds.Height, row, Math.Clamp(head - j * .065f / 6, 0, 1));
-                if (n == 0) break;
+                if (n == 0) return;
                 if (!create) _sweep.SetPoint(j, points[n - 1]);
                 else if (j == 0) _sweep.MoveTo(points[n - 1]);
                 else _sweep.LineTo(points[n - 1]);
             }
-            if (_sweep.LastPointIndex > 0) canvas.DrawPath(_sweep);
+            canvas.StrokeColor = _sweepGlow;
+            canvas.StrokeSize = 4.4f;
+            canvas.DrawPath(_sweep);
+            canvas.StrokeColor = _sweepCore;
+            canvas.StrokeSize = 2;
+            canvas.DrawPath(_sweep);
         }
     }
 #endif
@@ -340,7 +344,7 @@ internal sealed class WorkspaceGaugeDrawable : IDrawable
         float y = Inset + Gap * i;
         float right = width - y;
         float bottom = height - y;
-        float radius = i == 0 ? 16 : 10;
+        float radius = i == 0 ? OuterRadius : InnerRadius;
         if (right <= End + radius || bottom <= y + radius * 2) return 0;
         float horizontal = right - radius - Start;
         float lower = right - radius - End;

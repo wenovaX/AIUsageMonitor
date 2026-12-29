@@ -1,12 +1,18 @@
 using static AIUsageMonitor.Views.QuotaDisplay;
 using static AIUsageMonitor.Services.QuotaPolicy;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.PlatformAbstractions;
 using AIUsageMonitor.Services;
 
 namespace AIUsageMonitor.Views;
 
-internal sealed partial class WorkspaceGaugeTile : Grid
+internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
 {
+    private IWorkspaceTilePlatform TilePlatform => this;
+    private string? _refreshMessage;
+    partial void PrepareTheme();
+    partial void UpdateReadout(ProviderDescriptor provider);
+
     private static readonly Style PlainButtonStyle = new(typeof(Button));
     private readonly GraphicsView _gauge = new() { Margin = new Thickness(2, 5, 2, 4), InputTransparent = true };
     private readonly Label _name = CreateLabel(12);
@@ -22,7 +28,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
     };
     private readonly Border _planTag;
     private readonly HorizontalStackLayout _planLine = new() { Spacing = 4, InputTransparent = true };
-    private readonly Label _subscription = CreateLabel(OperatingSystem.IsMacCatalyst() ? 12 : 10, true);
+    private readonly Label _subscription = CreateLabel(SubscriptionFont, true);
     private string? _subscriptionDetail;
     private ProviderAccount? _account;
     private string _description = "";
@@ -48,10 +54,8 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         {
             _hover = true;
             UpdateFeedback();
-#if MACCATALYST
             if (_refreshMessage != null)
                 ToolTipProperties.SetText(_hitArea, SemanticProperties.GetDescription(_hitArea));
-#endif
         };
         pointer.PointerExited += (_, _) => { _hover = false; _pressed = false; UpdateFeedback(); };
         _hitArea.GestureRecognizers.Add(pointer);
@@ -60,17 +64,12 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         _hitArea.GestureRecognizers.Add(contextTap);
         CreateCard();
         Children.Add(_hitArea);
-#if !MACCATALYST
-        Children.Add(_refreshIcon);
-#endif
         ApplyTheme();
     }
 
     internal void ApplyTheme()
     {
-#if MACCATALYST
-        ClearRefillMarks();
-#endif
+        PrepareTheme();
         _name.TextColor = AppPalette.Get("TextPrimary");
         if (_account is { } account)
         {
@@ -78,13 +77,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
             ApplyGaugeColors(account.Descriptor);
             ApplyStatusColor(account);
             if (_refreshPhase != RefreshPhase.Idle && IsLoaded)
-            {
-#if WINDOWS
-                PaintRefresh();
-#else
-                ResumeRefreshMotion();
-#endif
-            }
+                TilePlatform.RedrawRefresh();
             UpdateSubscription(DateTimeOffset.Now);
         }
     }
@@ -124,10 +117,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
 
     private void ApplyGaugeColors(ProviderDescriptor provider)
     {
-#if WINDOWS
-        UpdateWindowsIdentity(provider);
-        _readout.Invalidate();
-#endif
+        UpdateReadout(provider);
         UpdateCard();
         _gauge.Invalidate();
     }
@@ -154,9 +144,6 @@ internal sealed partial class WorkspaceGaugeTile : Grid
 
         _name.Text = name;
         _gauge.IsVisible = account.ApiMetrics is null;
-#if WINDOWS
-        _readout.IsVisible = _gauge.IsVisible;
-#endif
         _planText.Text = planDisplay;
         _planTag.IsVisible = !string.IsNullOrWhiteSpace(_planText.Text) && _planText.Text != "—";
         if (planChanged)
@@ -201,18 +188,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid
     }
 
     // Reserve the expiry label and the rounded end of the upper track.
-    private void SizePlanTag()
-    {
-        bool expires = _subscription.IsVisible;
-#if WINDOWS
-        _planText.FontSize = _service.IsVisible || expires ? 11 : CardMetrics.LabelFont;
-        _planTag.Padding = new Thickness(expires ? 3 : _service.IsVisible ? 5 : 7, _service.IsVisible ? 0 : 1);
-        _planText.MaximumWidthRequest = expires ? 48 : 74;
-#else
-        _planTag.Padding = new Thickness(expires ? 5 : 8, 2);
-        _planText.MaximumWidthRequest = expires ? 56 : 86;
-#endif
-    }
+    private void SizePlanTag() => TilePlatform.SizePlanTag(_subscription.IsVisible);
 
     private bool UpdateStatus(DateTimeOffset now)
     {
@@ -234,18 +210,14 @@ internal sealed partial class WorkspaceGaugeTile : Grid
     {
         var status = _statusText.Text ?? "";
         string description = status.Length > 0 ? $"{_description}, {status}" : _description;
-#if MACCATALYST
-        if (_refreshMessage != null) description += $", {LocalizationManager.Text(_refreshMessage)}";
-#endif
+        var refreshMessage = _refreshMessage;
+        if (refreshMessage != null) description += $", {LocalizationManager.Text(refreshMessage)}";
         for (int i = 0; i < _frame.Meters.Length; i++)
             description += $", {_periods[i].Text} {_resets[i].Text}";
         if (_subscriptionDetail != null) description += $", {_subscriptionDetail}";
         SemanticProperties.SetDescription(_hitArea, description);
-#if MACCATALYST
-        // Keep accessibility live. Avoid rebuilding UIKit tooltip interactions for
-        // transient states on every queued card before the pointer reaches it.
-        if (phaseOnly && !_hover && _refreshMessage != null) return;
-#endif
+        // Update accessibility immediately, but defer expensive UIKit tooltip changes until hover.
+        if (phaseOnly && !_hover && refreshMessage != null) return;
         ToolTipProperties.SetText(_hitArea, description);
     }
 
@@ -260,6 +232,28 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         UpdateFeedback();
     }
 
+    private int LimitingMeter()
+    {
+        // A second limit can block use even if the first still has capacity.
+        int limiting = -1;
+        if (_hover && !_error && _account?.RequiresSubscription == false)
+        {
+            for (int i = 0; i < _frame.Meters.Length; i++)
+                if (_quotas[i].Limit > 0 && (limiting < 0 ||
+                    _frame.Meters[i].Remaining < _frame.Meters[limiting].Remaining))
+                    limiting = i;
+        }
+
+        return limiting;
+    }
+
+    internal (Color Outer, Color? Inner) RefreshColors()
+    {
+        var meters = _frame.Meters;
+        return (meters.Length > 0 ? meters[^1].Ink : AppPalette.Get("Accent"),
+            meters.Length == 2 ? meters[0].Ink : null);
+    }
+
     private void UpdateFeedback() => UpdateCardHighlight();
 
     internal void UpdateRefreshState(bool refreshing, bool queued, bool failed, bool canceled = false)
@@ -271,23 +265,27 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         bool wasRunning = _refreshPhase == RefreshPhase.Running;
         _refreshPhase = phase;
         int version = ++_refreshFeedbackVersion;
-#if MACCATALYST
-        ShowMacRefresh(wasRunning && !canceled, failed, version);
-#else
-        ShowWindowsRefresh(wasRunning && !canceled, failed, version);
-#endif
+        bool completed = phase == RefreshPhase.Idle && wasRunning && !canceled;
+        _refreshMessage = _refreshPhase switch
+        {
+            RefreshPhase.Queued => "workspace.card_queued",
+            RefreshPhase.Running => "workspace.refreshing",
+            _ when completed => failed ? "workspace.refresh_failed" : "workspace.refresh_complete",
+            _ => null
+        };
+        UpdateDescription(phaseOnly: true);
+        TilePlatform.ShowRefresh(completed, failed, version);
     }
 
     public static string GetStatus(ProviderAccount account, IReadOnlyList<ProviderQuota> quotas, DateTimeOffset? now = null, bool compact = false)
     {
+        if (account.HasCredentialConflict)
+            return LocalizationManager.Text("workspace.login_conflict");
         if (account.ApiMetrics is not null)
             return account.HasError ? LocalizationManager.Text("api_projects.unavailable") : "";
 
-#if MACCATALYST
-        if (account.Provider == AiProvider.Antigravity && quotas.Count == 0 &&
-            !account.AgyLinked)
+        if (RequiresAgyLink && account.Provider == AiProvider.Antigravity && quotas.Count == 0 && !account.AgyLinked)
             return LocalizationManager.Text("workspace.agy_required");
-#endif
         if (account.HasError)
             return LocalizationManager.Text("workspace.account_issue");
         if (account.RequiresSubscription)
@@ -366,4 +364,30 @@ internal sealed partial class WorkspaceGaugeTile : Grid
         InputTransparent = true,
         Padding = new Thickness(4, 1)
     };
+
+    internal WorkspaceOverviewRow? Row { get; set; }
+
+    internal void Recycle()
+    {
+        // Invalidate delayed check/fade callbacks before binding a different account.
+        _refreshFeedbackVersion++;
+        _refreshPhase = RefreshPhase.Idle;
+        _refreshMessage = null;
+        TilePlatform.ResetEffects();
+        _selected = false;
+        _account = null;
+        _provider = null;
+        _quotas = [];
+        _frame.Meters = [];
+        Row = null;
+        _name.Text = _description = "";
+        foreach (var label in _resets) label.Text = "";
+        foreach (var label in _percentages) label.Text = "";
+        _statusText.Text = _planText.Text = "";
+        _statusText.IsVisible = false;
+        _dueRows = 0;
+        if (_resetAction != null) _resetAction.IsVisible = false;
+        ToolTipProperties.SetText(_hitArea, "");
+        SemanticProperties.SetDescription(_hitArea, "");
+    }
 }

@@ -1,5 +1,20 @@
 // A macOS library loaded only by the Catalyst host. Keep AppKit out of the UIKit target.
 #import <AppKit/AppKit.h>
+#if MAC_PERSONAL
+#import "ProjectSheet.m"
+#import "AccountSheet.m"
+#endif
+
+static BOOL IsRefreshShortcut(NSEvent *event) {
+    NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
+    if (modifiers == NSEventModifierFlagCommand) {
+        // Use the layout's Command mapping, including when a non-Latin input source is active.
+        NSString *key = event.characters;
+        return [key isEqualToString:@"r"] || [key isEqualToString:@"R"];
+    }
+    return NO;
+}
 
 @interface AIUsageMenu : NSObject <NSWindowDelegate, NSMenuDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
@@ -31,6 +46,11 @@
         [center addObserver:self selector:@selector(restoreDock:) name:NSApplicationWillUnhideNotification object:NSApp];
         [center addObserver:self selector:@selector(networkChanged:) name:@"AIUsage.NetworkChanged" object:nil];
         [center addObserver:self selector:@selector(show:) name:@"AIUsage.LoginVerified" object:nil];
+#if MAC_PERSONAL
+        [center addObserver:self selector:@selector(pickAccount:) name:@"AIUsage.PickAccount" object:nil];
+        [center addObserver:self selector:@selector(agentProject:) name:@"AIUsage.AgentProject" object:nil];
+        [center addObserver:self selector:@selector(chooseProject:) name:@"AIUsage.ChooseProject" object:nil];
+#endif
         [self attach:nil];
     }
     return self;
@@ -52,17 +72,22 @@
     if (!window || window.isSheet || !window.canBecomeMainWindow ||
         !(window.styleMask & NSWindowStyleMaskClosable)) return;
     self.window = window;
-    // Only the active workspace window gets F5. Fn is allowed on media-key keyboards.
     if (self.refreshMonitor) [NSEvent removeMonitor:self.refreshMonitor];
     __weak NSWindow *target = window;
     self.refreshMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         NSWindow *host = target;
-        NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagOption |
-            NSEventModifierFlagControl | NSEventModifierFlagShift;
-        if (!host.isKeyWindow || event.window != host || host.attachedSheet || NSApp.modalWindow ||
-            (event.modifierFlags & modifiers)) return event;
-        NSString *characters = event.charactersIgnoringModifiers;
-        if (characters.length != 1 || [characters characterAtIndex:0] != NSF5FunctionKey) return event;
+        if (!host.isKeyWindow || event.window != host || host.attachedSheet || NSApp.modalWindow) return event;
+#if MAC_PERSONAL
+        NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+            NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
+        if (modifiers == (NSEventModifierFlagCommand | NSEventModifierFlagShift) &&
+            [event.characters.lowercaseString isEqualToString:@"t"]) {
+            if (!event.isARepeat)
+                [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.TerminalShortcut" object:nil];
+            return nil;
+        }
+#endif
+        if (!IsRefreshShortcut(event)) return event;
         if (!event.isARepeat)
             [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.RefreshShortcut" object:nil];
         return nil;
@@ -72,6 +97,52 @@
     self.original = window.delegate;
     window.delegate = self;
 }
+
+#if MAC_PERSONAL
+- (void)pickAccount:(NSNotification *)note {
+    NSWindow *host = self.window;
+    NSDictionary *options = [NSJSONSerialization JSONObjectWithData:[note.object dataUsingEncoding:NSUTF8StringEncoding]
+        options:0 error:nil];
+    if (!host || host.attachedSheet || NSApp.modalWindow || !options) {
+        [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.AccountChosen" object:nil];
+        return;
+    }
+    [[[AUMAccountSheet alloc] init] show:host options:options];
+}
+
+- (void)agentProject:(NSNotification *)note {
+    NSWindow *host = self.window;
+    NSDictionary *options = [NSJSONSerialization JSONObjectWithData:[note.object dataUsingEncoding:NSUTF8StringEncoding]
+        options:0 error:nil];
+    if (!host || host.attachedSheet || NSApp.modalWindow || !options) {
+        [NSNotificationCenter.defaultCenter postNotificationName:@"AIUsage.AgentChosen" object:nil];
+        return;
+    }
+    [[[AUMProjectSheet alloc] init] show:host options:options];
+}
+
+- (void)chooseProject:(NSNotification *)note {
+    NSWindow *host = self.window;
+    NSArray<NSString *> *labels = note.object;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (!host || host.attachedSheet || NSApp.modalWindow || labels.count != 2) {
+        [center postNotificationName:@"AIUsage.ProjectChosen" object:@""];
+        return;
+    }
+    NSOpenPanel *panel = NSOpenPanel.openPanel;
+    panel.message = labels[0];
+    panel.prompt = labels[1];
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.allowsMultipleSelection = NO;
+    panel.canCreateDirectories = YES;
+    panel.resolvesAliases = YES;
+    [panel beginSheetModalForWindow:host completionHandler:^(NSModalResponse response) {
+        NSString *path = response == NSModalResponseOK ? (panel.URL.path ?: @"") : nil;
+        [center postNotificationName:@"AIUsage.ProjectChosen" object:path];
+    }];
+}
+#endif
 
 // Forward Catalyst's existing window delegate callbacks except for closing the primary window.
 - (BOOL)respondsToSelector:(SEL)selector {

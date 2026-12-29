@@ -13,15 +13,15 @@ public partial class MainPage
         {
             await _refresh.StartAsync(RetryAccountCleanupAsync, new RefreshNetwork(Window, Dispatcher));
             if (_refresh.Stopping) return;
-#if MACCATALYST
-            InstallMenuBar();
+            _pagePlatform.OnRefreshStarted();
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            ResumeTerminals();
+            if (TabContentHost.Content is Views.ProjectsTabView projects) projects.Reload();
 #endif
             UpdateDisplayIndices();
             UpdateCodexDisplayIndices();
             RenderWorkspaceOverview();
-#if MACCATALYST
-            EnableLazySettings();
-#endif
+            _pagePlatform.OnWorkspaceReady();
             _refresh.Configure(NotificationSettings.EnableBackgroundRefresh, NotificationSettings.RefreshIntervalMinutes,
                 immediate: true);
         }
@@ -33,24 +33,12 @@ public partial class MainPage
         {
             if (_refresh.Stopping) return;
             bool hidden = !_platformManager.Current.IsWindowVisible;
-#if WINDOWS
-            if (_tabContentCache.TryGetValue("Workspace", out var view) && view is Views.WorkspaceHomeView home)
-                home.SetWindowHidden(hidden);
-#endif
-            _refresh.SetWindowHidden(hidden);
+            _pagePlatform.SetWindowHidden(hidden);
+            _refresh.OnWindowVisibilityChanged();
         });
 
-    private void OnOfflineChanged(bool offline)
-    {
-#if WINDOWS
-        SessionLog.Record(offline ? SessionEvent.NetworkOffline : SessionEvent.NetworkRestored);
-#endif
-        if (TabContentHost?.Content is Views.WorkspaceHomeView home)
-            home.SetOffline(offline);
-#if MACCATALYST
-        Foundation.NSNotificationCenter.DefaultCenter.PostNotificationName(new Foundation.NSString("AIUsage.NetworkChanged"), null);
-#endif
-    }
+    private void OnOfflineChanged(bool offline) =>
+        _pagePlatform.SetOffline(TabContentHost?.Content as Views.WorkspaceHomeView, offline);
 
     // A network pause must not hold the login dialog or prevent removal.
     private void QueueInitialRefresh(AiProvider provider, IRefreshableAccount account) =>
@@ -77,6 +65,9 @@ public partial class MainPage
     {
         var settings = _notificationService.FlushAsync();
         await Task.WhenAll(_workspaceHomeViewModel.PendingViewSave, settings);
+#if MAC_PERSONAL
+        _settingsSaved = await settings && _workspaceHomeViewModel.ViewSaveSucceeded;
+#endif
         if (!await settings) Log.Error("Settings changes were not saved before shutdown.");
     }
 }

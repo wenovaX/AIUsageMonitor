@@ -9,11 +9,11 @@ internal static class AccountActionTests
         public Task<bool> LoadAsync() => Task.FromResult(true);
         public Task StopReuseAsync() => Task.CompletedTask;
         public Task SaveAsync(AiProvider provider) => throw new NotSupportedException();
-        public Lazy<Task<string?>>? BatchLogin((AiProvider, IRefreshableAccount)[] accounts) => null;
+        public Func<Task<string?>>? SharedLoginProbe => null;
         public RefreshRequest Create(RefreshKey key, IRefreshableAccount account, Action<RefreshPhase, Exception?> update,
-            Lazy<Task<string?>>? batchLogin, bool reuseServer) { Requests++; throw new NotSupportedException(); }
+            SharedLoginBatch? batchLogin, bool reuseServer) { Requests++; throw new NotSupportedException(); }
         public void Start(Action<bool> changed) { }
-        public void Check() { }
+        public Task CheckAsync() => Task.CompletedTask;
         public void Stop() { }
     }
 
@@ -24,7 +24,12 @@ internal static class AccountActionTests
         var codex = new CodexAccountManagerService(tokens);
         var projects = new ApiProjectUsageService();
         var radar = new GoogleRadarService();
-        var actions = new AccountActions(google, codex, cli, tokens, radar, new(google, codex), projects);
+        var actions = new AccountActions(google, codex, cli, tokens, radar, new(google, codex), projects)
+        {
+#if WINDOWS_PROJECTS
+            AgyProfiles = new(AppDataPaths.DataDirectory, Environment.ProcessPath!)
+#endif
+        };
         var providers = new TestProviders();
         var session = new RefreshSession(new(google.Accounts, codex.Accounts, projects.Accounts), new(), providers, 1);
         var ops = session.Operations;
@@ -48,6 +53,9 @@ internal static class AccountActionTests
         if (retry?.Account != account || account.CliProfileId == old || persisted.CliProfileId != account.CliProfileId ||
             Directory.Exists(LocalAppData.ProfileDirectory(old)))
             throw new Exception("Did not commit and retire the old profile");
+#if MAC_PERSONAL
+        await TerminalProtectionTests.RunAsync(actions, session, codex, account, providers, path);
+#endif
 
         var target = new CloudAccount { email = "expected@example.invalid" };
         google.Accounts.Add(target);
@@ -62,14 +70,14 @@ internal static class AccountActionTests
         bool removed = false;
         var blocked = AppDataPaths.GetDataFilePath("api-projects.json");
         Directory.CreateDirectory(blocked);
-        var deletion = await actions.RemoveAsync(ops.TryBegin()!, b.Provider, b, (_, _) => removed = true);
+        var deletion = await actions.RemoveAsync(ops.TryBegin()!, b.Provider, b, (_, _) => { removed = true; return Task.CompletedTask; });
         if (deletion?.ErrorKey != "api_projects.save_error" || removed || !projects.Accounts.SequenceEqual([a,b,c]))
             throw new Exception("API save failure lost order or alias");
         try { await projects.CommitAsync(a, "replacement"); throw new Exception("Ignored failed API replacement"); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         if (a.ProtectedCredential != "") throw new Exception("Published uncommitted credential");
         Directory.Delete(blocked);
-        deletion = await actions.RemoveAsync(ops.TryBegin()!, b.Provider, b, (_, _) => removed = true);
+        deletion = await actions.RemoveAsync(ops.TryBegin()!, b.Provider, b, (_, _) => { removed = true; return Task.CompletedTask; });
         var records = JsonFileUtility.Read<ApiProjectAccount[]>(blocked)!;
         if (deletion is not { ErrorKey: null } || !removed || !records.Select(x => x.id).SequenceEqual([a.id,c.id]))
             throw new Exception("API retry changed neighboring accounts");
@@ -78,7 +86,7 @@ internal static class AccountActionTests
         if (ops.TryBegin() != null) throw new Exception("Conflicting prompt accepted");
         var replacement = new CloudAccount { id = target.id };
         google.Accounts[0] = replacement;
-        var stale = await actions.RemoveAsync(reservation, AiProvider.Antigravity, target, (_, _) => { });
+        var stale = await actions.RemoveAsync(reservation, AiProvider.Antigravity, target, (_, _) => Task.CompletedTask);
         if (stale?.ErrorKey == null || google.Accounts.Single() != replacement)
             throw new Exception("Stale removal reached the replacement account");
 
@@ -91,23 +99,112 @@ internal static class AccountActionTests
         if (await actions.ImportAsync(ops.TryBegin()!, AiProvider.Codex, import) is not { ErrorKey: null } ||
             codex.Accounts.Single().CliProfileId != account.CliProfileId)
             throw new Exception("Reimport changed profile ownership");
+#if WINDOWS_PROJECTS
+        await CheckGoogleThenAgyAsync(actions, ops, tokens);
+#endif
         var pending = ops.TryBegin()!;
         await session.StopAsync(() => Task.CompletedTask, () => Task.CompletedTask);
         if (pending.Ready || ops.TryBegin() != null ||
-            await actions.RemoveAsync(pending, AiProvider.Codex, account, (_, _) => { }) != null ||
+            await actions.RemoveAsync(pending, AiProvider.Codex, account, (_, _) => Task.CompletedTask) != null ||
             codex.Accounts.Single() != account)
             throw new Exception("Accepted confirmation after shutdown");
         await ObservedProviderTests.RunAsync(actions);
         Console.WriteLine("PASS Google mismatch, stale prompts, import, API order and alias rollback");
         Console.WriteLine("PASS account operations, duplicate login, save rollback and profile replacement");
     }
+#if WINDOWS_PROJECTS
+    private sealed class ProbeProviders(CloudAccount linked) : IRefreshProviders
+    {
+        internal int Probes;
+        internal List<SharedLoginBatch?> SharedReads { get; } = [];
+        public Func<Task<string?>> SharedLoginProbe => () =>
+        {
+            Probes++;
+            return Task.FromResult<string?>(null);
+        };
+        public Task<bool> LoadAsync() => Task.FromResult(true);
+        public Task StopReuseAsync() => Task.CompletedTask;
+        public Task SaveAsync(AiProvider provider) => Task.CompletedTask;
+        public RefreshRequest Create(RefreshKey key, IRefreshableAccount account, Action<RefreshPhase, Exception?> update,
+            SharedLoginBatch? batchLogin, bool reuseServer) =>
+            new(key, async _ =>
+            {
+                if (account is not CloudAccount || account == linked) return;
+                SharedReads.Add(batchLogin);
+                if (batchLogin != null) await batchLogin.Current.Value;
+            }, 1, TimeSpan.FromSeconds(5), update);
+    }
+
+    private static async Task CheckSharedCandidatesAsync(CloudAccount linked)
+    {
+        List<CloudAccount> rows = [linked, new() { email = "first@example.invalid" }];
+        var providers = new ProbeProviders(linked);
+        var session = new RefreshSession(new(rows, [new CodexAccount()]), new(), providers, 1);
+        await session.StartAsync(() => Task.CompletedTask, new TestProviders());
+        try
+        {
+            await session.RefreshAllAsync(RefreshPriority.Manual);
+            if (providers.SharedReads is not [null] || providers.Probes != 0)
+                throw new Exception("Private agy or Codex counted as a shared login candidate");
+            rows.Add(new() { email = "second@example.invalid" });
+            await session.RefreshAllAsync(RefreshPriority.Manual);
+            if (providers.SharedReads is not [null, { } first, { } second] || first != second || providers.Probes != 1)
+                throw new Exception("Multiple shared agy candidates did not reuse one login probe");
+            Console.WriteLine("PASS mixed private, shared and Codex batch login selection");
+        }
+        finally { await session.StopAsync(() => Task.CompletedTask, () => Task.CompletedTask); }
+    }
+
+    private static async Task CheckGoogleThenAgyAsync(AccountActions actions, AccountOperations ops, TokenStorageService tokens)
+    {
+        using var login = ops.TryBegin()!;
+        var result = await actions.ConnectGoogleAsync(login, null, false);
+        if (result?.Account is not CloudAccount google || ops.Busy || !google.HasGoogleLogin)
+            throw new Exception("Google login not saved before the optional second step");
+        var saved = await tokens.LoadTokensAsync(google.id);
+        if (saved.RefreshToken != "google-fixture") throw new Exception("Missing initial Google credential");
+        var root = Environment.GetEnvironmentVariable("TEST_AGY_LINK_ROOT");
+        var identity = Environment.GetEnvironmentVariable("TEST_AGY_LINK_EMAIL");
+        try
+        {
+            Environment.SetEnvironmentVariable("TEST_AGY_LINK_ROOT", Path.Combine(AppDataPaths.DataDirectory, "agy-profiles"));
+            int verified = 0;
+            async Task<AccountResult?> Link(string email)
+            {
+                Environment.SetEnvironmentVariable("TEST_AGY_LINK_EMAIL", email);
+                using var request = ops.TryBegin() ?? throw new Exception("Login reservation still busy");
+                var link = await actions.ConnectAgyAsync(request, google, false, _ => verified++, onlyIfUnlinked: true);
+                if (await tokens.LoadTokensAsync(google.id) != saved || google.refresh_token != saved.RefreshToken)
+                    throw new Exception("agy login changed Google credentials");
+                return link;
+            }
+
+            if ((await Link("different@example.invalid"))?.ErrorKey != "errors.agy_mismatch" ||
+                verified != 0 || actions.AgyProfiles.IsLinked(google.id))
+                throw new Exception("Wrong agy identity accepted");
+            if ((await Link(google.email))?.Account != google || verified != 1 || !actions.AgyProfiles.IsLinked(google.id))
+                throw new Exception("Matching agy profile was not linked");
+            var home = actions.AgyProfiles.CurrentHome(google.id);
+            if (home == null || (await Link(google.email))?.ErrorKey == null || verified != 1 ||
+                actions.AgyProfiles.CurrentHome(google.id) != home || ops.Busy)
+                throw new Exception("Repeated first run replaced the linked home");
+            await CheckSharedCandidatesAsync(google);
+            Console.WriteLine("PASS Google then agy, identity mismatch, retry, retained credentials and duplicate protection");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TEST_AGY_LINK_ROOT", root);
+            Environment.SetEnvironmentVariable("TEST_AGY_LINK_EMAIL", identity);
+        }
+    }
+#endif
 }
 
 namespace AIUsageMonitor.Services
 {
     internal sealed class GoogleRadarService
     {
-        internal Task<TokenResponse> AuthorizeAsync(CancellationToken token) => Task.FromResult(new TokenResponse());
+        internal Task<TokenResponse> AuthorizeAsync(CancellationToken token) => Task.FromResult(new TokenResponse { access_token = "test-access", refresh_token = "google-fixture" });
         internal Task<UserInfo> GetUserInfoAsync(string access, CancellationToken token) =>
             Task.FromResult(new UserInfo { email = "other@example.invalid" });
     }

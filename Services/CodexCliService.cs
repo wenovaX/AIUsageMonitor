@@ -1,8 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AIUsageMonitor.PlatformAbstractions;
+using AIUsageMonitor.PlatformImplementations;
 using AIUsageMonitor.Localization;
 using static AIUsageMonitor.Services.CodexApiService;
 
@@ -12,11 +13,33 @@ internal sealed class CodexCliService
 {
     internal sealed record Identity(string Email, string Plan);
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _profileLocks = new();
+    private readonly ICliPlatform _platform;
     private string? _executablePath;
 
-    public CodexCliService() { }
+    public CodexCliService(ICliPlatform platform) => _platform = platform;
 
-    internal CodexCliService(string executablePath) => _executablePath = executablePath;
+    internal CodexCliService(string executablePath) : this(CliPlatform.Current) => _executablePath = executablePath;
+
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+    internal Task StopIdleAsync(Guid profile) =>
+        WithProfileLockAsync(profile, () => Task.FromResult(true), CancellationToken.None);
+
+    // Verify in a fresh app-server, then release it before handing the profile to the TTY.
+    internal async Task<string> VerifyTerminalAsync(Guid profile, string email, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        return await WithProfileLockAsync(profile, async () =>
+        {
+            var home = GetProfileDirectory(profile);
+            if (!File.Exists(Path.Combine(home, "auth.json")))
+                throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
+            var identity = await WithServerAsync(profile, server => ReadIdentityAsync(server), timeout.Token);
+            RequireEmail(identity, email);
+            return _executablePath!;
+        }, timeout.Token);
+    }
+#endif
 
     // The CLI writes auth.json before we can verify the browser identity. Never
     // point login at a live profile. Only a durable account save adopts the new one.
@@ -25,7 +48,7 @@ internal sealed class CodexCliService
         var profile = Guid.NewGuid();
         try
         {
-            var identity = await LoginAsync(profile, token);
+            var identity = await Task.Run(() => LoginAsync(profile, token), token);
             token.ThrowIfCancellationRequested();
             if (expectedEmail is not null) RequireEmail(identity, expectedEmail);
             await save(profile, identity);
@@ -54,7 +77,7 @@ internal sealed class CodexCliService
                 CreateProfileDirectory(profileId);
                 var auth = Path.Combine(GetProfileDirectory(profileId), "auth.json");
                 var previous = File.GetLastWriteTimeUtc(auth);
-                int exitCode = await RunCommandAsync(profileId, "login", timeout.Token);
+                int exitCode = await RunCommandAsync(profileId, CodexCommand.Login, timeout.Token);
                 if (exitCode == 0)
                     return await WithServerAsync(profileId, server => ReadIdentityAsync(server), timeout.Token);
 
@@ -180,7 +203,6 @@ internal sealed class CodexCliService
     internal Task DeleteLocalProfileAsync(Guid profileId) =>
         WithProfileLockAsync(profileId, async () =>
         {
-            // Windows can retain the CLI's working-directory handle briefly after process exit.
             for (int attempt = 0; ; attempt++)
             {
                 try
@@ -188,8 +210,7 @@ internal sealed class CodexCliService
                     await Task.Run(() => LocalAppData.DeleteProfile(profileId));
                     break;
                 }
-                catch (IOException ex) when (OperatingSystem.IsWindows() && attempt < 5 &&
-                    (ex.HResult & 0xffff) is 32 or 33 or 145)
+                catch (IOException ex) when (attempt < 5 && _platform.IsProfileBusy(ex))
                 {
                     await Task.Delay(50 << attempt);
                 }
@@ -205,7 +226,7 @@ internal sealed class CodexCliService
             await WithProfileLockAsync(profileId, async () =>
             {
                 if (Directory.Exists(GetProfileDirectory(profileId)) &&
-                    await RunCommandAsync(profileId, "logout", timeout.Token) != 0)
+                    await RunCommandAsync(profileId, CodexCommand.Logout, timeout.Token) != 0)
                     throw new CodexCliException("errors.codex_cli_command");
                 return true;
             }, timeout.Token);
@@ -216,17 +237,17 @@ internal sealed class CodexCliService
         }
     }
 
-    private static void CreateProfileDirectory(Guid profileId)
-    {
-        var path = GetProfileDirectory(profileId);
-        if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS())
-            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        else
-            Directory.CreateDirectory(path);
-    }
+    private void CreateProfileDirectory(Guid profileId) =>
+        _platform.CreateProfileDirectory(CliTool.Codex, GetProfileDirectory(profileId));
 
-    private static string GetProfileDirectory(Guid profileId) =>
-        LocalAppData.ProfileDirectory(profileId);
+    private static string GetProfileDirectory(Guid profileId)
+    {
+        if (OperatingSystem.IsWindows()) return LocalAppData.ProfileDirectory(profileId);
+        var directory = LocalAppData.CheckedProfileDirectory(profileId);
+        if (new FileInfo(Path.Combine(directory, "auth.json")).LinkTarget != null)
+            throw new IOException("Unexpected Codex credentials link.");
+        return directory;
+    }
 
     private async Task<T> WithProfileLockAsync<T>(Guid profileId, Func<Task<T>> action, CancellationToken token, bool reuseServer = false)
     {
@@ -355,7 +376,7 @@ internal sealed class CodexCliService
 
             if (server == null)
             {
-                server = new Server(Start(profileId, "app-server", "--listen", "stdio://")) { Token = token };
+                server = new Server(Start(profileId, CodexCommand.AppServer)) { Token = token };
                 await server.RequestAsync("initialize", new JsonObject
                 {
                     ["clientInfo"] = new JsonObject
@@ -392,7 +413,7 @@ internal sealed class CodexCliService
         }
     }
 
-    private async Task<int> RunCommandAsync(Guid profileId, string command, CancellationToken token)
+    private async Task<int> RunCommandAsync(Guid profileId, CodexCommand command, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var process = Start(profileId, command);
@@ -409,42 +430,11 @@ internal sealed class CodexCliService
         }
     }
 
-    private Process Start(Guid profileId, params string[] arguments)
+    private Process Start(Guid profileId, CodexCommand command)
     {
-        var directory = GetProfileDirectory(profileId);
         if (!File.Exists(_executablePath))
-            _executablePath = CodexExecutable.FindExecutable();
-        var tempDirectory = Directory.CreateDirectory(Path.Combine(directory, "tmp")).FullName;
-        var start = new ProcessStartInfo(_executablePath!)
-        {
-            WorkingDirectory = directory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-            StandardOutputEncoding = Encoding.UTF8
-        };
-
-        foreach (var argument in arguments)
-            start.ArgumentList.Add(argument);
-        start.ArgumentList.Add("-c");
-        start.ArgumentList.Add("cli_auth_credentials_store=file");
-        if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS())
-        {
-            // npm launchers use /usr/bin/env node. Finder doesn't inherit a login shell's PATH.
-            start.Environment["PATH"] = $"{Path.GetDirectoryName(_executablePath)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
-        }
-        start.Environment["CODEX_HOME"] = directory;
-        start.Environment["CODEX_SQLITE_HOME"] = directory;
-        start.Environment["TEMP"] = tempDirectory;
-        start.Environment["TMP"] = tempDirectory;
-        start.Environment["TMPDIR"] = tempDirectory;
-        start.Environment.Remove("CODEX_API_KEY");
-        start.Environment.Remove("OPENAI_API_KEY");
-        start.Environment.Remove("CODEX_ACCESS_TOKEN");
-
+            _executablePath = _platform.FindExecutable(CliTool.Codex) ?? throw new CodexCliException(_platform.CodexMissingKey);
+        var start = CliProcess.Codex(_platform, _executablePath, GetProfileDirectory(profileId), command);
         var process = Process.Start(start) ?? throw new CodexCliException("errors.codex_cli_command");
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         return process;

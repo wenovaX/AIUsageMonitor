@@ -25,16 +25,7 @@ internal sealed partial class WorkspaceGaugeTile
 
     private void UpdateHoverBackground()
     {
-        // A second limit can block use even if the first still has capacity.
-        int limiting = -1;
-        if (_hover && !_error && _account?.RequiresSubscription == false)
-        {
-            for (int i = 0; i < _frame.Meters.Length; i++)
-                if (_quotas[i].Limit > 0 && (limiting < 0 ||
-                    _frame.Meters[i].Remaining < _frame.Meters[limiting].Remaining))
-                    limiting = i;
-        }
-
+        int limiting = LimitingMeter();
         if (limiting < 0 && !_mist.Active) return;
         if (limiting >= 0 && _mist.Active && _mist.Tint == _frame.Meters[limiting].Ink &&
             _mist.Remaining == _frame.Meters[limiting].Remaining) return;

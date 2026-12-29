@@ -48,6 +48,13 @@ internal static class QuotaDisplay
         if (account.Quotas.Count == 0)
             lines.Add(" " + LocalizationManager.Text(account.Provider == AiProvider.Antigravity &&
                 !account.AgyLinked ? "workspace.agy_required" : "workspace.no_snapshot"));
+        foreach (var (period, countdown, remaining) in MenuQuotas(account, now))
+            lines.Add($"={period}\t{countdown}\t{remaining}");
+    }
+
+    internal static IEnumerable<(string Period, string Countdown, string Remaining)> MenuQuotas(
+        ProviderAccount account, DateTimeOffset now)
+    {
         var families = account.Provider == AiProvider.Antigravity
             ? account.Quotas.ToLookup(q => q.Scope) : null;
         foreach (var quota in account.Quotas)
@@ -59,7 +66,7 @@ internal static class QuotaDisplay
             var windows = families?[quota.Scope] ?? account.Quotas;
             string countdown = Countdown(account, windows, quota, now);
             string remaining = RemainingLabel(quota, account.HasError, windows);
-            lines.Add($"={period}\t{countdown}\t{remaining}");
+            yield return (period, countdown, remaining);
         }
     }
 
@@ -71,6 +78,8 @@ internal static class QuotaDisplay
     {
         if (account.HasError) return "—";
         if (quota.Disabled) return DisabledWindowLabel(quota, windows);
+        if (quota.CachedUntil is { } until)
+            return LocalizationManager.Text(until > now ? "workspace.quota_cached" : "workspace.reset_due_mac");
         if (quota.Limit <= 0) return LocalizationManager.Text("workspace.missing_window_mac");
         if (quota.ResetsAt is not { } reset) return "—";
         var wait = reset - now;

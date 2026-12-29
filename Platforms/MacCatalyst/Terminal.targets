@@ -1,0 +1,15 @@
+<Project>
+  <Target Name="StageTerminalHelper" BeforeTargets="_CodesignAppBundle">
+    <PropertyGroup>
+      <_TerminalHelper>$(AppBundleDir)/Contents/Helpers/AIUsageTerminal</_TerminalHelper>
+      <_TerminalKey Condition="'$(_CodeSigningKey)' != ''">$(_CodeSigningKey)</_TerminalKey>
+      <_TerminalKey Condition="'$(_TerminalKey)' == ''">-</_TerminalKey>
+    </PropertyGroup>
+    <Delete Files="$(_TerminalHelper)" Condition="'$(MacDistribution)' != 'Personal' and Exists('$(_TerminalHelper)')" />
+    <MakeDir Directories="$(AppBundleDir)/Contents/Helpers" Condition="'$(MacDistribution)' == 'Personal'" />
+    <Exec Condition="'$(MacDistribution)' == 'Personal'"
+          Command="xcrun --sdk macosx clang -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -O2 -Wall -Wextra -Werror &quot;$(MSBuildThisFileDirectory)Terminal.c&quot; -o &quot;$(_TerminalHelper)&quot;" />
+    <Exec Condition="'$(MacDistribution)' == 'Personal'"
+          Command="codesign --force --sign &quot;$(_TerminalKey)&quot; &quot;$(_TerminalHelper)&quot;" />
+  </Target>
+</Project>

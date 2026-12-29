@@ -1,8 +1,5 @@
-#if WINDOWS
 using AIUsageMonitor.Services;
-using AIUsageMonitor.Localization;
 using Microsoft.UI.Xaml.Media.Imaging;
-using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Maui.Controls.Shapes;
 
 namespace AIUsageMonitor.Views;
@@ -90,8 +87,12 @@ internal sealed partial class WorkspaceGaugeTile
         }
     }
     private float _phase;
-    private bool _showingResult;
-    private readonly Label _refreshIcon = CreateLabel(16, true);
+    private readonly Grid _refreshLayer = new() { InputTransparent = true, IsClippedToBounds = true };
+    private RefreshPaint? _refreshPaint;
+    private Color? _hoverTint;
+    private float _hoverRemaining;
+    private bool _hoverAnimating, _hoverLight;
+    private Border[]? _trackLights;
     private Brush? _selectionBackground;
     private readonly Label _service = CreateLabel(11, true);
     private Grid? _apiFooter;
@@ -112,9 +113,7 @@ internal sealed partial class WorkspaceGaugeTile
 
     private void ConfigureWindowsCard()
     {
-        _refreshIcon.InputTransparent = true;
-        _refreshIcon.IsVisible = false;
-        _mist.Loaded += (_, _) =>
+        Loaded += (_, _) =>
         {
             if (_refreshPhase != RefreshPhase.Idle) PaintRefresh();
         };
@@ -122,7 +121,7 @@ internal sealed partial class WorkspaceGaugeTile
         _gauge.Unloaded += (_, _) => Clock?.Remove(this);
         Children.Add(_surface);
         Children.Add(_mist);
-        _mist.Opacity = 0;
+        Children.Add(_refreshLayer);
         _service.HorizontalOptions = LayoutOptions.Start;
         _service.VerticalOptions = LayoutOptions.Start;
         _service.Margin = new Thickness(4, 1, 0, 0);
@@ -130,11 +129,7 @@ internal sealed partial class WorkspaceGaugeTile
         _cardContent.Children.Add(_service);
         Unloaded += (_, _) =>
         {
-            _hover = _pressed = false;
-            this.AbortAnimation(MistAnimation);
-            _mist.Opacity = 0;
-            StopMistFlow();
-            _waitingMist = null;
+            PauseEffects();
             _texture = null;
         };
     }
@@ -154,7 +149,9 @@ internal sealed partial class WorkspaceGaugeTile
         var api = _account?.ApiMetrics;
         UpdateApiFooter(api, identity.ShortArc);
         _service.IsVisible = !_grouped || api != null || !_planTag.IsVisible;
-        _planLine.Margin = new Thickness(4, _service.IsVisible ? 16 : 4, 0, 0);
+        _planLine.Margin = new Thickness(4, _service.IsVisible ? 16 : 5, 0, 0);
+        if (_name.Parent is VerticalStackLayout heading)
+            heading.Margin = new Thickness(0, 0, 0, _service.IsVisible ? 0 : NameBottomInset);
         SizePlanTag();
         _service.FontSize = api == null ? 11 : 12;
         _service.Margin = api == null ? new Thickness(4, 1, 0, 0) : new Thickness(9, 7, 11, 0);
@@ -162,7 +159,6 @@ internal sealed partial class WorkspaceGaugeTile
         _name.Margin = _statusText.Margin = api == null ? new Thickness(4, 0, 40, 0) : new Thickness(9, 0, 11, 0);
         _frame.RefillInk = AppPalette.Get("GaugeRefill");
         _frame.DigitBackground = AppPalette.Get("Canvas");
-        UpdateSelectionBackground();
     }
 
     private void UpdateApiFooter(ApiCardMetrics? api, Color accent)
@@ -200,21 +196,70 @@ internal sealed partial class WorkspaceGaugeTile
         _apiValue.TextColor = accent;
     }
 
+    private const string SelectionFade = "quota.selection";
+
+    private void StopSelectionFade()
+    {
+        _surface.AbortAnimation(SelectionFade);
+        _surface.Opacity = 1;
+    }
+
     private void UpdateSelectionBackground()
     {
-        _selectionBackground = null;
+        bool entering = _selectionBackground == null;
+        if (!_selected && entering && _surface.Background == null && _account?.ApiMetrics == null) return;
+        StopSelectionFade();
+        _selectionBackground = _surface.Background = null;
+        if (_trackLights != null)
+            foreach (var light in _trackLights) light.IsVisible = false;
         if (_account is not { } account) return;
-        var tint = WorkspaceProviderIdentity.For(account.Descriptor).DrawerTint;
-        if (_selected)
+        var identity = WorkspaceProviderIdentity.For(account.Descriptor);
+        if (!_selected)
         {
-            _selectionBackground = new LinearGradientBrush(new GradientStopCollection
-            {
-                new(tint, 0), new(AppPalette.Get("Surface"), .65f),
-                new(AppPalette.Get("WorkspaceSelection"), 1)
-            }, new Point(0, 0), new Point(1, 1));
+            if (account.ApiMetrics != null)
+                _surface.Background = new SolidColorBrush(identity.DrawerTint.WithAlpha(.55f));
+            return;
         }
-        _surface.Background = _selectionBackground ?? (account.ApiMetrics != null
-            ? new SolidColorBrush(tint.WithAlpha(.55f)) : null);
+
+        var glass = SelectionGlass.For(identity);
+        Color Composite(Color ink)
+        {
+            if (glass.Underlay is not { } tint) return ink;
+            return new Color(tint.Red + (ink.Red - tint.Red) * ink.Alpha,
+                tint.Green + (ink.Green - tint.Green) * ink.Alpha,
+                tint.Blue + (ink.Blue - tint.Blue) * ink.Alpha);
+        }
+        _surface.Background = _selectionBackground = new LinearGradientBrush(new GradientStopCollection
+        {
+            new(Composite(glass.Start), 0), new(Composite(glass.Middle), .5f), new(Composite(glass.End), 1)
+        }, new Point(0, 0), new Point(.85, 1));
+
+        if (_frame.Meters.Length > 0 && _trackLights == null)
+        {
+            var layer = new Grid { InputTransparent = true };
+            _trackLights = [CardLayer(), CardLayer()];
+            foreach (var light in _trackLights) layer.Add(light);
+            _surface.Content = layer;
+        }
+        for (int i = 0; i < _frame.Meters.Length; i++)
+        {
+            var ink = _frame.Meters[i].Ink;
+            var light = _trackLights![i];
+            light.IsVisible = true;
+            light.Background = new RadialGradientBrush
+            {
+                Center = new Point(.94, SelectionGlass.TrackY(_frame.Meters.Length, i)),
+                Radius = .59,
+                GradientStops = new GradientStopCollection
+                {
+                    new(ink.WithAlpha(glass.TrackAlpha), 0), new(ink.WithAlpha(0), 1)
+                }
+            };
+        }
+        if (!entering || !IsLoaded || _motionPaused || !CardMotion.Enabled) return;
+        _surface.Opacity = .45;
+        new Animation(t => _surface.Opacity = t, .45, 1).Commit(_surface, SelectionFade,
+            16, (uint)(1000 * CardMotion.Selection), Easing.SinOut);
     }
 
 #if DOCUMENTATION_PREVIEW
@@ -261,122 +306,116 @@ internal sealed partial class WorkspaceGaugeTile
         }
     }
 
-    internal void SetPreviewHover(bool hover)
+    internal void SetPreviewHover(bool hover, bool pressed = false)
     {
         _hover = hover;
+        _pressed = pressed;
         UpdateFeedback();
+    }
+
+    internal void StartPreviewFill()
+    {
+        var previous = _frame.Meters.ToArray();
+        previous[0] = previous[0] with { Remaining = 0 };
+        AnimateQuotaChange(previous);
+    }
+
+    internal void CheckPreviewMotion(bool paused)
+    {
+        if (paused && (_hover || _pressed || _hoverTint != null || _mist.Opacity != 0 ||
+            _cardContent.Opacity != 1 || _name.TextColor != AppPalette.Get("TextPrimary")))
+            throw new InvalidOperationException("Pausing left pointer feedback on a card.");
+        if (_frame.Running || _frame.Previous != null || this.AnimationIsRunning(Fill) ||
+            this.AnimationIsRunning(MistAnimation) || _surface.AnimationIsRunning(SelectionFade) ||
+            _refreshPaint?.HasPreviewMotion == true)
+            throw new InvalidOperationException("A paused or reduced-motion card is still animating.");
     }
 #endif
 
-    private void DrawTexture(byte[] pixels)
+    private void StopHover()
     {
-        if (_mist.Handler?.PlatformView is not Microsoft.UI.Xaml.Controls.Image image) return;
-        if (_texture == null)
-        {
-            _texture = new WriteableBitmap(HoverMist.Width, HoverMist.Height);
-            image.Source = _texture;
-            image.Stretch = Microsoft.UI.Xaml.Media.Stretch.Fill;
-        }
-        pixels.CopyTo(_texture.PixelBuffer);
-        _texture.Invalidate();
+        this.AbortAnimation(MistAnimation);
+        _hoverTint = null;
+        _mist.Opacity = 0;
     }
 
     private void UpdateHoverBackground()
     {
-        if (_refreshPhase != RefreshPhase.Idle || _showingResult) return;
-        this.AbortAnimation(MistAnimation);
-        if (!_hover && !_pressed)
+        if (_motionPaused || _refreshPhase != RefreshPhase.Idle || _refreshMessage != null ||
+            (!_hover && !_pressed))
         {
-            _mist.Opacity = 0;
+            if (_hoverTint != null) StopHover();
             return;
         }
-        var tint = AppPalette.Get("Accent");
-        float remaining = 2;
-        for (int i = 0; i < _frame.Meters.Length; i++)
-        {
-            var meter = _frame.Meters[i];
-            if (_error || _quotas[i].Limit <= 0 || meter.Remaining >= remaining) continue;
-            remaining = meter.Remaining;
-            tint = meter.Ink;
-        }
-        remaining = Math.Min(1, remaining);
+        int limiting = LimitingMeter();
+        var tint = limiting < 0 ? AppPalette.Get("Accent") : _frame.Meters[limiting].Ink;
+        float remaining = limiting < 0 ? 1 : _frame.Meters[limiting].Remaining;
+        bool animate = IsLoaded && CardMotion.Enabled && !_pressed;
+        if (_hoverTint == tint && _hoverRemaining == remaining && _hoverAnimating == animate &&
+            _hoverLight == AppPalette.IsLight) return;
+        this.AbortAnimation(MistAnimation);
+        _hoverTint = tint;
+        _hoverRemaining = remaining;
+        _hoverAnimating = animate;
+        _hoverLight = AppPalette.IsLight;
         _mist.Opacity = 1;
-        DrawTexture(HoverMist.Render(tint, remaining, _phase));
-        if (!IsLoaded || !CardMotion.Enabled || _pressed) return;
-        float start = _phase;
+        DrawTexture(_mist, ref _texture, HoverMist.Render(tint, remaining, _phase));
+        if (!animate) return;
+        float start = _phase % MathF.Tau;
         new Animation(t =>
         {
             _phase = start + (float)t * MathF.Tau;
-            DrawTexture(HoverMist.Render(tint, remaining, _phase));
+            DrawTexture(_mist, ref _texture, HoverMist.Render(tint, remaining, _phase));
         }).Commit(this, MistAnimation, 32, CardMotion.MistMs,
             repeat: () => IsLoaded && _hover && CardMotion.Enabled);
     }
 
+    private void ShowCardInfo(bool visible, bool animate)
+    {
+        void Set(VisualElement element) => SetRefreshVisibility(element, visible, animate);
+        Set(_name);
+        Set(_statusText);
+        if (_apiFooter != null) Set(_apiFooter);
+        foreach (var row in _quotaRows) Set(row);
+        if (_resetAction != null)
+        {
+            _resetAction.IsVisible = visible && _dueRows != 0;
+            Set(_resetAction);
+        }
+    }
+
     private void PaintRefresh()
     {
-        StopMistFlow();
-        this.AbortAnimation(MistAnimation);
-        bool running = _refreshPhase == RefreshPhase.Running;
-        var meters = _frame.Meters;
-        var outer = !running ? AppPalette.Get("TextMuted") :
-            meters.Length == 0 ? AppPalette.Get("Accent") : meters[^1].Ink;
-        var inner = running && meters.Length == 2 ? meters[0].Ink : null;
-        _mist.Opacity = running ? 1 : .72;
-        var neutral = _frame.Queued && running ? AppPalette.Get("TextMuted") : null;
-        StartMistFlow(running, outer, inner);
-        void Paint(double t) => DrawTexture(InkMask.Render(t, outer, inner, neutral));
-        if (!running || !CardMotion.Enabled || _motionPaused) Paint(1);
-        else new Animation(Paint).Commit(this, MistAnimation, 32, CardMotion.SpreadMs, Easing.SinOut);
+        if (_motionPaused || !IsLoaded || _refreshPhase == RefreshPhase.Idle) return;
+        if (_hoverTint != null) StopHover();
+        _refreshPaint ??= new RefreshPaint(_refreshLayer, ShowCardInfo);
+        var (outer, inner) = RefreshColors();
+        _refreshPaint.Start(_refreshPhase == RefreshPhase.Running, outer, inner);
     }
 
     private void ShowWindowsRefresh(bool completed, bool failed, int version)
     {
-        this.AbortAnimation(MistAnimation);
-        _refreshIcon.CancelAnimations();
-        _mist.CancelAnimations();
-        _showingResult = completed;
-        bool active = _refreshPhase != RefreshPhase.Idle;
-        if (!active) StopMistFlow();
-        bool show = active || completed;
-        _refreshIcon.IsVisible = show;
-        _refreshIcon.Scale = 1;
-        _refreshIcon.Opacity = 1;
-        _name.Opacity = _statusText.Opacity = show ? 0 : 1;
-        if (_apiFooter != null) _apiFooter.Opacity = _name.Opacity;
-        foreach (var row in _quotaRows) row.Opacity = show ? 0 : 1;
-        if (_resetAction != null) _resetAction.IsVisible = !show && _dueRows != 0;
-        if (active)
-        {
-            _refreshIcon.FontSize = 14;
-            _refreshIcon.TextColor = AppPalette.Get("TextPrimary");
-            _refreshIcon.Text = LocalizationManager.Text(_refreshPhase == RefreshPhase.Running
-                ? "workspace.card_refreshing" : "workspace.card_queued");
-            PaintRefresh();
-        }
+        if (_refreshPhase != RefreshPhase.Idle) PaintRefresh();
         else if (completed)
         {
-            _refreshIcon.FontSize = failed ? 15 : 26;
-            _refreshIcon.TextColor = AppPalette.Get(failed ? "Danger" : "Success");
-            _refreshIcon.Text = failed ? LocalizationManager.Text("workspace.refresh_failed") : "✓";
-            if (CardMotion.Enabled && !failed)
-            {
-                _refreshIcon.Scale = .56;
-                _ = _refreshIcon.ScaleToAsync(1, (uint)(CardMotion.Check * 1000), Easing.SpringOut);
-            }
-            Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(failed ? CardMotion.FailedMs : CardMotion.CompletedMs), async () =>
-            {
-                if (version != _refreshFeedbackVersion) return;
-                if (CardMotion.Enabled)
-                {
-                    _ = _refreshIcon.FadeToAsync(0, (uint)(CardMotion.LabelFade * 1000));
-                    await _mist.FadeToAsync(0, (uint)(CardMotion.Reveal * 1000));
-                }
-                if (version == _refreshFeedbackVersion) ShowWindowsRefresh(false, false, version);
-            });
+            if (_refreshPaint == null) Finish();
+            else _refreshPaint.Complete(failed, Finish);
         }
-        else UpdateHoverBackground();
+        else
+        {
+            _refreshPaint?.Stop();
+            UpdateHoverBackground();
+        }
         UpdateGaugeMotion();
         InvalidateGauge();
+
+        void Finish()
+        {
+            if (version != _refreshFeedbackVersion) return;
+            _refreshMessage = null;
+            UpdateDescription();
+            UpdateHoverBackground();
+        }
     }
 
     private void UpdateRefillMarks(DateTimeOffset now)
@@ -396,18 +435,31 @@ internal sealed partial class WorkspaceGaugeTile
 
     private bool _motionPaused;
 
+    private void PauseEffects()
+    {
+        _refreshPaint?.Stop();
+        if (_refreshPhase == RefreshPhase.Idle && _refreshMessage != null)
+        {
+            _refreshMessage = null;
+            UpdateDescription();
+        }
+        StopHover();
+        if (_hover || _pressed)
+        {
+            _hover = _pressed = false;
+            UpdateCardHighlight();
+        }
+        this.AbortAnimation(Fill);
+        _frame.Previous = null;
+        StopSelectionFade();
+    }
+
     internal void SetMotionPaused(bool paused)
     {
         if (_motionPaused == paused) return;
         _motionPaused = paused;
-        if (paused)
-        {
-            StopMistFlow();
-            _hover = _pressed = false;
-            this.AbortAnimation(MistAnimation);
-            if (_refreshPhase == RefreshPhase.Idle) _mist.Opacity = 0;
-        }
-        else if (_refreshPhase != RefreshPhase.Idle && IsLoaded) PaintRefresh();
+        if (paused) PauseEffects();
+        else PaintRefresh();
         UpdateGaugeMotion();
         if (!paused) InvalidateGauge();
     }
@@ -415,11 +467,10 @@ internal sealed partial class WorkspaceGaugeTile
     private void UpdateGaugeMotion()
     {
         bool motion = !_motionPaused && _gauge.IsLoaded && _gauge.IsVisible && CardMotion.Enabled;
-        _frame.Queued = motion && _refreshPhase == RefreshPhase.Queued;
         _frame.Running = motion && _refreshPhase == RefreshPhase.Running;
-        bool animate = _frame.Queued || _frame.Running;
+        bool animate = _frame.Running;
         // Idle tracks sleep until their next burst. Dashes and refresh keep their cadence.
-        _frameInterval = _frame.Running ? 25 : _frame.Queued ? 60 : int.MaxValue;
+        _frameInterval = _frame.Running ? 25 : int.MaxValue;
         for (int i = 0; motion && i < _frame.Meters.Length; i++)
         {
             var mark = _frame.Marks[i];
@@ -438,12 +489,11 @@ internal sealed partial class WorkspaceGaugeTile
 
     private void ResetWindowsEffects()
     {
-        this.AbortAnimation(Fill);
-        _frame.Previous = null;
-        _hover = _pressed = false;
-        ShowWindowsRefresh(false, false, _refreshFeedbackVersion);
+        PauseEffects();
+        _frame.StopMotion();
         Clock?.Remove(this);
         _selectionBackground = _surface.Background = null;
+        if (_trackLights != null)
+            foreach (var light in _trackLights) light.IsVisible = false;
     }
 }
-#endif

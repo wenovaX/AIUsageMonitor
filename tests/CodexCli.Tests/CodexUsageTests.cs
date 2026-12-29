@@ -17,7 +17,7 @@ internal static class CodexUsageTests
         var store = new CodexAccountManagerService(tokens);
         var handler = new Responses();
         using var client = new HttpClient(handler);
-        var service = new CodexUsageService(cli, new(client), new(client), tokens, store);
+        var service = new CodexUsageService(cli, new(client), new(client), tokens, store, new(tokens));
         var row = new CodexAccount { email = email, CliProfileId = profile };
         store.Accounts.Add(row);
         await service.RefreshAsync(row, default, false);
@@ -83,7 +83,9 @@ internal static class CodexUsageTests
         store.Accounts.Add(legacy);
         Check(!await service.RecoverAsync(legacy, new IOException(), default), "Recovered non-auth error");
         Check(!await service.RecoverAsync(legacy, unauthorized, default), "Missing credential accepted");
-        await tokens.SaveTokensAsync(legacy.account_id, null, "fixture-old");
+        legacy.access_token = "private-access";
+        await tokens.SaveTokensAsync(legacy.id, legacy.access_token, null);
+        await tokens.SaveTokensAsync(legacy.account_id, legacy.access_token, "fixture-old");
         Check(await service.RecoverAsync(legacy, unauthorized, default), "Legacy fallback not recovered");
         var saved = await tokens.LoadTokensAsync(legacy.id);
         Check(saved.RefreshToken == "fixture-new" && saved.AccessToken == legacy.access_token &&
@@ -119,6 +121,91 @@ internal static class CodexUsageTests
         catch (OperationCanceledException) { }
         Check(legacy.last_updated == previous && store.Accounts.Last().last_updated is null, "Late response applied");
         Console.WriteLine("PASS simulated legacy recovery, cancellation and account replacement");
+        await CheckRecoveryIsolationAsync(cli, tokens, unauthorized);
+    }
+
+    private static async Task CheckRecoveryIsolationAsync(CodexCliService cli, TokenStorageService tokens, Exception error)
+    {
+        var store = new CodexAccountManagerService(tokens);
+        var handler = new Responses();
+        using var client = new HttpClient(handler);
+        var google = new AccountManagerService(tokens);
+        var service = new CodexUsageService(cli, new(client), new(client), tokens, store, google);
+        var workspace = Guid.NewGuid();
+        var row = new CodexAccount { email = "first@example.invalid", account_id = workspace.ToString() };
+        var other = new CodexAccount { email = "second@example.invalid", account_id = row.account_id };
+        store.Accounts.Add(row);
+        store.Accounts.Add(other);
+        await tokens.SaveTokensAsync(row.account_id, null, "fixture-old");
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0,
+            "Ambiguous workspace fallback reached OAuth");
+
+        store.Accounts.Remove(other);
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0,
+            "Removing another workspace member made an unowned login eligible");
+        row.access_token = "own-access";
+        await tokens.SaveTokensAsync(row.id, row.access_token, null);
+        await tokens.SaveTokensAsync(row.account_id, "different-access", "fixture-old");
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0,
+            "A different workspace login replaced the remaining account");
+        await tokens.SaveTokensAsync(row.account_id, row.access_token, "fixture-old");
+        store.Accounts.Add(other);
+        other.account_id = "";
+        other.refresh_token = "fixture-old";
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0,
+            "Workspace fallback used another member's credential");
+        other.refresh_token = "";
+        other.id = workspace.ToString("N").ToUpperInvariant();
+        other.CliProfileId = Guid.NewGuid();
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0,
+            "Workspace fallback reused another row's key");
+        store.Accounts.Remove(other);
+        google.Accounts.Add(new() { id = other.id });
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0,
+            "Workspace fallback reused a Google row's key");
+        google.Accounts.Clear();
+
+        var path = AppDataPaths.GetDataFilePath("tokens.json");
+        var intact = await File.ReadAllTextAsync(path);
+        var records = JsonSerializer.Deserialize<Dictionary<string, TokenStorageService.StoredTokenSet>>(intact)!;
+        records[row.id] = new() { RefreshToken = ProtectedSecret.Prefix + "damaged" };
+        var damaged = JsonSerializer.Serialize(records);
+        await File.WriteAllTextAsync(path, damaged);
+        try
+        {
+            Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 0 &&
+                await File.ReadAllTextAsync(path) == damaged, "Damaged row treated as absent");
+        }
+        finally { await File.WriteAllTextAsync(path, intact); }
+
+        handler.BeforeResponse = () => store.Accounts.Add(other);
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 1 &&
+            row.access_token == "own-access" && row.refresh_token == "" &&
+            string.IsNullOrEmpty((await tokens.LoadTokensAsync(row.id)).RefreshToken) &&
+            (await tokens.LoadTokensAsync(row.account_id)).RefreshToken == "fixture-old",
+            "Late ownership conflict published or saved a credential");
+
+        handler.BeforeResponse = null;
+        await tokens.SaveTokensAsync(row.id, null, "fixture-old");
+        other.id = Guid.NewGuid().ToString();
+        other.account_id = row.id;
+        Check(!await service.RecoverAsync(row, error, default) && handler.Calls == 1,
+            "Recovery reused a shared destination key");
+        other.account_id = row.account_id;
+        Check(await service.RecoverAsync(row, error, default) && handler.Calls == 2 &&
+            (await tokens.LoadTokensAsync(row.id)).RefreshToken == "fixture-new" &&
+            (await tokens.LoadTokensAsync(row.account_id)).RefreshToken == "fixture-old",
+            "Private row credentials unavailable for shared workspace");
+        var before = await tokens.LoadTokensAsync(row.id);
+        try
+        {
+            await tokens.CommitLoginAsync(row.id, "discard", "discard", () => throw new OperationCanceledException(), 60);
+            throw new Exception("Canceled credential commit accepted");
+        }
+        catch (OperationCanceledException) { }
+        Check(before.ExpiresAt > DateTime.UtcNow && await tokens.LoadTokensAsync(row.id) == before,
+            "Canceled credential commit lost the original login or expiry");
+        Console.WriteLine("PASS Codex legacy recovery isolation and late ownership conflict");
     }
 
     private sealed class Responses : HttpMessageHandler
@@ -134,6 +221,7 @@ internal static class CodexUsageTests
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
                 Check(body.RootElement.GetProperty("refresh_token").GetString() == (Rotate ? "fixture-old" : "fixture-new"), "Wrong token");
+                BeforeResponse?.Invoke();
                 return new(HttpStatusCode.OK)
                 {
                     Content = new StringContent(Rotate ? """{"access_token":"fixture","refresh_token":"fixture-new","expires_in":3600}"""

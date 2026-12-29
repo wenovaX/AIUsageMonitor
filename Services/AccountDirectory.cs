@@ -114,30 +114,38 @@ internal sealed class AccountDirectory
         return null;
     }
 
-    // Materialize before enqueueing. The coordinator can reorder this array
-    // without affecting a store or a snapshot currently being enumerated.
-    internal (AiProvider Provider, IRefreshableAccount Account)[] RefreshBatch(DateTime? staleBefore)
+    internal IEnumerable<(AiProvider Provider, IRefreshableAccount Account)> RefreshableAccounts()
     {
-        (AiProvider, IRefreshableAccount)[]? batch = null;
-        int size = 0;
         foreach (var store in _stores)
             for (int i = 0; i < store.Count; i++)
             {
                 var account = store[i];
-                if (staleBefore is { } cutoff && account.last_updated > cutoff) continue;
                 var provider = ProviderOf(account);
-                if (!Registry.CanRefresh(provider)) continue;
-                batch ??= new (AiProvider, IRefreshableAccount)[Count];
-                batch[size++] = (provider, account);
+                if (!account.HasCredentialConflict && Registry.CanRefresh(provider)) yield return (provider, account);
             }
+    }
+
+    // Materialize before enqueueing. The coordinator can reorder this array
+    // without affecting a store or a snapshot currently being enumerated.
+    internal (AiProvider Provider, IRefreshableAccount Account)[] RefreshBatch(DateTime? staleBefore,
+        Func<IRefreshableAccount, DateTime?>? lastPoll = null)
+    {
+        (AiProvider, IRefreshableAccount)[]? batch = null;
+        int size = 0;
+        foreach (var row in RefreshableAccounts())
+        {
+            if (staleBefore is { } cutoff && (lastPoll?.Invoke(row.Account) ?? row.Account.last_updated) > cutoff) continue;
+            batch ??= new (AiProvider, IRefreshableAccount)[Count];
+            batch[size++] = row;
+        }
         if (batch is null) return [];
         return size == batch.Length ? batch : batch[..size];
     }
 
-    internal ProviderAccount Project(int index, bool anonymous) => Resolve(index, out int localIndex) switch
+    internal ProviderAccount Project(int index, bool anonymous, DateTimeOffset? at = null) => Resolve(index, out int localIndex) switch
     {
         ObservedAccount observed => observed.Project(localIndex, anonymous),
-        CloudAccount account => ProviderAccountCatalog.Project(account, localIndex, anonymous, _isAgyLinked?.Invoke(account.id) == true),
+        CloudAccount account => ProviderAccountCatalog.Project(account, localIndex, anonymous, _isAgyLinked?.Invoke(account.id) == true, at),
         CodexAccount account => ProviderAccountCatalog.Project(account, localIndex, anonymous),
         ApiProjectAccount project => ProviderAccountCatalog.Project(project, localIndex, anonymous),
         _ => throw new ArgumentOutOfRangeException(nameof(index))

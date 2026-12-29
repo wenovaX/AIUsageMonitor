@@ -1,4 +1,5 @@
 using AIUsageMonitor.Models;
+using AIUsageMonitor.PlatformImplementations;
 
 namespace AIUsageMonitor.Services;
 
@@ -8,12 +9,18 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
 {
     public async Task<bool> LoadAsync()
     {
-        var loads = new List<Task> { codexAccounts.LoadAccountsAsync() };
-        if (ProviderAvailability.Antigravity) loads.Add(googleAccounts.LoadAccountsAsync());
+        var files = AccountFileData.ReadStartupAsync();
+        var loads = new List<Task> { codexAccounts.LoadAccountsAsync(files) };
+        if (ProviderAvailability.Antigravity) loads.Add(googleAccounts.LoadAccountsAsync(files));
         bool projectsLoaded = false;
         if (ProviderAvailability.OpenAiApi || ProviderAvailability.GeminiApi)
             loads.Add(LoadProjectsAsync());
         await Task.WhenAll(loads);
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        // Finish before allowing account changes. A broken history cannot block quota refresh.
+        try { await ProjectMigration.RunAsync(codexAccounts.Accounts, googleAccounts.Accounts); }
+        catch (Exception ex) { Log.Error($"Project history migration deferred ({ex.GetType().Name})"); }
+#endif
         return projectsLoaded;
 
         async Task LoadProjectsAsync()
@@ -37,37 +44,41 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
 
     public Task StopReuseAsync() => cli.SetReuseEnabledAsync(false);
 
-    private static bool IsIsolated(string id)
-    {
-#if MACCATALYST
-        return AntigravityProfiles.Current.IsLinked(id);
-#else
-        return false;
-#endif
-    }
-
-    // Only shared CLI homes need a batch-wide status check.
-    public Lazy<Task<string?>>? BatchLogin((AiProvider Provider, IRefreshableAccount Account)[] accounts) =>
-        accounts.Any(item => item.Provider == AiProvider.Antigravity && !IsIsolated(item.Account.id))
-            ? new(AntigravityCliStatus.ReadLoginStatusAsync) : null;
+    // A missing profile does not change the platform's authentication policy.
+    public Func<Task<string?>>? SharedLoginProbe => CliPlatform.Current.AllowsSharedAgyLogin
+        ? AntigravityCliStatus.ReadLoginStatusAsync : null;
 
     public RefreshRequest Create(RefreshKey key, IRefreshableAccount account, Action<RefreshPhase, Exception?> update,
-        Lazy<Task<string?>>? batchLogin, bool reuseServer)
+        SharedLoginBatch? batchLogin, bool reuseServer)
     {
 #if WINDOWS
         update = WithDiagnostics(key, update);
 #endif
+        int attempt = 0;
         return account switch
         {
-            CloudAccount cloud => new(key, token => google.UpdateAccountDataAsync(cloud, token, batchLogin?.Value),
-                3, TimeSpan.FromSeconds(15), update, IsolatedAntigravity: IsIsolated(cloud.id)),
+            CloudAccount cloud => new(key, token => google.UpdateAccountDataAsync(cloud, token,
+                    batchLogin?.Current, ++attempt),
+                3, TimeSpan.FromSeconds(15), update,
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+                ShouldRetry: static error => error is not TerminalBusyException,
+#endif
+                IsolatedAntigravity: !CliPlatform.Current.AllowsSharedAgyLogin),
             CodexAccount row => new(key, token => codex.RefreshAsync(row, token, reuseServer),
                 3, TimeSpan.FromSeconds(15), update, (error, token) => codex.RecoverAsync(row, error, token),
-                error => error is not CodexCliAuthenticationException),
+                ShouldRetryCodex),
             ApiProjectAccount project => new(key, token => projects.RefreshAsync(project, token),
                 2, TimeSpan.FromSeconds(30), update),
             _ => throw new ArgumentException("Unknown account provider.", nameof(account))
         };
+    }
+
+    private static bool ShouldRetryCodex(Exception error)
+    {
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (error is TerminalBusyException) return false;
+#endif
+        return error is not CodexCliAuthenticationException;
     }
 
 #if WINDOWS

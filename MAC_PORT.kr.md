@@ -2,6 +2,7 @@
 
 [사용 가이드](USAGE_GUIDE.md#한국어) · [공통 개발 문서](DEVELOPMENT.kr.md)
 
+v1.5.0의 Mac 개인용 빌드와 Windows 데스크톱 빌드는 [프로젝트와 CLI 실행](DEVELOPMENT.kr.md#프로젝트와-cli-실행)을 공유합니다.<br>
 Mac은 Antigravity와 Codex를 지원합니다. API 카드와 계정 파일 가져오기는 Windows에서 사용할 수 있습니다.
 
 ## Apple Silicon 빌드
@@ -16,35 +17,91 @@ dotnet build AIUsageMonitor.csproj -p:TargetFrameworks=net10.0-maccatalyst -f ne
 Debug 빌드는 `~/.local/bin/agy`가 있으면 Google 서명을 확인하고 앱에 포함합니다.<br>
 Release 빌드는 `AgyCliPath`를 지정한 경우에만 포함합니다. CLI를 바꾸면 다시 빌드하세요.
 
+| 빌드 | App Sandbox | 프로젝트와 터미널 |
+| --- | --- | --- |
+| 기본 또는 `-p:MacDistribution=Store` | 사용 | 지원 안 함 |
+| Release와 `-p:MacDistribution=Personal` | 사용 안 함 | 지원 |
+
+개인용 빌드는 앱과 자식 프로세스가 사용자 권한으로 파일에 접근합니다.<br>
+매번 `-p:MacDistribution=Personal`을 지정하세요. Mac App Store 배포에는 사용할 수 없습니다.
+
+기존 계정이 있다면 **개인용 앱을 처음 열기 전에** [데이터 이전](#저장-및-이전)을 완료하세요. 실행 중인 앱을 유지하며 빌드만 확인하려면 `-p:BuildLane=benchmark`를 추가하세요.
+
 ```sh
-dotnet publish AIUsageMonitor.csproj -p:TargetFrameworks=net10.0-maccatalyst -f net10.0-maccatalyst -r maccatalyst-arm64 -c Release -p:CreatePackage=false -p:AgyCliPath="$HOME/.local/bin/agy"
+dotnet publish AIUsageMonitor.csproj -p:TargetFrameworks=net10.0-maccatalyst -f net10.0-maccatalyst -r maccatalyst-arm64 -c Release -p:MacDistribution=Personal -p:CreatePackage=false -p:AgyCliPath="$HOME/.local/bin/agy"
 ```
 
 Release는 NativeAOT를 사용합니다. Mono로 비교하려면 `-p:PublishAot=false`를 추가합니다.<br>
 새 저장 형식은 `Platforms/MacCatalyst/MacStorageJson.cs`에 등록합니다.
 
+## 개인용 Release에서 계정별 CLI 실행
+
+카드 우클릭 메뉴 또는 계정 상세에서 **Codex 실행**이나 **agy 실행**을 선택하세요.<br>
+상세가 열려 있으면 **⇧⌘T**로도 실행할 수 있습니다. Mac은 agy를 연결한 카드에서만 **agy 실행**을 표시합니다.<br>
+계정과 작업 폴더를 확인한 뒤 첫 실행 설정, 약관 동의, 폴더 신뢰 여부를 각 CLI에서 선택하세요.<br>
+앱 번들이나 데이터 폴더와 겹치는 경로는 상위 폴더도 선택할 수 없습니다.
+
+- **바로 실행**은 새 작업 공간에서 시작합니다. 프로젝트나 최근 이력은 만들지 않습니다. 종료를 확인하면 비어 있는 작업 폴더만 정리합니다.
+- **프로젝트 만들기**에서 이름만 입력해도 됩니다. 폴더 없이 시작한 프로젝트는 같은 계정으로 다시 열면 같은 공간을 사용합니다. 대화 복원은 CLI에 따라 다릅니다.
+- **프로젝트** 탭에서는 카드를 만들고 편집하거나 즐겨찾기에 넣을 수 있습니다. **실행**을 누르면 계정을 선택하고 폴더를 확인할 수 있습니다. 카드의 **•••** 메뉴에서 프로젝트를 삭제해도 파일은 남습니다.
+- **작업 공간 열기**는 홈 아래 `AIUsageMonitor Workspaces`를 엽니다. 폴더를 지정하지 않았을 때 생성한 파일은 공급자와 계정 ID, 프로젝트 ID 또는 일회용 ID로 나뉩니다. 이 경로는 앱 데이터 이전이나 초기화 대상에 포함되지 않습니다. 앱이 지정하는 시작 위치이며 CLI의 파일 접근을 차단하는 보안 경계는 아닙니다.
+- **폴더 추가**로 최대 8개까지 지정합니다. 첫 폴더에서 시작하고 나머지는 각각 `--add-dir`로 전달됩니다. 탭에서 설정한 기본 폴더는 공용입니다. 실행 창에서 조정한 추가 폴더는 해당 계정에만 적용됩니다. 기본 폴더를 바꾸면 확인을 거쳐 이전 계정별 추가 폴더 연결을 해제합니다.
+- 계정에서 여는 실행 창은 최근 8개를 먼저 보여준 뒤 저장한 프로젝트도 표시합니다. 최근 목록에서 빼도 직접 만든 프로젝트와 작업 파일은 남습니다. 실제 실행에 성공해야 실행 이력을 기록합니다.
+- 실행 전 선택한 프로필로 CLI 계정을 확인합니다. Terminal에는 일회용 실행 파일을 전달하고, 앱의 전용 실행 도우미와 로컬 소켓으로 작업 경로를 주고받습니다. 로그인 정보는 셸 명령에 넣지 않습니다.
+- Codex는 계정별 `CODEX_HOME`과 SQLite 경로를 사용합니다. agy는 계정별 홈, XDG 경로, 임시 폴더와 파일 로그인을 사용하며 `--no-server`로 다른 계정의 서버 연결을 피합니다. 다른 계정은 동시에 사용할 수 있습니다. 사용 중인 계정의 중복 실행, 재연결, 삭제, 전체 데이터 초기화와 이전은 제한됩니다.
+- 모니터를 종료해도 CLI는 계속 실행됩니다. 다시 시작하면 파일 잠금으로 사용 중인 계정을 확인합니다. 사용량 갱신은 해당 계정만 보류하고, CLI 종료 후 온라인 상태라면 다시 조회합니다.
+- 같은 계정으로 재인증하면 작업 이력을 유지합니다. 계정을 삭제하거나 전체 데이터를 초기화하면 앱에서 실행한 해당 프로필의 로컬 이력도 삭제됩니다. 작업 폴더는 삭제하지 않습니다.
+
+### 프로젝트 이력 이전과 저장
+
+Mac 개인용과 Windows 데스크톱은 시작할 때 연결된 Codex와 agy의 현재 프로필에서 `.aiusage-projects.json`을 읽습니다.<br>
+이전할 이력이 없으면 빈 저장 파일을 만들지 않습니다.
+
+- 같은 기본 폴더는 하나의 프로젝트로 합칩니다. 계정마다 최근 순서와 추가 폴더를 따로 유지합니다. 같은 계정에서 중복된 항목은 가장 최근 구성을 사용합니다.
+- 원본 이력 파일은 그대로 둡니다. 이전한 계정을 함께 기록하므로 목록에서 지운 항목이 다시 나타나지 않습니다.
+- 소유자가 불분명하거나 원본이 손상된 경우 해당 이력만 건너뜁니다. 문제가 해결되면 다음 시작 때 다시 시도합니다. 이력 이전에 실패해도 사용량 갱신은 계속됩니다.
+- `ProjectStore`는 처음 변경을 저장할 때 현재 저장 위치의 `userdata/data/projects-v1.json`을 만듭니다. 공용 프로젝트와 계정별 이력을 한 파일에 저장하며, 손상되거나 지원하지 않는 형식은 덮어쓰지 않습니다.
+- 파일 이름은 유지하며 이전 형식을 읽고 다음 저장부터 버전 2로 기록합니다. 프로젝트는 고유 ID로 구분합니다. 기존 이력을 이전할 때만 기본 폴더의 경로로 중복을 확인합니다. 저장 시 외장 볼륨을 탐색하지 않습니다. 실행할 때는 기존 실경로 및 접근 범위 검사를 거쳐야 합니다.
+- 계정별 이력은 공급자와 내부 계정 ID로 구분합니다. `FolderOverride`가 `null`이면 공용 추가 폴더를 따르고 빈 배열이면 대표 폴더만 사용합니다. 이관할 때 기존 계정의 추가 폴더는 빈 목록까지 그대로 보존합니다.
+- 프로젝트 파일에는 폴더 경로가 포함됩니다. 인증이나 실행 권한의 근거로 사용하지 않으며, 계정 검증과 프로필 선택은 실행 시점에 별도로 처리합니다.
+
 ## Google 연결과 키체인
 
-Mac Catalyst에서 Google 연결을 재실행 후에도 유지하려면 키체인 접근 그룹이 허용된 서명과 프로비저닝 프로파일이 필요합니다.
+Mac Catalyst에서 Google 연결을 재실행 후에도 유지하려면 키체인 접근 그룹이 허용된 서명과 프로비저닝 프로파일이 필요합니다.<br>
 임시 서명 빌드는 Google 인증 정보를 메모리에만 보관하고 계정별 agy 로그인과 플랜은 유지합니다.
-Google에서 잔액을 제공하지 않으면 크레딧 행은 숨깁니다.
+
+- 한도는 연결된 agy 프로필에서 읽습니다. Google 연결은 플랜과 크레딧 조회에 사용합니다.
+- Google 응답에 잔액이 없는 Pro·Ultra 계정은 agy 1.x(1.6.4 이상)의 `/credits`로 확인합니다.
+- 확인한 잔액이 0이면 그대로 표시합니다. 최신 잔액을 확인할 수 없으면 Mac은 크레딧 행을 숨깁니다.
+
+## Mac 회귀 테스트
+
+프로젝트 루트에서 [공통 테스트](DEVELOPMENT.kr.md#회귀-테스트)를 실행한 뒤 Mac 전용 동작을 확인하세요.<br>
+아래 테스트는 임시 데이터와 모의 CLI를 사용합니다.
+
+```sh
+python3 -B tests/test_mac_cleanup.py
+python3 -B tests/test_mac_personal_migration.py
+python3 -B tests/test_mac_terminal.py
+```
 
 ## 빌드 캐시 정리
 
-기본 Release 앱은 `build/development/AIUsageMonitor/bin/Release/`에 유지합니다.
-Mac의 Debug 빌드, 테스트 출력, MSBuild 중간 파일은 모두 `build/temp/msbuild/`에 모입니다.
-성능 비교용 빌드에는 `-p:BuildLane=benchmark`를 추가하세요. Release로 비교해도 기본 앱을 덮어쓰지 않습니다.
-
-빌드가 끝난 뒤 프로젝트 루트에서 실행합니다. Python 3가 필요합니다.
+빌드가 끝나면 프로젝트 루트에서 아래 명령을 한 번 실행하세요. Python 3가 필요합니다.
 
 ```sh
-./clean-build-mac.py --dry-run
 ./clean-build-mac.py
 ```
 
-정리 범위는 `build/temp/` 전체입니다. `jobs/`와 `work/`의 임시 스크립트와 측정 결과도 삭제되므로 보관할 자료는 먼저 옮겨 두세요.
-기본 Release는 실행 중에도 유지됩니다. 임시 폴더에서 실행한 앱은 종료한 뒤 정리하세요.
-다음 빌드에서는 캐시를 다시 생성하므로 시간이 더 걸릴 수 있습니다.
+삭제할 범위만 먼저 보려면 `./clean-build-mac.py --dry-run`을 실행하세요.
+
+- **유지** — `build/development/AIUsageMonitor/bin/Release/` 아래의 실행용 `AIUsageMonitor.app`과 Portable `userdata/`는 그대로 둡니다. 기본 앱을 열어 둔 채 정리해도 됩니다.
+- **삭제** — Mac Catalyst Release 앱 옆의 SDK 라이브러리, 번역 리소스, 링크 캐시, 디버그 심볼(`.dSYM`)과 `publish/` 안의 해당 부산물을 지웁니다. 배포 패키지나 별도 파일은 유지합니다.
+- **임시 폴더** — `build/temp/` 전체를 지웁니다. Debug·테스트·성능 비교 빌드, 중간 파일, `jobs/`와 `work/`의 임시 자료도 포함됩니다. 보관할 심볼과 측정 결과는 먼저 다른 곳으로 옮기세요.
+
+기본 앱을 교체하지 않고 빌드만 확인하려면 `-p:BuildLane=benchmark`를 추가하세요.
+임시 빌드가 실행 중이거나 삭제 대상에서 계정 데이터를 발견하면 삭제 전에 중단합니다.
+임시 앱은 종료하고, 계정 데이터가 있다면 앱에서 저장 위치를 확인하세요.
 
 ## 창과 메뉴 막대
 
@@ -60,24 +117,49 @@ Mac의 Debug 빌드, 테스트 출력, MSBuild 중간 파일은 모두 `build/te
 
 ## 계정 연결
 
-- Codex는 새 CLI 프로필에서 재로그인합니다. 이메일이 일치하고 계정 저장이 끝나면 이전 프로필을 교체합니다.
+- Codex는 새 CLI 프로필에서 계정을 확인합니다. 개인용 빌드에서 터미널 이력이 있으면 기존 프로필의 인증 파일만 바꾸고 저장에 실패하면 복원합니다.
 - 계정별 초기화 확인은 자동 새로고침 주기와 별개입니다. 주기를 바꿔도 초기화 타이머를 다시 만들지 않습니다.
-- Antigravity는 Google 로그인 후 카드의 **agy 연결**에서 같은 계정을 선택합니다. Google API는 플랜과 크레딧을, [agy usage --json](https://antigravity.google/docs/cli/commands/usage/)은 한도를 확인합니다.
-- CLI 호출 전후에 로그인 계정이 일치하는지 확인합니다. 조회에 실패하면 이전 한도를 유지합니다.
+- Antigravity는 **agy 연결** 후 [agy usage --json](https://antigravity.google/docs/cli/commands/usage/)으로 기간별 한도를 확인합니다. 요금제와 크레딧이 필요하면 계정 카드에서 **추가 정보 → Google 연결**을 선택하고 agy와 같은 계정으로 로그인하세요.
+- CLI 호출 전후에 로그인 계정이 일치하는지 확인합니다. agy 재연결 때 사용 가능한 Gemini 기간 정보가 없으면 기존 프로필과 한도를 유지합니다.
 - Antigravity 프로필은 계정마다 HOME과 XDG 경로를 분리하고 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`을 사용합니다. CLI를 업데이트하면 이 동작을 다시 확인하세요.
+- Mac에서는 단건·전체 갱신 모두 계정별 agy 프로필만 사용합니다. 활성 프로필이 없거나 로그인 계정이 다르면 조회를 중단합니다. 해당 카드에서 **agy 재연결**을 선택하세요.
 
 ## 저장 및 이전
 
-설정의 **데이터 폴더 열기**에서 아래 폴더를 확인할 수 있습니다.<br>
-인증 파일이 있으므로 공유하지 마세요.
+설정의 **데이터 폴더 열기**에서 현재 사용하는 경로를 확인하세요. 인증 파일이 있으므로 공유하지 마세요.
 
-```text
-~/Library/Containers/com.wenovax.aiusagemonitor/Data/Library/Application Support/AIUsageMonitor/userdata/data/
-```
+| 빌드 및 저장 위치 | 데이터 폴더 |
+|---|---|
+| Personal 기본 | `~/Library/Application Support/AIUsageMonitor/userdata/data/` |
+| Personal 포터블 | `.app`과 같은 폴더의 `userdata/data/` |
+| Personal 사용자 지정 | 선택한 폴더의 `userdata/data/` |
+| 샌드박스 | `~/Library/Containers/com.wenovax.aiusagemonitor/Data/Library/Application Support/AIUsageMonitor/userdata/data/` |
 
 - 계정을 삭제하면 남은 목록을 먼저 저장합니다. 삭제에 실패한 프로필은 다음 실행 때 다시 정리합니다.
 - **모든 데이터 삭제 및 초기화**는 앱의 데이터와 자동 실행 등록을 삭제한 후 종료합니다. 터미널의 기본 로그인은 유지합니다.
-- 이전 개발 빌드의 ID가 `com.companyname.aiusagemonitor`인 경우에만 아래 절차가 필요합니다.
+
+### 개인용 Release 저장 위치 바꾸기
+
+1. 앱에서 실행한 CLI 세션을 종료합니다. 설정의 **저장 위치**에서 모드를 고르세요. **사용자 지정**에서는 `userdata`를 넣을 상위 폴더를 선택합니다.
+2. 대상 위치를 확인하고 **옮기고 다시 시작**을 누릅니다. 기존 `userdata`와 병합하지 않습니다. 본인 소유의 쓰기 가능한 폴더를 사용하세요. 데스크탑 등 보호된 위치는 macOS가 별도 접근 권한을 요청할 수 있습니다.
+3. 앱이 다시 열리면 데이터 폴더와 계정 상태를 확인하세요. **포터블** 설치를 옮길 때는 앱을 종료하고 `.app`과 `userdata`를 같은 상위 폴더에 유지합니다. 빌드 출력 폴더를 통째로 정리하기 전에는 **기본** 또는 **사용자 지정**으로 옮기세요.
+
+같은 볼륨에서는 폴더 전체의 이름을 원자적으로 변경합니다. 다른 볼륨에서는 소유권과 개인용 파일 권한을 지원하는 위치에 복사하고 파일별 내용을 대조한 뒤 이전 위치를 정리합니다. 이전 도중 디스크를 분리하지 마세요. 복사 완료 직후 강제 종료하면 두 위치에 데이터가 남을 수 있습니다. 이때 앱에서 활성 위치를 먼저 확인하세요.
+
+설정 파일 `~/Library/Application Support/AIUsageMonitor/storage-v1.json`에 모드와 저장소 식별자, 사용자 지정 시 선택한 상위 경로를 기록합니다. `userdata/.aiusage-id`가 일치해야 열립니다. 드라이브가 빠졌다면 다시 연결하고 앱을 여세요. 포터블은 같은 Mac 사용자 기준이며 키체인 키와 다른 앱의 기본 CLI 로그인은 이전하지 않습니다.
+
+### 샌드박스에서 Personal로 전환
+
+1. 메뉴 막대의 **앱 종료**로 모든 버전을 종료합니다. 이전 중에는 앱을 실행하지 마세요.
+2. 프로젝트 루트에서 `python3 -B scripts/migrate-mac-personal.py`로 계정 수와 이전 가능 여부를 확인합니다. 대상에 이미 `userdata`가 있으면 중단합니다. 두 폴더를 수동으로 병합하거나 덮어쓰지 마세요.
+3. `python3 -B scripts/migrate-mac-personal.py --apply`를 실행합니다. 같은 볼륨에서 `userdata` 전체를 이동하고 파일 내용과 링크를 대조합니다. 두 명령에 `--expect-codex N --expect-agy M`을 추가하면 지정한 수와 일치해야 합니다.
+4. Personal 앱을 열고 **모든 계정 새로고침**으로 각 계정의 한도를 확인합니다. CLI 인증은 계정별 폴더에 남습니다. Google 추가 인증의 유지 여부는 서명과 키체인 접근 권한에 따릅니다.
+
+되돌리려면 개인용 앱의 저장 위치를 **기본**으로 복귀한 뒤 앱을 모두 종료하고 위 두 명령에 각각 `--rollback`을 추가하세요. 검사와 이전이 성공하면 샌드박스 빌드를 실행합니다. 이전 도구의 모의 테스트는 macOS에서 `python3 -B tests/test_mac_personal_migration.py`로 실행합니다.
+
+### 구 개발 빌드에서 샌드박스 빌드로 전환
+
+이전 개발 빌드의 ID가 `com.companyname.aiusagemonitor`인 경우에만 아래 절차가 필요합니다.
 
 1. 새 앱을 한 번 실행해 컨테이너를 만든 후 계정을 추가하지 않고 종료합니다. 이전 앱도 종료합니다.
 2. 프로젝트 루트에서 `python3 scripts/migrate-mac-data.py`로 대상 폴더가 비어 있는지 확인합니다.

@@ -12,47 +12,10 @@ public partial class WorkspaceHomeView
     private readonly Dictionary<AccountKey, (AbsoluteLayout Grid, Rect Bounds, bool InView)> _viewport = [];
     private readonly Stack<WorkspaceGaugeTile> _spareTiles = [];
     private bool _viewportPending;
-#if MACCATALYST
-    private bool _windowHidden;
 
-    internal void SetWindowHidden(bool hidden)
-    {
-        _windowHidden = hidden;
-        if (hidden)
-        {
-            _searchTimer.Stop();
-            _resetCueTimer.Stop();
-            _spareTiles.Clear();
-            _viewport.Clear();
-            foreach (var tile in _tiles.Values) tile.SuspendDrawing();
-            return;
-        }
+    private bool _windowHidden => _viewportPlatform.IsHidden;
 
-        foreach (var tile in _tiles.Values) tile.ResumeDrawing();
-        ResumeTimers();
-    }
-
-#else
-    private WorkspaceGaugeTile.GaugeClock? _clock;
-    private bool _trayHidden;
-    private bool _windowHidden => !IsLoaded || _trayHidden;
-
-    internal void SetWindowHidden(bool hidden)
-    {
-        if (hidden == _trayHidden) return;
-        _trayHidden = hidden;
-
-        if (hidden)
-        {
-            foreach (var tile in _tiles.Values) tile.SetMotionPaused(true);
-            _searchTimer.Stop();
-            _resetCueTimer.Stop();
-            return;
-        }
-        ResumeTimers();
-        QueueViewportUpdate();
-    }
-#endif
+    internal void SetWindowHidden(bool hidden) => _viewportPlatform.SetWindowHidden(hidden);
 
     private void UpdateVirtualRows(IReadOnlyList<WorkspaceOverviewRow> rows)
     {
@@ -103,11 +66,11 @@ public partial class WorkspaceHomeView
     {
         if (_viewportPending || _windowHidden) return;
         _viewportPending = true;
-        Dispatcher.Dispatch(() =>
+        if (!Dispatcher.Dispatch(() =>
         {
             _viewportPending = false;
-            RealizeViewport();
-        });
+            UiCallback.Run(UiOperation.Viewport, this, static view => view.RealizeViewport());
+        })) _viewportPending = false;
     }
 
     private void RealizeViewport()
@@ -154,25 +117,19 @@ public partial class WorkspaceHomeView
         foreach (var (key, slot) in _viewport)
         {
             var row = _rows[key];
+            bool entering = false;
             if (!_tiles.TryGetValue(key, out var tile))
             {
                 tile = _spareTiles.TryPop(out var spare) ? spare : CreateReusableTile();
                 _tiles.Add(key, tile);
-#if WINDOWS
-                tile.ApplyTheme();
-#endif
+                entering = true;
             }
-#if WINDOWS
-            tile.SetMotionPaused(!slot.InView);
-            tile.SetGrouping(_groupByProvider);
-#else
-            tile.PauseMist(!slot.InView);
-#endif
+            _viewportPlatform.UpdateTile(tile, entering, slot.InView, _groupByProvider);
             if (!ReferenceEquals(tile.Row, row))
             {
-                tile.Row = row;
                 var account = _viewModel.Find(key.Provider, key.Id) ?? row.Account;
                 tile.Update(account, row.Name, row.Quotas, _selected == key, now);
+                tile.Row = row;
             }
             if (AbsoluteLayout.GetLayoutBounds(tile) != slot.Bounds)
                 AbsoluteLayout.SetLayoutBounds(tile, slot.Bounds);
@@ -189,71 +146,7 @@ public partial class WorkspaceHomeView
         tile = new WorkspaceGaugeTile(
             () => { if (tile?.Row is { } row) _ = SelectAccountAsync(Key(row.Account)); },
             e => { if (tile?.Row is { } row) OpenCardMenu(Key(row.Account), e.GetPosition(WorkspaceViewport)); });
-#if WINDOWS
-        tile.Clock = _clock ??= new WorkspaceGaugeTile.GaugeClock(Dispatcher);
-#endif
+        _viewportPlatform.ConfigureTile(tile);
         return tile;
-    }
-}
-
-internal sealed partial class WorkspaceGaugeTile
-{
-    internal WorkspaceOverviewRow? Row { get; set; }
-
-#if MACCATALYST
-    internal void SuspendDrawing()
-    {
-        ClearMacHover();
-        ClearRefillMarks();
-        ClearSelectionBackground();
-        if (_refreshPhase != RefreshPhase.Idle || _refreshMessage != null)
-        {
-            _refreshFeedbackVersion++;
-            _refreshPhase = RefreshPhase.Idle;
-            _refreshMessage = null;
-            Row = null; // Rebind from the live snapshot, including any in-flight job.
-            UpdateDescription();
-        }
-        StopRefreshMotion();
-        if (_gauge.Handler?.PlatformView is UIKit.UIView gauge) gauge.Layer.Contents = null;
-        if (_mistView.Handler?.PlatformView is UIKit.UIView mist) mist.Layer.Contents = null;
-    }
-
-    internal void ResumeDrawing()
-    {
-        _gauge.Invalidate();
-        if (_selected) UpdateSelectionBackground();
-    }
-
-#endif
-    internal void Recycle()
-    {
-        // Invalidate delayed check/fade callbacks before binding a different account.
-        _refreshFeedbackVersion++;
-        _refreshPhase = RefreshPhase.Idle;
-#if MACCATALYST
-        _refreshMessage = null;
-        StopRefreshMotion();
-        ClearMacHover();
-        ClearSelectionBackground();
-        ClearRefillMarks();
-#else
-        ResetWindowsEffects();
-#endif
-        _selected = false;
-        _account = null;
-        _provider = null;
-        _quotas = [];
-        _frame.Meters = [];
-        Row = null;
-        _name.Text = _description = "";
-        foreach (var label in _resets) label.Text = "";
-        foreach (var label in _percentages) label.Text = "";
-        _statusText.Text = _planText.Text = "";
-        _statusText.IsVisible = false;
-        _dueRows = 0;
-        if (_resetAction != null) _resetAction.IsVisible = false;
-        ToolTipProperties.SetText(_hitArea, "");
-        SemanticProperties.SetDescription(_hitArea, "");
     }
 }

@@ -1,5 +1,6 @@
 #if DOCUMENTATION_PREVIEW
 using AIUsageMonitor.Services;
+using AIUsageMonitor.Localization;
 
 namespace AIUsageMonitor.Views;
 
@@ -14,6 +15,20 @@ public partial class WorkspaceHomeView
             ? (AiProvider.Codex, id) : (AiProvider.Antigravity, "atlas"));
     }
 #if WINDOWS
+    internal void CheckPreviewVisibility(bool hidden)
+    {
+        if (_windowHidden != hidden || _resetCueTimer.IsRunning == hidden)
+            throw new InvalidOperationException($"Unexpected workspace visibility or reset timer (hidden={hidden}).");
+        if (hidden)
+        {
+            if (_clock?.IsRunning == true || _searchTimer.IsRunning)
+                throw new InvalidOperationException("A minimized or hidden workspace kept an active timer.");
+            foreach (var tile in _tiles.Values) tile.CheckPreviewMotion(paused: true);
+        }
+        else if (CardMotion.Enabled && _clock?.IsRunning != true)
+            throw new InvalidOperationException("Visible preview gauges did not resume.");
+    }
+
     // --capture --ko --default --check-cards --perf uses only the isolated fixture.
     internal async Task MeasurePreviewAsync(MainPage page)
     {
@@ -197,6 +212,33 @@ public partial class WorkspaceHomeView
             throw new InvalidOperationException("API identity or privacy change lost.");
     }
 
+    // A cached workspace must suspend timers on navigation and keep its drawer
+    // when reattached. Repeating the cycle also exercises observer registration.
+    internal async Task CheckTabReturnAsync(MainPage page)
+    {
+        var expected = _selected;
+        var dock = DetailDock.Bounds;
+        var toolbar = ToolbarButtons.Bounds;
+        var clock = _clock;
+        if (expected is null || !DetailDock.IsVisible || !_resetCueTimer.IsRunning)
+            throw new InvalidOperationException("Workspace was not active before navigation.");
+
+        foreach (string tab in new[] { "Settings", "About" })
+        {
+            page.CurrentTab = tab;
+            await Task.Delay(450);
+            if (_resetCueTimer.IsRunning || _searchTimer.IsRunning || _clock?.IsRunning == true)
+                throw new InvalidOperationException($"Workspace timers remained active in {tab}.");
+
+            page.CurrentTab = "Workspace";
+            await Task.Delay(550);
+            if (!IsLoaded || !_resetCueTimer.IsRunning || !ReferenceEquals(clock, _clock) ||
+                _selected != expected || _presentedAccount != expected || !DetailDock.IsVisible ||
+                DetailDock.Bounds != dock || ToolbarButtons.Bounds != toolbar || _tiles.Count == 0)
+                throw new InvalidOperationException($"Workspace did not resume correctly from {tab}.");
+        }
+    }
+
     internal async Task CheckPreviewCardsAsync(Microsoft.UI.Xaml.FrameworkElement root)
     {
         if (!_tiles.TryGetValue((AiProvider.Antigravity, "atlas"), out var tile))
@@ -207,10 +249,16 @@ public partial class WorkspaceHomeView
             foreach (var card in _tiles.Values)
                 card.CheckPlanBounds();
         CheckReadoutSchedule();
+        CheckSlideOrder();
         if (Environment.GetCommandLineArgs().Contains("--check-glow"))
             await tile.CaptureGlowAsync();
+        tile.SetPreviewHover(true, pressed: true);
+        tile.StartPreviewFill();
         SetWindowHidden(true);
         if (_resetCueTimer.IsRunning || _clock?.IsRunning == true) throw new InvalidOperationException("Hidden timer still running.");
+        tile.CheckPreviewMotion(paused: true);
+        tile.StartPreviewFill();
+        tile.CheckPreviewMotion(paused: true);
         SetWindowHidden(false);
         if (!_resetCueTimer.IsRunning) throw new InvalidOperationException("Visible timer not resumed.");
         await CheckAnimationTickerAsync();
@@ -232,15 +280,20 @@ public partial class WorkspaceHomeView
         await Task.Delay(220);
         await DocumentationPreview.CaptureAsync(root, "Hover");
         tile.SetPreviewHover(false);
-        tile.UpdateRefreshState(true, false, false);
         try
         {
-            foreach (bool enabled in new[] { false, true, false, true })
+            foreach (bool running in new[] { false, true })
             {
-                CardMotion.PreviewMotion = enabled;
+                CardMotion.PreviewMotion = true;
                 ApplyMotionPreference();
-                if (_clock?.IsRunning != enabled)
-                    throw new InvalidOperationException("Motion toggle left the gauge clock in the wrong state.");
+                tile.UpdateRefreshState(running, !running, false);
+                await Task.Delay(120);
+                CardMotion.PreviewMotion = false;
+                ApplyMotionPreference();
+                tile.StartPreviewFill();
+                tile.CheckPreviewMotion(paused: false);
+                if (_clock?.IsRunning == true)
+                    throw new InvalidOperationException("Reduced motion left the clock active.");
             }
         }
         finally
@@ -281,6 +334,26 @@ public partial class WorkspaceHomeView
         RefreshFilters();
         await Task.Delay(450);
         await DocumentationPreview.CaptureAsync(root, "Ungrouped");
+        _sortIndex = 1;
+        RefreshFilters(save: false);
+        CheckSlideOrder();
+        // Exercise every adjacent pair in both directions, including subscription/API boundaries.
+        foreach (bool grouped in new[] { true, false })
+        {
+            _groupByProvider = grouped;
+            for (_sortIndex = 0; _sortIndex < _sortButtons.Count; ++_sortIndex)
+            {
+                RefreshFilters(save: false);
+                var ordered = _sections.SelectMany(section => section.Keys).ToArray();
+                if (ordered.Length < 2 || ordered.Length != _displayOrder.Length)
+                    throw new InvalidOperationException("Missing cards in the navigation order.");
+                for (int i = 1; i < ordered.Length; i++)
+                    if (SlideDirection(ordered[i - 1], ordered[i]) != 1 || SlideDirection(ordered[i], ordered[i - 1]) != -1)
+                        throw new InvalidOperationException("Drawer direction did not follow adjacent cards.");
+            }
+        }
+        _sortIndex = 0;
+        RefreshFilters(save: false);
         OnViewOptionsClicked(ViewOptionsButton, EventArgs.Empty);
         await Task.Delay(300);
         var popup = ViewOptionsPopup.Bounds;
@@ -312,7 +385,168 @@ public partial class WorkspaceHomeView
         {
             await SelectAccountAsync((provider, id));
             await Task.Delay(650);
+#if WINDOWS_PROJECTS
+            if (Environment.GetCommandLineArgs().Contains("--check-projects"))
+            {
+                bool agy = provider == AiProvider.Antigravity;
+                if (OpenAgentTerminal.IsVisible != agy || AgyConnect.IsVisible ||
+                    agy && OpenAgentTerminal.Width <= 0 || toolbar != ToolbarBounds())
+                    throw new InvalidOperationException("Unexpected initial terminal actions.");
+                if (agy)
+                {
+                    var stable = (OpenAgentTerminal.Bounds, RefreshSelectedAccount.Bounds, DeleteSelectedAccount.Bounds, DetailDock.Bounds);
+                    void ShowAgy(bool linked, bool repair) =>
+                        UpdateOverview(DocumentationPreview.Accounts.Select(row =>
+                            row.Provider == provider && row.Id == id
+                                ? row with { AgyLinked = linked, AgyNeedsRelink = repair } : row).ToArray(), false);
+
+                    foreach (var (linked, repair) in new[] { (false, false), (true, false), (true, true), (true, false) })
+                    {
+                        ShowAgy(linked, repair);
+                        await Task.Delay(220);
+                        var slot = repair ? AgyConnect.Bounds : OpenAgentTerminal.Bounds;
+                        if (AgyConnect.IsVisible != repair || OpenAgentTerminal.IsVisible == repair ||
+                            stable != (slot, RefreshSelectedAccount.Bounds, DeleteSelectedAccount.Bounds, DetailDock.Bounds) ||
+                            toolbar != ToolbarBounds())
+                            throw new InvalidOperationException($"Unexpected agy action layout ({linked}, {repair}).");
+                        if (repair) await DocumentationPreview.CaptureAsync(root, "Agy-Repair");
+                        OpenCardMenu((provider, id), new Point(WorkspaceViewport.Width - 1, WorkspaceViewport.Height - 1));
+                        await Task.Delay(250);
+                        if (!CardMenuAgy.IsVisible || CardMenuAgy.Height < 28 || CardMenuTerminal.IsEnabled == repair ||
+                            CardMenuAgy.Text != LocalizationManager.Text(linked ? "workspace.agy_relink" : "workspace.agy_link") ||
+                            CardMenu.Bounds.Right > WorkspaceViewport.Width || CardMenu.Bounds.Bottom > WorkspaceViewport.Height)
+                            throw new InvalidOperationException($"Unexpected agy context menu ({linked}, {repair}).");
+                        if (repair)
+                        {
+                            var before = CardMenu.Bounds;
+                            ShowAgy(true, false);
+                            await Task.Delay(200);
+                            if (!CardMenuTerminal.IsEnabled || !CardMenuOverlay.IsVisible || CardMenu.Bounds != before)
+                                throw new InvalidOperationException("Reconnecting while the menu was open moved it or left Run disabled.");
+                        }
+                        DismissCardMenu(restoreFocus: false);
+                        await Task.Delay(200);
+                    }
+                    UpdateOverview(DocumentationPreview.Accounts, false);
+                }
+                else
+                {
+                    OpenCardMenu((provider, id), new Point(10, 10));
+                    if (CardMenuAgy.IsVisible || CardMenuTerminal.IsVisible)
+                        throw new InvalidOperationException("API card inherited terminal actions.");
+                    DismissCardMenu(restoreFocus: false);
+                    await Task.Delay(200);
+                }
+            }
+#endif
             await DocumentationPreview.CaptureAsync(root, $"{provider}-Detail");
+        }
+        await CheckDetailFeedbackAsync(root);
+    }
+
+    private void CheckSlideOrder()
+    {
+        var sable = (AiProvider.Antigravity, "sable");
+        var prism = (AiProvider.GeminiApi, "prism");
+        var cedar = (AiProvider.Codex, "cedar");
+        // Alphabetic order is Cedar, Prism, Sable. Sections place API keys after subscriptions.
+        int expected = _groupByProvider ? 1 : -1;
+        if (SlideDirection(sable, prism) != expected || SlideDirection(prism, cedar) != expected ||
+            SlideDirection(cedar, sable) != -expected)
+            throw new InvalidOperationException("Drawer direction ignored the visual order of grouped or sorted cards.");
+    }
+
+    private async Task CheckDetailFeedbackAsync(Microsoft.UI.Xaml.FrameworkElement root)
+    {
+        var google = (AiProvider.Antigravity, "atlas");
+        var api = (AiProvider.GeminiApi, "prism");
+        var previousMotion = CardMotion.PreviewMotion;
+        try
+        {
+            CardMotion.PreviewMotion = true;
+            ApplyMotionPreference();
+            await SelectAccountAsync(google);
+            await Task.Delay(700);
+            DismissPopupsOutside((Microsoft.UI.Xaml.UIElement)RefreshAllButton.Handler!.PlatformView!);
+            if (!DetailOpen || !AntigravityDetailsScroll.IsVisible || AntigravityDetailsRows.Children.Count != 6 ||
+                DetailName.Text != EditAlias.Text || _scrambledName != null ||
+                !EditAlias.IsVisible || EditAlias.TextColor != AppPalette.Get("TextPrimary"))
+                throw new InvalidOperationException("Missing family, quota, credit note or settled name.");
+
+            (Rect, Rect, Rect) Layout() => (ToolbarButtons.Bounds, DetailDock.Bounds, RefreshSelectedAccount.Bounds);
+            var expected = Layout();
+            var overflow = AntigravityDetailsScroll.ContentSize.Height - AntigravityDetailsScroll.Height;
+            if (overflow > 2)
+            {
+                await AntigravityDetailsScroll.ScrollToAsync(0, overflow, false);
+                await Task.Delay(160);
+                RenderDetail();
+                await Task.Delay(160);
+                if (AntigravityDetailsScroll.ScrollY < 1)
+                    throw new InvalidOperationException("Same-account redraw lost quota scroll position.");
+                await SelectAccountAsync((AiProvider.Antigravity, "sable"));
+                await Task.Delay(620);
+                if (AntigravityDetailsScroll.ScrollY > 1 || expected != Layout())
+                    throw new InvalidOperationException("Account switch retained the prior scroll or moved the drawer.");
+                await SelectAccountAsync(google);
+                await Task.Delay(620);
+            }
+            foreach (bool running in new[] { false, true })
+            {
+                UpdateAccountRefreshState(google.Item1, google.Item2, running, !running, false, false);
+                await Task.Delay(290);
+                if (!DetailContent.InputTransparent || expected != Layout())
+                    throw new InvalidOperationException("Refresh moved the drawer or left the old content interactive.");
+                await DocumentationPreview.CaptureAsync(root, running ? "Detail-Refreshing" : "Detail-Queued");
+            }
+            UpdateAccountRefreshState(google.Item1, google.Item2, false, false, false, false);
+            await Task.Delay(70);
+            CardMotion.PreviewMotion = false;
+            ApplyMotionPreference();
+            if (_detailPaint is not { HasPreviewMotion: false } || _clock?.IsRunning == true)
+                throw new InvalidOperationException("Reduced motion left the drawer checkmark or gauges animating.");
+            await Task.Delay(880);
+            CardMotion.PreviewMotion = true;
+            ApplyMotionPreference();
+            if (DetailContent.InputTransparent || expected != Layout())
+                throw new InvalidOperationException("Drawer did not recover after refresh.");
+
+            // A completion, close or menu dismissal may arrive after the next selection.
+            UpdateAccountRefreshState(google.Item1, google.Item2, true, false, false, false);
+            await SelectAccountAsync(api);
+            UpdateAccountRefreshState(google.Item1, google.Item2, false, false, true, false);
+            if (DetailContent.InputTransparent || AntigravityDetailsScroll.IsVisible)
+                throw new InvalidOperationException("A previous account masked the selection.");
+            int reversals = WindowsWorkspaceMotion.Reversals;
+            var closing = CloseDetailsAsync(restoreFocus: false);
+            await SelectAccountAsync(google);
+            await closing.WaitAsync(TimeSpan.FromSeconds(3));
+            OpenCardMenu(google, new Point(10, 10));
+            DismissCardMenu(restoreFocus: false);
+            OpenCardMenu(api, new Point(20, 20));
+            await Task.Delay(250);
+            if (WindowsWorkspaceMotion.Reversals <= reversals || !DetailOpen ||
+                _presentedAccount != google || !CardMenuOverlay.IsVisible ||
+                CardMenuOverlay.InputTransparent || _cardMenuAccount != api)
+                throw new InvalidOperationException("An obsolete close hid a reopened control.");
+            DismissCardMenu(restoreFocus: false);
+            await Task.Delay(220);
+            var fading = CloseDetailsAsync(restoreFocus: false);
+            UpdateOverview(DocumentationPreview.Accounts, true);
+            if (DetailDock.IsVisible) throw new InvalidOperationException("Anonymous mode left the drawer visible.");
+            await fading.WaitAsync(TimeSpan.FromSeconds(3));
+            UpdateOverview(DocumentationPreview.Accounts, false);
+            CardMotion.PreviewMotion = false;
+            ApplyMotionPreference();
+            await SelectAccountAsync(api);
+            if (CardMenuOverlay.IsVisible || _scrambledName != null || DetailContent.InputTransparent ||
+                WindowsWorkspaceMotion.Failed || !WindowsWorkspaceMotion.Played)
+                throw new InvalidOperationException("Unexpected native transition or reduced motion state.");
+        }
+        finally
+        {
+            CardMotion.PreviewMotion = previousMotion;
+            ApplyMotionPreference();
         }
     }
 #endif

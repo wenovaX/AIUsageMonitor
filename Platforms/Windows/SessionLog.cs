@@ -7,9 +7,10 @@ internal enum SessionEvent
 {
     Started, WindowReady, RefreshManual, RefreshScheduled, RefreshFinished,
     NetworkWatcherUnavailable, NetworkOffline, NetworkRestored, RefreshPartial, RefreshDeferred, RefreshFailed,
-    RefreshAuthFailed, RefreshTimeout, RefreshTransportFailed, RefreshSlow,
+    RefreshAuthFailed, RefreshTimeout, RefreshTransportFailed, AgyQuotaCached, AgyTiming, RefreshSlow,
     TrayExit, WindowExit, SystemSessionEnding, WindowDestroyed, ProcessExit,
-    CloseFailed, ShutdownFailed, WinUiUnhandled, RuntimeUnhandled, StartupFailed
+    CloseFailed, ShutdownFailed, WinUiUnhandled, RuntimeUnhandled, StartupFailed,
+    UiCallbackFailed, UnobservedTask
 }
 
 // No free-form fields. In particular, never serialize exception text, paths,
@@ -38,6 +39,8 @@ internal static class SessionLog
                     { AutoFlush = true };
                 AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                     Record(SessionEvent.RuntimeUnhandled, e.ExceptionObject as Exception);
+                TaskScheduler.UnobservedTaskException += (_, e) =>
+                    Record(SessionEvent.UnobservedTask, e.Exception.GetBaseException());
                 AppDomain.CurrentDomain.ProcessExit += (_, _) => Finish();
                 Record(SessionEvent.Started);
             }
@@ -75,8 +78,18 @@ internal static class SessionLog
 
     private static string FinalPath(string path, string state) => path[..^".active.log".Length] + $".{state}.log";
 
+    // The original selection includes skipped accounts. Busy terminals are
+    // a subset of those skips, while a failed attempt still has a result.
+    internal static void RecordRefreshBatch(int total, ReadOnlySpan<bool> results, int busy)
+    {
+        int completed = results.Count(true);
+        Record(completed == total ? SessionEvent.RefreshFinished : SessionEvent.RefreshPartial,
+            total: total, completed: completed, skipped: total - results.Length, busy: busy);
+    }
+
     internal static void Record(SessionEvent kind, Exception? error = null,
-        AiProvider? provider = null, long elapsedMs = 0, int total = 0, int completed = 0)
+        AiProvider? provider = null, long elapsedMs = 0, int total = 0, int completed = 0,
+        UiOperation? operation = null, AntigravityTiming? timing = null, int skipped = 0, int busy = 0)
     {
         lock (Gate)
         {
@@ -85,7 +98,8 @@ internal static class SessionLog
                 if (_writer == null) return;
                 if (kind is SessionEvent.WinUiUnhandled or SessionEvent.RuntimeUnhandled or SessionEvent.StartupFailed)
                     _fault = true;
-                if (kind is >= SessionEvent.RefreshManual and <= SessionEvent.RefreshSlow &&
+                if (kind is (>= SessionEvent.RefreshManual and <= SessionEvent.RefreshSlow
+                    or SessionEvent.UiCallbackFailed or SessionEvent.UnobservedTask) &&
                     _writer.BaseStream.Position >= MaxRoutineBytes) return;
 
                 string extra = kind switch
@@ -95,7 +109,15 @@ internal static class SessionLog
                     _ => ""
                 };
                 if (provider.HasValue) extra += $" provider={provider} ms={elapsedMs}";
-                if (total > 0) extra += $" completed={completed}/{total}";
+                if (operation.HasValue) extra += $" operation={operation}";
+                if (total > 0) extra += $" completed={completed}/{total} skipped={skipped} busy={busy}";
+                if (kind == SessionEvent.AgyTiming && timing != null)
+                {
+                    extra += FormattableString.Invariant($" attempt={timing.Attempt} ok={(timing.Completed ? 1 : 0)} totalMs={timing.TotalMs}");
+                    extra += FormattableString.Invariant($" authMs={timing[AgyStage.Auth]} contextMs={timing[AgyStage.Context]} creditsMs={timing[AgyStage.Credits]} modelsMs={timing[AgyStage.Models]}");
+                    extra += FormattableString.Invariant($" profileMs={timing[AgyStage.Profile]} cliMs={timing[AgyStage.Cli]} usageMs={timing[AgyStage.Usage]} applyMs={timing[AgyStage.Apply]}");
+                    extra += $" auth={timing.Auth} context={timing.Context} models={timing.Models} credits={timing.Credits} cli={timing.Cli}";
+                }
                 if (error != null)
                     extra += $" hr={error.HResult:X8}" + AppFrames(error);
                 _writer.WriteLine(FormattableString.Invariant($"{DateTime.UtcNow:O} {kind}{extra}"));

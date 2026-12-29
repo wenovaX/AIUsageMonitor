@@ -12,11 +12,9 @@ public partial class MainPage
     private Button? _accountMenuButton;
     private bool _workspaceUpdatePending;
 
-    private bool CanRenderWorkspace =>
-#if MACCATALYST
-        !_menuOnly &&
-#endif
-        !_refresh.Stopping && CurrentTab == "Workspace";
+    private bool IsMenuOnly => _pagePlatform.IsMenuOnly;
+
+    private bool CanRenderWorkspace => !IsMenuOnly && !_refresh.Stopping && CurrentTab == "Workspace";
 
     internal void OnAccountMenuClicked(object? sender, EventArgs e)
     {
@@ -45,10 +43,42 @@ public partial class MainPage
         AddAccountMenuItem.Focus();
     }
 
-    internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId) =>
-        _directory.Find(provider, accountId) is { } account
-            ? _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, reuseServer: OperatingSystem.IsMacCatalyst())
-            : Task.CompletedTask;
+    internal async Task<bool> SaveWorkspaceAliasAsync(ProviderAccount snapshot, string alias)
+    {
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null || !CanRenderWorkspace || IsAnonymousMode ||
+            _directory.Find(snapshot.Provider, snapshot.Id) is not { } account) return false;
+
+        // Keep removal, storage changes and shutdown behind the same write boundary.
+        var save = request.RunAsync(async () =>
+        {
+            request.Check(snapshot.Provider, account);
+            await _workspaceHomeViewModel.SaveAliasAsync(snapshot, alias);
+            return new(account);
+        }, "workspace.alias_save_failed");
+        var result = await WithFeedbackAsync(save, "progress.updating");
+        return ReferenceEquals(result?.Account, account);
+    }
+
+    // Use the normal queue and busy checks. A CLI recheck must never refresh unrelated providers.
+    internal Task RefreshAntigravityAsync() =>
+        _refresh.IsOffline ? Task.CompletedTask : _refresh.RefreshAllAsync(RefreshPriority.Manual, AiProvider.Antigravity);
+
+    internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId)
+    {
+        if (_directory.Find(provider, accountId) is not { } account) return Task.CompletedTask;
+        bool reuseServer = OperatingSystem.IsMacCatalyst();
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        var visit = TabContentHost.Visit;
+        return _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, reuseServer: reuseServer,
+            feedback: task => WithFeedbackAsync(task, "progress.accounts"),
+            showBusy: () => visit == TabContentHost.Visit && !IsMenuOnly
+                ? ShowOperationErrorAsync(new(ErrorKey: TerminalBusyException.MessageKey), provider.Label())
+                : Task.CompletedTask);
+#else
+        return _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, reuseServer: reuseServer);
+#endif
+    }
 
     internal async Task CopyApiProjectKeyAsync(AiProvider provider, string accountId)
     {
@@ -100,11 +130,34 @@ public partial class MainPage
                 label += $"\n{snapshot.Email}";
         }
         var title = LocalizationManager.Text("account.remove.confirm_title");
-        if (!await DisplayAlertAsync(title,
-            LocalizationManager.Format("account.remove.confirm_message", snapshot.Descriptor.Label, label),
-            LocalizationManager.Text("common.yes"), LocalizationManager.Text("common.no"))) return;
+        var message = LocalizationManager.Format("account.remove.confirm_message", snapshot.Descriptor.Label, label);
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+        var profile = TerminalProtection.Profile.Capture(account);
+        var visit = TabContentHost.Visit;
+        var anonymous = IsAnonymousMode;
+        if (profile != default)
+        {
+            var (busy, history) = await WithFeedbackAsync(Task.Run(() =>
+            {
+                try { return profile.IsBusy() ? (true, false) : (false, profile.HasHistory()); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+                { return (true, false); }
+            }), "progress.accounts");
+            if (!request.Ready || visit != TabContentHost.Visit || IsMenuOnly || anonymous != IsAnonymousMode ||
+                !ReferenceEquals(_directory.Find(provider, accountId), account) ||
+                profile != TerminalProtection.Profile.Capture(account)) return;
+            if (busy)
+            {
+                await ShowOperationErrorAsync(new(ErrorKey: TerminalBusyException.MessageKey), title);
+                return;
+            }
+            if (history) message += "\n\n" + LocalizationManager.Text("account.remove.cli_history");
+        }
+#endif
+        if (!await DisplayAlertAsync(title, message,
+            LocalizationManager.Text("common.remove_account"), LocalizationManager.Text("common.cancel"))) return;
 
-        var result = await _actions.RemoveAsync(request, provider, account, _workspaceHomeViewModel.RemoveAlias);
+        var result = await _actions.RemoveAsync(request, provider, account, _workspaceHomeViewModel.RemoveAliasAsync);
         if (_refresh.Stopping || result == null) return;
         if (provider == AiProvider.Antigravity) UpdateDisplayIndices();
         if (provider == AiProvider.Codex) UpdateCodexDisplayIndices();
@@ -263,11 +316,11 @@ public partial class MainPage
 
         _workspaceUpdatePending = true;
         // Coalesce simultaneous quota commits, while refresh animation state is applied per card immediately.
-        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), () =>
+        if (!Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), () =>
         {
             _workspaceUpdatePending = false;
-            RenderWorkspaceOverview();
-        });
+            UiCallback.Run(UiOperation.Workspace, this, static page => page.RenderWorkspaceOverview());
+        })) _workspaceUpdatePending = false;
     }
 
     private void RenderWorkspaceOverview()

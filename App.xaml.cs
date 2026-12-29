@@ -20,6 +20,10 @@ namespace AIUsageMonitor
                 notificationSettings.LanguageCode = languageCode;
 #if DOCUMENTATION_PREVIEW
             languageCode = Environment.GetCommandLineArgs().Contains("--ko") ? "ko" : "en";
+            // Keep sample dates in the guide's language, regardless of the capture machine.
+            System.Globalization.CultureInfo.DefaultThreadCurrentCulture =
+                System.Globalization.CultureInfo.CurrentCulture =
+                    System.Globalization.CultureInfo.GetCultureInfo(languageCode == "ko" ? "ko-KR" : "en-US");
             notificationSettings.LanguageCode = languageCode;
             notificationSettings.ThemeCode = Environment.GetCommandLineArgs().Contains("--light") ? "light" : "dark";
 #endif

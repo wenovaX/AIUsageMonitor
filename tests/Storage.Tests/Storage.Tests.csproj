@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);MAC_PERSONAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Services/StorageLocation.cs;../../Services/StorageManager.cs" />
+    <Compile Include="../../Services/StorageTransfer.cs;../../Services/StorageAccounts.cs" />
+    <Compile Include="../../Services/Projects/ProjectFolderPolicy.cs" />
+  </ItemGroup>
+</Project>

@@ -41,6 +41,7 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
     private bool _exclusiveAntigravity;
     private bool _stopped;
     private int _networkGeneration;
+    internal int NetworkGeneration => _networkGeneration;
     internal bool IsOffline { get; private set; }
     internal bool IsPaused(RefreshKey key) =>
         IsOffline && _jobs.TryGetValue(key, out var job) && job.Pending != null;
@@ -66,10 +67,17 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
     // Mac full refreshes arrive grouped by provider. With two slots, start
     // the second agy read about half a cycle later using short Codex reads.
     // Leave enough Codex work to fill the first slot when it finishes early.
-    internal void OrderFullRefresh<T>((AiProvider Provider, T Account)[] batch, RefreshPriority priority)
+    internal void OrderFullRefresh<T>((AiProvider Provider, T Account)[] batch, RefreshPriority priority,
+        Func<T, bool>? hasCliWindow = null)
     {
-        if (!limitAntigravity || priority != RefreshPriority.Manual || _maxConcurrency != 2)
+        if (priority != RefreshPriority.Manual || batch.Length < 2) return;
+        if (!limitAntigravity)
+        {
+            if (hasCliWindow != null && Array.Exists(batch, item => hasCliWindow(item.Account)))
+                OrderWindowsBatch(batch, hasCliWindow);
             return;
+        }
+        if (_maxConcurrency != 2) return;
 
         int firstCodex = Array.FindIndex(batch, item => item.Provider == AiProvider.Codex);
         if (firstCodex < 2)
@@ -85,9 +93,36 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
         }
     }
 
+    private void OrderWindowsBatch<T>((AiProvider Provider, T Account)[] batch, Func<T, bool> hasCliWindow)
+    {
+        // Start long agy reads first. Interleave Codex launches with shorter
+        // Google requests so the final wave isn't all CLI processes.
+        var google = new Queue<(AiProvider Provider, T Account)>();
+        var codex = new Queue<(AiProvider Provider, T Account)>();
+        var other = new List<(AiProvider Provider, T Account)>();
+        int next = 0;
+        foreach (var item in batch)
+        {
+            if (hasCliWindow(item.Account)) batch[next++] = item;
+            else if (item.Provider == AiProvider.Antigravity) google.Enqueue(item);
+            else if (item.Provider == AiProvider.Codex) codex.Enqueue(item);
+            else other.Add(item);
+        }
+        int launches = Math.Max(1, _maxConcurrency - 2);
+        while (codex.Count > 0 || google.Count > 0)
+        {
+            for (int i = 0; i < launches && codex.Count > 0; i++) batch[next++] = codex.Dequeue();
+            if (google.Count > 0) batch[next++] = google.Dequeue();
+        }
+        other.CopyTo(batch, next);
+    }
+
+    internal bool IsExclusive(RefreshKey key) =>
+        _exclusive.ContainsKey(key) || _exclusive.ContainsKey(new(key.Provider, null));
+
     internal Task Enqueue(RefreshRequest request, RefreshPriority priority)
     {
-        if (_stopped || _exclusive.ContainsKey(request.Key) || _exclusive.ContainsKey(new(request.Key.Provider, null)))
+        if (_stopped || IsExclusive(request.Key))
             return Task.FromCanceled(new CancellationToken(canceled: true));
 
         if (_jobs.TryGetValue(request.Key, out var existing))

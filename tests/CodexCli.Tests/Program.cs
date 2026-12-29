@@ -1,12 +1,39 @@
 using System.Text.Json;
 using AIUsageMonitor.Services;
 
+static string? Env(string name) => Environment.GetEnvironmentVariable(name);
+
 // The test executable also serves as the child CLI.
+#if WINDOWS_PROJECTS
+if (args is ["login"] or ["login", "--status"])
+{
+    var home = Directory.GetCurrentDirectory();
+    var user = Env("TEST_AGY_LINK_EMAIL");
+    if (user == null || Env("HOME") != home || Env("USERPROFILE") != home ||
+        Directory.GetParent(home)?.Parent?.FullName != Env("TEST_AGY_LINK_ROOT"))
+        Environment.Exit(2);
+    var file = AntigravityProfiles.TerminalLogin(home);
+    if (args.Length == 1)
+    {
+        Directory.CreateDirectory(file.DirectoryName!);
+        File.WriteAllText(file.FullName, user);
+    }
+    else if (file.Exists) Console.WriteLine($"Signed in as {File.ReadAllText(file.FullName)} (Google OAuth).");
+    else Environment.Exit(1);
+    return;
+}
+#endif
 if (args.Length > 0)
 {
-    var home = Environment.GetEnvironmentVariable("CODEX_HOME");
-    if (home != Directory.GetCurrentDirectory() || home != Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME")
-        || !args.Contains("cli_auth_credentials_store=file") || Environment.GetEnvironmentVariable("OPENAI_API_KEY") != null)
+    if (args is not (["login" or "logout", "-c", "cli_auth_credentials_store=file"] or
+        ["app-server", "--listen", "stdio://", "-c", "cli_auth_credentials_store=file"]))
+        Environment.Exit(3);
+    var home = Directory.GetCurrentDirectory();
+    var temp = Path.Combine(home, "tmp");
+    if (Path.GetDirectoryName(home) != Env("TEST_CODEX_PROFILES") ||
+        Env("CODEX_HOME") != home || Env("CODEX_SQLITE_HOME") != home ||
+        Env("TEMP") != temp || Env("TMP") != temp || Env("TMPDIR") != temp || !Directory.Exists(temp) ||
+        Env("OPENAI_API_KEY") != null || Env("CODEX_API_KEY") != null || Env("CODEX_ACCESS_TOKEN") != null)
         Environment.Exit(2);
     if (args[0] is "login" or "logout")
     {
@@ -19,10 +46,16 @@ if (args.Length > 0)
             }
             Environment.Exit(1);
         }
+        if (args[0] == "login")
+        {
+            File.WriteAllText("identity", Env("TEST_CODEX_EMAIL") ?? "test@example.invalid");
+#if MAC_PERSONAL
+            File.WriteAllText("auth.json", "verified-fixture");
+#endif
+        }
         File.WriteAllText("state", args[0]);
         return;
     }
-    if (args[0] != "app-server") Environment.Exit(3);
     File.AppendAllText("starts", Environment.ProcessId + Environment.NewLine);
     while (Console.ReadLine() is { } line)
     {
@@ -34,7 +67,7 @@ if (args.Length > 0)
         object result = request.GetProperty("method").GetString() switch
         {
             "initialize" => new { },
-            "account/read" when state == "login" => new { account = new { type = "chatgpt", email = "test@example.invalid", planType = "plus" } },
+            "account/read" when state == "login" => new { account = new { type = "chatgpt", email = File.ReadAllText("identity"), planType = "plus" } },
             "account/read" => new { account = (object?)null },
             "account/rateLimits/read" => new { rateLimits = new {
                 primary = new { usedPercent = 27, windowDurationMins = 300, resetsAt = 1900000000 },
@@ -48,13 +81,29 @@ if (args.Length > 0)
 
 var root = AppDataPaths.DataDirectory;
 var cli = new CodexCliService(Environment.ProcessPath!);
+string[] inherited = ["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+var original = inherited.Concat(["TEST_CODEX_PROFILES", "TEST_CODEX_EMAIL"]).ToDictionary(key => key, Env);
 try
 {
-    Environment.SetEnvironmentVariable("OPENAI_API_KEY", "test-only");
+    CliPlatformTests.Run(root);
+    await ProjectCatalogTests.RunAsync();
+#if MAC_PERSONAL
+    await ProjectMigrationTests.RunAsync();
+#endif
+    foreach (var key in inherited) Environment.SetEnvironmentVariable(key, "test-parent");
+    Environment.SetEnvironmentVariable("TEST_CODEX_PROFILES", Path.Combine(root, "codex-profiles"));
+    Environment.SetEnvironmentVariable("TEST_CODEX_EMAIL", null);
+    var parent = inherited.Concat(["TEMP", "TMP", "TMPDIR"]).ToDictionary(key => key, Env);
+    var workingDirectory = Directory.GetCurrentDirectory();
     var first = Guid.NewGuid();
     var second = Guid.NewGuid();
     var identity = await cli.LoginAsync(first, default);
-    await cli.LoginAsync(second, default);
+    const string secondEmail = "other@example.invalid";
+    Environment.SetEnvironmentVariable("TEST_CODEX_EMAIL", secondEmail);
+    var secondIdentity = await cli.LoginAsync(second, default);
+    Environment.SetEnvironmentVariable("TEST_CODEX_EMAIL", null);
+    if (identity.Email != "test@example.invalid" || secondIdentity.Email != secondEmail)
+        throw new Exception("Login identities crossed profiles");
     var failure = Path.Combine(LocalAppData.ProfileDirectory(first), "callback-error");
     File.WriteAllText(failure, "saved");
     if (await cli.LoginAsync(first, default) != identity) throw new Exception("Did not recover saved login");
@@ -64,6 +113,35 @@ try
     File.Delete(failure);
     string authPath = Path.Combine(LocalAppData.ProfileDirectory(first), "auth.json");
     File.WriteAllText(authPath, "original");
+    if (!OperatingSystem.IsWindows())
+    {
+        var redirected = Guid.NewGuid();
+        var link = LocalAppData.ProfileDirectory(redirected);
+        var victim = LocalAppData.ProfileDirectory(second);
+        Directory.CreateSymbolicLink(link, victim);
+        try
+        {
+            await cli.ReadUsageAsync(redirected, secondEmail);
+            throw new Exception("Allowed a redirected Codex home");
+        }
+        catch (IOException) { }
+        finally { Directory.Delete(link); }
+
+        File.Move(authPath, authPath + ".original");
+        File.CreateSymbolicLink(authPath, Path.Combine(victim, "identity"));
+        try
+        {
+            await cli.ReadUsageAsync(first, identity.Email);
+            throw new Exception("Allowed redirected Codex credentials");
+        }
+        catch (IOException) { }
+        finally
+        {
+            File.Delete(authPath);
+            File.Move(authPath + ".original", authPath);
+        }
+        Console.WriteLine("PASS redirected Codex profile and credential rejection");
+    }
     var profiles = Path.GetDirectoryName(LocalAppData.ProfileDirectory(first))!;
     int originalCount = Directory.GetDirectories(profiles).Length;
     try
@@ -133,7 +211,7 @@ try
     await CodexUsageTests.RunAsync(cli, first, identity.Email);
     string Starts(Guid key) => Path.Combine(LocalAppData.ProfileDirectory(key), "starts");
     int Count(Guid key) => File.ReadAllLines(Starts(key)).Length;
-    Task Read(Guid key) => cli.ReadUsageAsync(key, identity.Email, reuseServer: true);
+    Task Read(Guid key) => cli.ReadUsageAsync(key, key == second ? secondEmail : identity.Email, reuseServer: true);
     bool Alive(Guid key)
     {
         try
@@ -177,7 +255,7 @@ try
     if (Alive(first)) throw new Exception("Logout left running server");
     try { await cli.ReadUsageAsync(first, identity.Email); throw new Exception("Accepted signed-out account"); }
     catch (CodexCliAuthenticationException) { }
-    await cli.ReadUsageAsync(second, identity.Email);
+    await cli.ReadUsageAsync(second, secondEmail);
     File.WriteAllText(Path.Combine(root, "codex-profiles", first.ToString("N"), "state"), "hang");
     using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
     try { await cli.ReadUsageAsync(first, identity.Email, cancel.Token); throw new Exception("Ignored cancellation"); }
@@ -193,14 +271,20 @@ try
     if (!cached.HasExited) throw new Exception("Profile removed before process exit");
     if (Directory.Exists(LocalAppData.ProfileDirectory(first)) || !Directory.Exists(neighbor))
         throw new Exception("Incorrect profile cleanup");
-    await cli.ReadUsageAsync(second, identity.Email);
+    await cli.ReadUsageAsync(second, secondEmail);
+    if (Directory.GetCurrentDirectory() != workingDirectory || parent.Any(pair => Env(pair.Key) != pair.Value))
+        throw new Exception("CLI launch mutated the parent environment");
+    Console.WriteLine("PASS Codex login, app-server and logout arguments, profile environment and parent isolation");
     await ResetTestDataAsync();
     if (Directory.Exists(root)) throw new Exception("Reset left data behind");
     await AccountActionTests.RunAsync(cli);
+    await ResetTestDataAsync();
+    await AccountFileTests.RunAsync();
     Console.WriteLine("PASS cleanup, reset, login, usage, identity, logout, isolation, cancellation and retry");
 }
 finally
 {
+    foreach (var (key, value) in original) Environment.SetEnvironmentVariable(key, value);
     await cli.SetReuseEnabledAsync(false);
     await ResetTestDataAsync();
 }
@@ -223,7 +307,7 @@ namespace AIUsageMonitor.Services
     internal static class FileSystem { internal static string AppDataDirectory => AppContext.BaseDirectory; }
     internal static class AppDataPaths
     {
-        internal static string UserDataDirectory { get; } = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+        internal static string UserDataDirectory { get; } = Path.Combine(AppContext.BaseDirectory, $"test &'$; {Guid.NewGuid():N}");
         internal static string DataDirectory => Path.Combine(UserDataDirectory, "data");
         internal static string GetDataFilePath(string file, string? previous = null) => Path.Combine(DataDirectory, file);
     }

@@ -39,6 +39,7 @@ internal sealed class WorkspaceHomeViewModel
     internal void SaveViewOptions() =>
         _options?.Save(new(ProviderFilter, AttentionOnly, PaidOnly, GroupByProvider, SortIndex));
 
+    internal bool ViewSaveSucceeded => _options?.SaveSucceeded ?? true;
     internal Task PendingViewSave => _options?.PendingSave ?? Task.CompletedTask;
 
     internal IReadOnlyList<ProviderAccount> Accounts => _accounts;
@@ -49,6 +50,7 @@ internal sealed class WorkspaceHomeViewModel
     internal bool GroupByProvider { get; set; } = true;
     internal int SortIndex { get; set; }
     internal DateTimeOffset NextSortAt { get; private set; } = DateTimeOffset.MaxValue;
+    internal DateTimeOffset NextCacheExpiry { get; private set; } = DateTimeOffset.MaxValue;
     internal int DefaultSortIndex => GroupByProvider ? 1 : 0;
     internal int EffectiveSortIndex => SortIndex == 0 ? DefaultSortIndex : SortIndex;
 
@@ -64,9 +66,11 @@ internal sealed class WorkspaceHomeViewModel
             _rowCache = new WorkspaceOverviewRow?[accounts.Count];
         }
         _positions.Clear();
+        NextCacheExpiry = DateTimeOffset.MaxValue;
         for (int i = 0; i < accounts.Count; i++)
         {
             var account = accounts[i];
+            if (account.CacheExpiresAt < NextCacheExpiry) NextCacheExpiry = account.CacheExpiresAt;
             if (privacyChanged || !ReferenceEquals(_accounts[i], account)) _rowCache[i] = null;
             _accounts[i] = account;
             _positions[(account.Provider, account.Id)] = i;
@@ -100,15 +104,15 @@ internal sealed class WorkspaceHomeViewModel
 
     internal string? ReadAlias(ProviderAccount account) => _aliases.Read(account);
 
-    internal void RemoveAlias(AiProvider provider, string id)
+    internal async Task RemoveAliasAsync(AiProvider provider, string id)
     {
-        _aliases.Remove(provider, id);
+        await _aliases.RemoveAsync(provider, id);
         InvalidateAlias(provider, id);
     }
 
-    internal void SaveAlias(ProviderAccount account, string alias)
+    internal async Task SaveAliasAsync(ProviderAccount account, string alias)
     {
-        _aliases.Save(account, alias);
+        await _aliases.SaveAsync(account, alias);
         InvalidateAlias(account.Provider, account.Id);
     }
 

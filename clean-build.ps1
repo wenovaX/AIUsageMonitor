@@ -11,7 +11,7 @@ $paths = [System.Collections.Generic.List[string]]::new()
 
 if ($IsMacOS -and $Target -in @('Cache', 'All')) {
     $preview = if ($WhatIfPreference) { @('--dry-run') } else { @() }
-    if ($WhatIfPreference -or $PSCmdlet.ShouldProcess((Join-Path $buildRoot 'temp'), 'Remove Mac build cache')) {
+    if ($WhatIfPreference -or $PSCmdlet.ShouldProcess($buildRoot, 'Remove Mac build cache and generated Release files beside the app')) {
         & python3 (Join-Path $root 'clean-build-mac.py') @preview
         if ($LASTEXITCODE -ne 0) { throw 'Mac cache cleanup failed.' }
     }

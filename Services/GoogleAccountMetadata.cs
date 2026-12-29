@@ -24,13 +24,11 @@ internal readonly record struct GoogleAccountMetadata(string? Access, string? Re
             result = new(access, tokens?.refresh_token, null, null);
             var context = await api.FetchProjectContextAsync(access, ct);
             result = result with { Plan = context.tier, Credits = context.credits };
-            if (!result.Credits.HasValue)
-                result = result with { Credits = await api.FetchCreditsAsync(access, ct) };
         }
         catch (Exception ex) when (!token.IsCancellationRequested &&
             ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
         {
-            // A slow optional request must not discard an already verified plan.
+            // Keep any refreshed credentials if the optional context read times out.
             Log.Info("Antigravity metadata unavailable");
         }
         token.ThrowIfCancellationRequested();

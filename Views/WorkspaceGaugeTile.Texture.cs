@@ -179,6 +179,7 @@ internal sealed partial class WorkspaceGaugeTile
             Fade((step * 7 + 10 - Field[i].Distance) / 18);
 
 #if WINDOWS
+        internal const int StepCount = Steps;
         private static readonly byte[] Pixels = new byte[HoverMist.Width * HoverMist.Height * 4];
 
         internal static byte[] Render(double progress, Color outer, Color? inner, Color? neutral)

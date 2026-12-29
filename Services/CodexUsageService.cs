@@ -5,7 +5,8 @@ using static AIUsageMonitor.Services.CodexApiService;
 namespace AIUsageMonitor.Services;
 
 internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api,
-    OpenAIAuthService auth, TokenStorageService tokens, CodexAccountManagerService accounts)
+    OpenAIAuthService auth, TokenStorageService tokens, CodexAccountManagerService accounts,
+    AccountManagerService google)
 {
     // RefreshCoordinator runs on the UI thread. Resume on its context before
     // publishing the result to the observable account or touching the collection.
@@ -18,7 +19,13 @@ internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api
             throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
 
         var usage = profile is { } id
-            ? await cli.ReadUsageAsync(id, email, token, reuseServer)
+            ? await Task.Run(() =>
+            {
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+                TerminalProtection.RequireIdle(id);
+#endif
+                return cli.ReadUsageAsync(id, email, token, reuseServer);
+            }, token)
             : await api.FetchUsageAsync(account.access_token,
                 string.IsNullOrEmpty(account.account_id) ? null : account.account_id, token);
 
@@ -29,6 +36,8 @@ internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api
     private void EnsureCurrent(CodexAccount account, Guid? profile, string email, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (account.HasCredentialConflict)
+            throw new InvalidOperationException("Login ownership conflict.");
         if (profile != account.CliProfileId || !string.Equals(account.email, email, StringComparison.OrdinalIgnoreCase)
             || !accounts.Accounts.Contains(account))
             throw new OperationCanceledException("Codex account changed during refresh.", token);
@@ -88,27 +97,73 @@ internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api
     internal static bool IsLegacyAuthError(Exception error) =>
         error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
 
+    // Old builds used workspace IDs in the same vault as per-row logins. A
+    // workspace can have several members, including rows now linked to the CLI.
+    private bool IsExclusiveKey(CodexAccount account, string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var canonical = AccountFileData.IdentityKey(key);
+        bool Matches(string? value) =>
+            string.Equals(canonical, AccountFileData.IdentityKey(value), StringComparison.OrdinalIgnoreCase);
+        return !accounts.Accounts.Any(other => other != account && (Matches(other.id) || Matches(other.account_id)))
+            && !google.Accounts.Any(other => Matches(other.id));
+    }
+
     internal async Task<bool> RecoverAsync(CodexAccount account, Exception error, CancellationToken token)
     {
-        if (account.CliProfileId.HasValue || !IsLegacyAuthError(error)) return false;
+        if (OperatingSystem.IsMacCatalyst() || account.HasCredentialConflict ||
+            account.CliProfileId.HasValue || !IsLegacyAuthError(error)) return false;
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         var email = account.email;
         var id = account.id;
         var legacyId = account.account_id;
-        EnsureCurrent(account, null, email, deadline.Token);
-        var (_, refreshToken, _) = await tokens.LoadTokensAsync(id);
-        if (string.IsNullOrEmpty(refreshToken) && !string.IsNullOrEmpty(legacyId) && legacyId != id)
-            (_, refreshToken, _) = await tokens.LoadTokensAsync(legacyId);
-        if (string.IsNullOrEmpty(refreshToken)) return false;
+        var originalAccess = account.access_token;
+        var originalRefresh = account.refresh_token;
+        bool fallback = false;
 
-        EnsureCurrent(account, null, email, deadline.Token);
+        bool CanRecover()
+        {
+            EnsureCurrent(account, null, email, deadline.Token);
+            return account.id == id && account.account_id == legacyId &&
+                account.access_token == originalAccess && account.refresh_token == originalRefresh &&
+                IsExclusiveKey(account, id) && (!fallback || IsExclusiveKey(account, legacyId));
+        }
+
+        if (!CanRecover()) return false;
+        // A missing credential has an empty entry. An unreadable one is omitted
+        // from the result and must never be replaced by a workspace credential.
+        var loaded = await tokens.LoadAccountTokensAsync([id]);
+        if (!loaded.TryGetValue(id, out var source)) return false;
+        if (string.IsNullOrEmpty(source.RefreshToken))
+        {
+            fallback = true;
+            // A former member's workspace entry may survive deletion. Current
+            // membership alone cannot establish who originally saved it.
+            if (legacyId == id || !CanRecover() || string.IsNullOrWhiteSpace(originalAccess) ||
+                source.AccessToken != originalAccess) return false;
+            source = await tokens.LoadTokensAsync(legacyId);
+            if (source.AccessToken != originalAccess) return false;
+        }
+        var refreshToken = source.RefreshToken;
+        if (string.IsNullOrWhiteSpace(refreshToken)) return false;
+
+        bool StillOwned() => CanRecover() && !accounts.Accounts.Any(other =>
+            other != account && (other.refresh_token == refreshToken ||
+                !string.IsNullOrWhiteSpace(source.AccessToken) && other.access_token == source.AccessToken));
+        if (!StillOwned()) return false;
         var refreshed = await auth.RefreshTokenAsync(refreshToken, deadline.Token);
-        EnsureCurrent(account, null, email, deadline.Token);
-        account.access_token = refreshed.access_token;
-        account.refresh_token = string.IsNullOrEmpty(refreshed.refresh_token) ? refreshToken : refreshed.refresh_token;
-        await tokens.SaveTokensAsync(id, account.access_token, account.refresh_token, refreshed.expires_in);
+        if (!StillOwned() || string.IsNullOrWhiteSpace(refreshed.access_token)) return false;
+        var nextRefresh = string.IsNullOrWhiteSpace(refreshed.refresh_token) ? refreshToken : refreshed.refresh_token;
+        await tokens.CommitLoginAsync(id, refreshed.access_token, nextRefresh, () =>
+        {
+            // Still under the vault lock. Throwing restores the previous record.
+            if (!StillOwned()) throw new OperationCanceledException("Codex account changed during recovery.", deadline.Token);
+            account.access_token = refreshed.access_token;
+            account.refresh_token = nextRefresh;
+            return Task.CompletedTask;
+        }, refreshed.expires_in);
         return true;
     }
 }

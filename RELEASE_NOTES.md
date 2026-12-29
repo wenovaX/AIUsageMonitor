@@ -1,5 +1,21 @@
 # Release Notes
 
+## v1.5.0
+
+### English
+
+- Start Codex or Antigravity from an account card on Windows desktop or Mac Personal. Each account keeps its own sign-in.
+- Save a project with up to eight folders, or choose **Quick start** for a fresh workspace.
+- See separate five-hour and weekly limits when Antigravity reports them. If a refresh fails, labels tell you which limits or credits came from an earlier check.
+- On Mac Personal, you can now keep your data beside the app or in a folder you choose.
+
+### 한국어
+
+- Windows 데스크톱과 Mac 개인용 앱에서 계정 카드를 눌러 Codex나 Antigravity를 실행할 수 있습니다. 로그인은 계정마다 따로 유지됩니다.
+- 프로젝트에 폴더를 최대 8개까지 저장할 수 있습니다. 새 작업 공간에서 시작하려면 **바로 실행**을 누르세요.
+- Antigravity가 제공하는 5시간 한도와 주간 한도를 구분해 보여줍니다. 새로고침에 실패하면 이전 한도나 잔액에 표시가 붙습니다.
+- Mac 개인용 앱에서는 데이터를 앱 옆이나 원하는 폴더에 저장할 수 있습니다.
+
 ## v1.4.0
 
 ### English

@@ -13,6 +13,12 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
         {
             request.Check(AiProvider.Codex, existing);
             var previous = existing?.CliProfileId;
+            var retire = previous;
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            await TerminalProtection.RequireIdleAsync(previous);
+            request.Check(AiProvider.Codex, existing);
+            if (existing?.CliProfileId != previous) throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+#endif
             CodexAccount? connected = null;
             bool migrated = false;
 
@@ -20,6 +26,12 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             {
                 var match = codex.Accounts.FirstOrDefault(a =>
                     string.Equals(a.email, identity.Email, StringComparison.OrdinalIgnoreCase));
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+                var matchedProfile = match?.CliProfileId;
+                await TerminalProtection.RequireIdleAsync(matchedProfile);
+                request.Check(AiProvider.Codex, match);
+                if (match?.CliProfileId != matchedProfile) throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+#endif
                 if (match?.CliProfileId != null && match != existing)
                     throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
 
@@ -30,7 +42,34 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
                 async Task CommitAsync()
                 {
                     request.Check(AiProvider.Codex, existing ?? match);
-                    await codex.SaveCliLoginAsync(account, profile, identity.Plan);
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+                    void CheckIdentity()
+                    {
+                        request.Check(AiProvider.Codex, existing ?? match);
+                        if (account.CliProfileId != previous ||
+                            !string.Equals(account.email, identity.Email, StringComparison.OrdinalIgnoreCase))
+                            throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+                    }
+                    bool keepHome = previous is Guid id && await Task.Run(() => TerminalSessions.HasHistory(id), request.Token);
+                    CheckIdentity();
+                    if (previous is Guid retained && keepHome)
+                    {
+                        if (codex.Accounts.Any(a => a != account && a.CliProfileId == retained))
+                            throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
+                        await cli.StopIdleAsync(retained);
+                        CheckIdentity();
+                        await TerminalProtection.ReauthenticateAsync(retained, profile, () =>
+                        {
+                            CheckIdentity();
+                            return codex.SaveCliLoginAsync(account, retained, identity.Plan);
+                        });
+                        retire = profile;
+                    }
+                    else
+#endif
+                    {
+                        await codex.SaveCliLoginAsync(account, profile, identity.Plan);
+                    }
                     connected = account;
                     migrated = match != null && previous == null;
                 }
@@ -50,7 +89,7 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             catch (CodexCliException ex) { return new(ErrorKey: ex.MessageKey); }
             catch (TimeoutException) { return new(ErrorKey: "errors.codex_cli_timeout"); }
             // Cleanup must never throw inside LoginAndSaveAsync's rollback boundary.
-            if (previous is Guid old && !codex.Accounts.Any(a => a.CliProfileId == old))
+            if (retire is Guid old && !codex.Accounts.Any(a => a.CliProfileId == old))
                 await cli.DiscardProfileAsync(old);
             if (migrated && connected != null && !google.Accounts.Any(a => a.id == connected.id) &&
                 !codex.Accounts.Any(a => a != connected && (a.id == connected.id || a.account_id == connected.id)))
@@ -70,18 +109,18 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             return new();
         }, "errors.import_failed_detail");
 
-    private AccountCleanup Cleanup(Action<AiProvider, string> removeAlias) =>
+    private AccountCleanup Cleanup(Func<AiProvider, string, Task> removeAlias) =>
         new(tokens, removeAlias, cli.DeleteLocalProfileAsync,
-#if MACCATALYST
+#if MACCATALYST || WINDOWS_PROJECTS
             AntigravityProfiles.Current.Remove);
 #else
             _ => { });
 #endif
 
-    internal Task RetryCleanupAsync(Action<AiProvider, string> removeAlias) => Cleanup(removeAlias).RetryAsync();
+    internal Task RetryCleanupAsync(Func<AiProvider, string, Task> removeAlias) => Cleanup(removeAlias).RetryAsync();
 
     internal Task<AccountResult?> RemoveAsync(Request request, AiProvider provider, IRefreshableAccount account,
-        Action<AiProvider, string> removeAlias) =>
+        Func<AiProvider, string, Task> removeAlias) =>
         request.RunAsync(async () =>
         {
             var id = account.id;
@@ -95,7 +134,7 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
                         if (account is ObservedAccount observed) await request.RemoveObservedAsync(observed);
                         else await projects.CommitAsync((ApiProjectAccount)account, null);
                         committed = true;
-                        removeAlias(provider, id);
+                        await removeAlias(provider, id);
                         return;
                     }
                     var target = account is CodexAccount row

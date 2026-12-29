@@ -51,6 +51,17 @@ internal static class AccountDirectoryTests
         cache.Invalidate(cloud);
         var verified = Read();
         Check(verified[0].AgyLinked && verified[0].HasGoogleLogin && !connected[0].AgyLinked, "CLI link not invalidated");
+        cloud.AgyNeedsRelink = true;
+        cache.Invalidate(cloud);
+        var repair = Read();
+        Check(repair[0].AgyNeedsRelink && !verified[0].AgyNeedsRelink && repair[0].HasGoogleLogin &&
+            ReferenceEquals(verified[1], repair[1]), "CLI repair changed another snapshot or removed Google login");
+        Check(!System.Text.Json.JsonSerializer.Serialize(cloud).Contains(nameof(cloud.AgyNeedsRelink)),
+            "Transient CLI repair state persisted");
+        cloud.AgyNeedsRelink = false;
+        cache.Invalidate(cloud);
+        verified = Read();
+        Check(!verified[0].AgyNeedsRelink && verified[0].AgyLinked, "Relink did not restore launch");
         cli.primaryUsedPercent = 90;
         cache.Invalidate(cli);
         var changed = Read();

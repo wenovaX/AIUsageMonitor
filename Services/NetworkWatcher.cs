@@ -9,8 +9,27 @@ internal sealed class NetworkWatcher(Func<bool> connected, Action<TimeSpan, Acti
     private bool _pollPending;
     private bool _stopped;
     private bool _stabilizing;
+    private Task? _pendingCheck;
 
-    internal void Check() => Observe(connected());
+    internal void Check()
+    {
+        if (_stopped) return;
+        int generation = _generation;
+        bool online = connected();
+        if (generation == _generation) Observe(online);
+    }
+
+    // Stay on the UI dispatcher but let the window finish activation first.
+    // A refresh joining the same turn must wait for the offline decision.
+    internal Task CheckNextTurnAsync() =>
+        _stopped ? Task.CompletedTask : _pendingCheck ??= CheckDeferredAsync();
+
+    private async Task CheckDeferredAsync()
+    {
+        await Task.Yield();
+        try { Check(); }
+        finally { _pendingCheck = null; }
+    }
 
     internal void Observe(bool online)
     {
@@ -31,8 +50,12 @@ internal sealed class NetworkWatcher(Func<bool> connected, Action<TimeSpan, Acti
         schedule(TimeSpan.FromSeconds(3), () =>
         {
             if (generation != _generation) return;
+            // A Windows probe may dispatch a disconnect or Stop before returning.
+            // Don't reset a newer stabilization timer or resume a stale queue.
+            bool stillOnline = connected();
+            if (generation != _generation) return;
             _stabilizing = false;
-            if (!connected()) return;
+            if (!stillOnline) return;
             _offline = false;
             setOffline(false);
         });

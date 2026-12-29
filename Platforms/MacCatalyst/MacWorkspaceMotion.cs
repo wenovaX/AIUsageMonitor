@@ -1,3 +1,4 @@
+using AIUsageMonitor.PlatformAbstractions;
 using CoreAnimation;
 using Foundation;
 using UIKit;
@@ -5,12 +6,12 @@ using UIKit;
 namespace AIUsageMonitor.Views;
 
 // Use presentation-layer animations so layout, hit testing and selection are final immediately.
-internal static class MacWorkspaceMotion
+internal sealed class MacWorkspaceMotion : IWorkspaceMotion
 {
     private const string Fade = "workspace.fade";
     private const string Move = "workspace.move";
 
-    internal static void Reveal(VisualElement element, double seconds, int x, int y, float opacity)
+    public void Reveal(VisualElement element, double seconds, int x, int y, float opacity)
     {
         if (element.Handler?.PlatformView is not UIView view) return;
         var layer = view.Layer;
@@ -22,7 +23,7 @@ internal static class MacWorkspaceMotion
         Animate(layer, Move, x != 0 ? "transform.translation.x" : "transform.translation.y", x != 0 ? x : y, 0, seconds);
     }
 
-    internal static Task HideAsync(VisualElement element, int y)
+    public Task HideAsync(VisualElement element, int y)
     {
         if (element.Handler?.PlatformView is not UIView view || UIAccessibility.IsReduceMotionEnabled)
             return Task.CompletedTask;

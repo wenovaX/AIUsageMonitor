@@ -23,31 +23,24 @@ internal sealed partial class WorkspaceGaugeTile
             view.Bounds.Width <= 0 || _account == null) return;
 
         var identity = WorkspaceProviderIdentity.For(_account.Descriptor);
-        bool light = AppPalette.IsLight;
-        var surface = AppPalette.Get("Surface");
+        var glass = SelectionGlass.For(identity);
         var backdrop = _selectionBackground = new CAGradientLayer
         {
             Frame = view.Bounds, CornerRadius = CardMetrics.CornerRadius, MasksToBounds = true,
             StartPoint = new(0, 0), EndPoint = new(.85, 1),
-            // In light mode keep the provider tint under the entire glass highlight.
-            BackgroundColor = light ? identity.DrawerTint.ToPlatform().CGColor : null,
-            Colors = light
-                ? [identity.ShortArc.WithAlpha(.18f).ToPlatform().CGColor,
-                    identity.ShortArc.WithAlpha(.025f).ToPlatform().CGColor,
-                    identity.ShortArc.WithAlpha(.10f).ToPlatform().CGColor]
-                : [identity.DrawerTint.ToPlatform().CGColor,
-                    surface.WithAlpha(.94f).ToPlatform().CGColor, surface.WithAlpha(.68f).ToPlatform().CGColor]
+            BackgroundColor = glass.Underlay?.ToPlatform().CGColor,
+            Colors = [glass.Start.ToPlatform().CGColor, glass.Middle.ToPlatform().CGColor, glass.End.ToPlatform().CGColor]
         };
         // Keep the center quiet for text. Each track casts its own light from the right.
         for (int i = 0; i < _frame.Meters.Length; i++)
         {
             var tint = _frame.Meters[i].Ink.ToPlatform();
-            double y = _frame.Meters.Length == 1 ? .5 : i == 0 ? .15 : .85;
+            double y = SelectionGlass.TrackY(_frame.Meters.Length, i);
             using var glow = new CAGradientLayer
             {
                 Frame = backdrop.Bounds, LayerType = CAGradientLayerType.Radial,
                 StartPoint = new(.94, y), EndPoint = new(.45, y + .72),
-                Colors = [tint.ColorWithAlpha(light ? .10f : .062f).CGColor, tint.ColorWithAlpha(0).CGColor]
+                Colors = [tint.ColorWithAlpha(glass.TrackAlpha).CGColor, tint.ColorWithAlpha(0).CGColor]
             };
             backdrop.AddSublayer(glow);
         }

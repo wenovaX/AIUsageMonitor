@@ -7,5 +7,6 @@ internal interface IRefreshableAccount
     bool IsRefreshing { get; set; }
     bool IsRefreshQueued { get; set; }
     bool HasError { get; set; }
+    bool HasCredentialConflict => false;
     string LastErrorMessage { set; }
 }

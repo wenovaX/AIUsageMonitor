@@ -2,7 +2,8 @@ namespace AIUsageMonitor.Services;
 
 // Called on the UI dispatcher. Changing the interval cancels only the wait,
 // never an in-flight read. A new loop waits for the old pass to finish.
-internal sealed class RefreshSchedule(Func<Task> refresh, Func<TimeSpan, CancellationToken, Task>? delay = null)
+internal sealed class RefreshSchedule(Func<CancellationToken, Task> refresh, Func<TimeSpan, CancellationToken, Task>? delay = null,
+    Func<TimeSpan, TimeSpan>? nextDelay = null)
 {
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
     private CancellationTokenSource? _timer;
@@ -28,10 +29,15 @@ internal sealed class RefreshSchedule(Func<Task> refresh, Func<TimeSpan, Cancell
         _loop = RunAsync(period, immediate, _timer.Token);
     }
 
-    private async Task RefreshOnceAsync()
+    private async Task<TimeSpan> RefreshOnceAsync(TimeSpan period, CancellationToken token)
     {
-        try { await refresh(); }
+        try
+        {
+            await refresh(token);
+            if (!token.IsCancellationRequested && nextDelay != null) return nextDelay(period);
+        }
         catch (Exception ex) { Log.Error("Background refresh failed", ex); }
+        return period;
     }
 
     private async Task RunAsync(TimeSpan period, bool immediate, CancellationToken token)
@@ -42,10 +48,11 @@ internal sealed class RefreshSchedule(Func<Task> refresh, Func<TimeSpan, Cancell
             if (!_pass.IsCompleted) await _pass.WaitAsync(token);
             while (!token.IsCancellationRequested)
             {
-                _pass = RefreshOnceAsync();
-                await _pass;
+                var pass = RefreshOnceAsync(period, token);
+                _pass = pass;
+                var wait = await pass;
                 if (token.IsCancellationRequested) return;
-                await _delay(period, token);
+                await _delay(wait, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

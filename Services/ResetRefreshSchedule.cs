@@ -74,6 +74,14 @@ internal sealed class ResetRefreshSchedule(AccountDirectory directory, Func<IRea
                         continue;
                     }
                     if (directory.Find(account.Provider, account.Id) is not { } stored) continue;
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+                    var profile = TerminalProtection.Profile.Capture(stored);
+                    if (profile != default && await Task.Run(profile.IsBusy, token)) continue;
+                    if (token.IsCancellationRequested) return;
+                    if (!ReferenceEquals(directory.Find(account.Provider, account.Id), stored) ||
+                        profile != TerminalProtection.Profile.Capture(stored) ||
+                        stored.last_updated != account.LastUpdated || stored.IsRefreshing || stored.IsRefreshQueued) continue;
+#endif
                     // One request covers all elapsed windows, even if the CLI returns the old timestamp.
                     _attempted[key] = now;
                     refresh(account.Provider, stored);

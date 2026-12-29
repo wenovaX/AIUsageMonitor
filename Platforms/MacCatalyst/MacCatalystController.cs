@@ -14,10 +14,10 @@ internal sealed class MacCatalystController : BasePlatformController
         window.Destroying += OnDestroying;
     }
 
-    private async void OnDestroying(object? sender, EventArgs args)
+    private void OnDestroying(object? sender, EventArgs args)
     {
         if (MainWindow is { } window)
             window.Destroying -= OnDestroying;
-        await RaiseExitingAsync();
+        _ = MacCallback.RunAsync(RaiseExitingAsync);
     }
 }

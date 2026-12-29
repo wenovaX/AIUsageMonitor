@@ -43,6 +43,9 @@ internal sealed class AccountOperations(RefreshSession session, AccountDirectory
             _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try { return await work(); }
             catch (OperationCanceledException) when (Token.IsCancellationRequested || !owner.Ready) { return null; }
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            catch (TerminalBusyException) { return new(ErrorKey: TerminalBusyException.MessageKey); }
+#endif
             catch (Exception ex)
             {
                 Log.Error($"Account operation failed ({ex.GetType().Name})");
@@ -74,7 +77,7 @@ internal sealed class AccountOperations(RefreshSession session, AccountDirectory
         internal void Check(AiProvider provider, IRefreshableAccount? expected)
         {
             Token.ThrowIfCancellationRequested();
-            if (!owner.Ready || (expected != null && !owner.Matches(provider, expected)))
+            if (!owner.Ready || (expected != null && (expected.HasCredentialConflict || !owner.Matches(provider, expected))))
                 throw new InvalidOperationException("Account changed during operation.");
         }
 

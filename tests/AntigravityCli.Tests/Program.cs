@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AIUsageMonitor.Models;
+using AIUsageMonitor.PlatformImplementations;
 using AIUsageMonitor.Services;
 using AIUsageMonitor.Views;
 
@@ -12,35 +13,120 @@ const string login = "Signed in as test@example.com (Google OAuth).\n";
 const string shortRow = "Gemini Models\tFive Hour Limit Remaining\t82%\t2026-12-21T06:00:00Z";
 const string weekRow = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-25T12:57:05Z";
 static string Usage(params string[] rows) => JsonSerializer.Serialize(new { response = string.Join("\r\n", rows) });
+static string? Env(string name) => Environment.GetEnvironmentVariable(name);
 
 // Child processes stand in for agy, persisting identity only under the supplied HOME.
 if (args.Length > 0)
 {
-    var home = Environment.GetEnvironmentVariable("HOME");
-    if (home != Directory.GetCurrentDirectory() ||
-        Environment.GetEnvironmentVariable("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "1" ||
-        Environment.GetEnvironmentVariable("GOOGLE_API_KEY") != null ||
-        Environment.GetEnvironmentVariable("TMPDIR") != Path.Combine(home!, "tmp") ||
-        Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") != Path.Combine(home!, ".config"))
+    if (Env("AGY_CLI_DISABLE_AUTO_UPDATE") != "true" || Env("GEMINI_API_KEY") != null ||
+        Env("GOOGLE_API_KEY") != null || Env("AGY_ADC_AUTH") != null)
+        Environment.Exit(2);
+    if (args is ["login", "--status"] && Env("TEST_AGY_PROBE") is { } fakeStatus)
+    {
+        if (fakeStatus == "signed-out")
+        {
+            Console.Error.WriteLine("Error: not signed in; run 'agy.exe login' to sign in");
+            Environment.Exit(1);
+        }
+        if (fakeStatus == "unknown") { Console.WriteLine("Unexpected status format"); return; }
+        if (fakeStatus == "network") { Console.Error.WriteLine("Error: login request timed out"); Environment.Exit(1); }
+    }
+    if (Env("TEST_AGY_SHARED") == "1")
+    {
+        if (args is not ["login", "--status"] || Env("HOME") != Env("TEST_AGY_PARENT") ||
+            Env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "0" || Env("XDG_CONFIG_HOME") != Env("TEST_AGY_PARENT"))
+            Environment.Exit(2);
+        Console.Write(login);
+        return;
+    }
+    var home = Directory.GetCurrentDirectory();
+    var temp = Path.Combine(home, "tmp");
+    if (OperatingSystem.IsWindows() && (Env("USERPROFILE") != home ||
+        Env("HOMEDRIVE") + Env("HOMEPATH") != home ||
+        Env("APPDATA") != Path.Combine(home, "AppData", "Roaming") ||
+        Env("LOCALAPPDATA") != Path.Combine(home, "AppData", "Local") ||
+        Env("XDG_STATE_HOME") != Path.Combine(home, ".local", "state") ||
+        Env("GOOGLE_CLOUD_PROJECT") != null || Env("CLOUDSDK_CONFIG") != null ||
+        Env("CODEX_HOME") != null || Env("AGY_HOME") != null || Env("AGY_CLI_HOME") != null))
+        Environment.Exit(2);
+    if (Directory.GetParent(home)?.Parent?.FullName != Env("TEST_AGY_PROFILES") || Env("HOME") != home ||
+        Env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "1" || Env("GOOGLE_APPLICATION_CREDENTIALS") != null ||
+        Env("TEMP") != temp || Env("TMP") != temp || Env("TMPDIR") != temp || !Directory.Exists(temp) ||
+        Env("XDG_CONFIG_HOME") != Path.Combine(home, ".config") ||
+        Env("XDG_DATA_HOME") != Path.Combine(home, ".local", "share") ||
+        Env("XDG_CACHE_HOME") != Path.Combine(home, ".cache"))
         Environment.Exit(2);
     if (args is ["login", "--status"])
     {
         if (!File.Exists("identity")) Environment.Exit(1);
+        if (Env("TEST_AGY_CREDITS") == "slow-status")
+        {
+            await Task.Delay(3200);
+            File.AppendAllText("status-checked", ".");
+        }
         Console.WriteLine($"Signed in as {File.ReadAllText("identity")} (Google OAuth).");
     }
     else if (args is ["login"])
     {
         if (Environment.GetEnvironmentVariable("TEST_AGY_NO_SAVE") != null) return;
         File.WriteAllText("identity", Environment.GetEnvironmentVariable("TEST_AGY_EMAIL"));
+        if (OperatingSystem.IsWindows() && Env("TEST_AGY_SHARED_ONLY") == null)
+        {
+            var token = AntigravityProfiles.TerminalLogin(home);
+            Directory.CreateDirectory(token.DirectoryName!);
+            File.WriteAllText(token.FullName, "fixture");
+        }
+        if (Env("TEST_AGY_FIRST_LINK") is { } probe)
+        {
+            File.WriteAllText(Path.Combine(home, "..", "login-started"), "fixture");
+            // Simulate another successful link while the browser is open.
+            if (Guid.TryParseExact(probe, "N", out _))
+                File.WriteAllText(Path.Combine(home, "..", "current"), probe);
+        }
         if (Environment.GetEnvironmentVariable("TEST_AGY_LOGIN_ERROR") != null) Environment.Exit(1);
         if (Environment.GetEnvironmentVariable("TEST_AGY_WAIT") != null) await Task.Delay(30000);
     }
+    else if (args is ["--version"])
+    {
+        Console.WriteLine(Env("TEST_AGY_CREDITS") == "old" ? "1.2.0" : "1.6.4");
+    }
+    else if (args is ["--no-server", "--print", "/credits", "--output-format", "json"])
+    {
+        if (Console.ReadLine() != null) Environment.Exit(2);
+        File.WriteAllText("credits-invoked", "fixture");
+        switch (Env("TEST_AGY_CREDITS"))
+        {
+            case "slow-status" or "suspended": await Task.Delay(30000); break;
+            case "parallel": await Task.Delay(4500); break;
+            case "unavailable": Console.Error.WriteLine("invalid_grant"); Environment.Exit(1); break;
+            case "bad": Console.WriteLine("{"); return;
+            case "switch": File.WriteAllText("identity", "other@example.com"); break;
+        }
+        Console.WriteLine(CliCreditTests.Zero);
+    }
     else if (args is ["usage", "--json"])
     {
+        if (Env("TEST_AGY_CREDITS") == "parallel") await Task.Delay(4300);
+        if (Env("TEST_AGY_PROBE") == "expired") { Console.WriteLine("""{"error":"invalid_grant"}"""); return; }
+        if (Env("TEST_AGY_PROBE") == "denied") { Console.WriteLine("""{"error":{"status":"UNAUTHENTICATED"}}"""); return; }
+        if (Env("TEST_AGY_PROBE") == "malformed") { Console.WriteLine("""{"error":"""); return; }
+        if (Env("TEST_AGY_PROBE") == "disabled-json")
+        {
+            Console.WriteLine("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h","disabled":true}]}]}}}""");
+            return;
+        }
+        if (Env("TEST_AGY_PROBE") is "disabled-text" or "disabled-pair")
+        {
+            const string blocked = "Gemini Models\tFive Hour Limit Remaining\tdisabled\t";
+            Console.WriteLine(Env("TEST_AGY_PROBE") == "disabled-pair" ? Usage(blocked, weekRow) : Usage(blocked));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TEST_AGY_USAGE_ERROR") != null) Environment.Exit(1);
         Console.WriteLine(File.ReadAllText("identity") == "test@example.com" ? Usage(shortRow, weekRow) : Usage(weekRow));
         if (Environment.GetEnvironmentVariable("TEST_AGY_SWITCH") != null)
             File.WriteAllText("identity", "other@example.com");
+        if (Env("TEST_AGY_REPLACE") != null)
+            File.WriteAllText(Path.Combine(home, "..", "current"), Guid.NewGuid().ToString("N"));
     }
     else Environment.Exit(2);
     return;
@@ -53,6 +139,9 @@ foreach (var invalid in new[] { login + login, login.Replace("test@example.com",
 Check(!AntigravityCliStatus.MatchesAccount(login, "other@example.com"), "Account isolation");
 Check(!AntigravityCliStatus.MatchesAccount(null, "test@example.com"), "Signed out");
 
+StructuredUsageTests.Run();
+CliCreditTests.Run();
+await GoogleRadarTests.RunAsync();
 await GoogleMetadataTests.RunAsync();
 
 var clock = DateTimeOffset.UtcNow;
@@ -176,6 +265,29 @@ var single = AntigravityCliStatus.ParseUsage(Usage(weekRow));
 Check(single.Count == 1 && single[0].WindowDurationSeconds == 604800, "No inferred short limit");
 var disabled = AntigravityCliStatus.ParseUsage(Usage(weekRow, "Gemini Models\tFive Hour Limit Remaining\tdisabled\t",
     "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t"));
+var activeShort = both.Single(q => q.ModelId == "agy-gemini" && q.WindowDurationSeconds == 18000);
+var blockedShort = disabled.Single(q => q.ModelId == "agy-gemini" && q.Disabled);
+const string noBalance = "Gemini Models\tFive Hour Limit Remaining\tdisabled\t";
+foreach (int balance in new[] { 82, 0 })
+{
+    var reported = shortRow.Replace("82%", $"{balance}%");
+    foreach (var pair in new[] { Usage(reported, noBalance), Usage(noBalance, reported) })
+    {
+        var q = AntigravityCliStatus.ParseUsage(pair).Single();
+        Check(!q.Disabled && q.RemainingPercent == balance && q.ResetAt == activeShort.ResetAt,
+            "Disabled duplicate replaced a reported CLI balance");
+    }
+}
+foreach (var pair in new[] { Usage(shortRow, shortRow.Replace("82%", "95%")),
+                              Usage(shortRow.Replace("82%", "95%"), shortRow) })
+    Check(AntigravityCliStatus.ParseUsage(pair).Single().RemainingPercent == 82, "Higher CLI duplicate won");
+Console.WriteLine("PASS CLI duplicate order, disabled, zero and lower balance");
+foreach (var pair in new[] { new[] { activeShort, blockedShort }, new[] { blockedShort, activeShort } })
+{
+    var mixed = new CloudAccount();
+    mixed.UpdateQuotas(pair);
+    Check(mixed.quotas.Single() is { Disabled: false, RemainingPercent: 82 }, "Active CLI row lost to disabled duplicate");
+}
 var stored = new CloudAccount();
 Check(AntigravityQuotaRules.UsableWindows(disabled) is [{ Disabled: false }, { Disabled: true, ModelId: "agy-gemini" }],
     "Keep disabled 5h only with a matching active family");
@@ -250,22 +362,170 @@ Check(ReferenceEquals(legacy.quotas, collection) && ReferenceEquals(collection[0
     "Refreshing existing windows must preserve the collection, row identities and order");
 Console.WriteLine("PASS agy OAuth identity, isolation, Gemini 5h and weekly, weekly-only, external, disabled, malformed");
 
-if (!OperatingSystem.IsWindows())
+await CheckCliEnvironmentAsync();
+
+static async Task ExpectReadFailureAsync(Func<Task> read, bool windowsAuth = false, bool missing = false)
 {
-    var root = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+    try { await read(); }
+    catch (AgyAuthenticationException) when (windowsAuth && OperatingSystem.IsWindows()) { return; }
+    catch (DirectoryNotFoundException) when (missing && (!windowsAuth || !OperatingSystem.IsWindows())) { return; }
+    catch (InvalidOperationException ex) when (ex is not AgyAuthenticationException && !missing &&
+        (!windowsAuth || !OperatingSystem.IsWindows())) { return; }
+    throw new Exception("Expected a failed agy probe");
+}
+
+static async Task CheckFirstLinkAsync(AntigravityProfiles profiles, string root, string email, string other)
+{
+    var id = Guid.NewGuid();
+    var directory = Path.Combine(root, "agy-profiles", id.ToString("N"));
+    var marker = Path.Combine(directory, "current");
+    var started = Path.Combine(directory, "login-started");
+    Task Link(string expected, CancellationToken token = default) =>
+        profiles.ConnectAsync(id.ToString(), expected, token, onlyIfUnlinked: true);
+
+    Environment.SetEnvironmentVariable("TEST_AGY_FIRST_LINK", "watch");
+    try { await Link(other); throw new Exception("First link accepted a different account"); }
+    catch (InvalidDataException) { }
+    Check(!profiles.HasPrivateProfile(id.ToString()), "Mismatched first login left a profile");
+    File.Delete(started);
+    Environment.SetEnvironmentVariable("TEST_AGY_WAIT", "1");
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+    {
+        var pending = Link(email, cancel.Token);
+        while (!File.Exists(started) && !pending.IsCompleted) await Task.Delay(10);
+        cancel.Cancel();
+        try { await pending; throw new Exception("Canceled first link succeeded"); }
+        catch (OperationCanceledException) { }
+    }
+    Check(File.Exists(started) && !profiles.HasPrivateProfile(id.ToString()), "Canceled staged login persisted");
+    Environment.SetEnvironmentVariable("TEST_AGY_WAIT", null);
+    await Link(email);
+    var generation = File.ReadAllText(marker);
+    var home = Path.Combine(directory, generation);
+    Check(profiles.IsLinked(id.ToString()) && File.ReadAllText(Path.Combine(home, "identity")) == email,
+        "Matching first link was not activated");
+    File.Delete(started);
+    try { await Link(email); throw new Exception("First link replaced an active generation"); }
+    catch (InvalidOperationException) { }
+    Check(!File.Exists(started) && File.ReadAllText(marker) == generation, "Existing login initiated a browser sign-in");
+
+    File.WriteAllText(marker, "damaged");
+    try { await Link(email); throw new Exception("First link silently repaired a damaged marker"); }
+    catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+    Check(File.ReadAllText(marker) == "damaged", "Damaged marker overwritten");
+    File.Delete(marker);
+    Environment.SetEnvironmentVariable("TEST_AGY_FIRST_LINK", generation);
+    try { await Link(email); throw new Exception("First link replaced a concurrently activated profile"); }
+    catch (InvalidOperationException) { }
+    Check(File.ReadAllText(marker) == generation && Directory.GetDirectories(directory).Single() == home &&
+        File.ReadAllText(Path.Combine(home, "identity")) == email, "Lost original login or leaked a staged generation");
+    Environment.SetEnvironmentVariable("TEST_AGY_FIRST_LINK", null);
+    profiles.Remove(id.ToString());
+    Console.WriteLine("PASS agy first link, identity, cancellation, active, damaged and concurrent profile guards");
+}
+
+static async Task CheckCliEnvironmentAsync()
+{
+    var root = Path.Combine(AppContext.BaseDirectory, $"test &'$; {Guid.NewGuid():N}");
+    var parentHome = Path.Combine(root, "parent");
+    string[] auth = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS"];
+    if (OperatingSystem.IsWindows())
+        auth = [.. auth, "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CONFIG", "CODEX_HOME", "AGY_HOME", "AGY_CLI_HOME"];
+    string[] paths = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
+    string[] settings = ["AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"];
+    string[] controls = ["TEST_AGY_PARENT", "TEST_AGY_PROFILES", "TEST_AGY_SHARED", "TEST_AGY_EMAIL", "TEST_AGY_SHARED_ONLY",
+        "TEST_AGY_NO_SAVE", "TEST_AGY_LOGIN_ERROR", "TEST_AGY_USAGE_ERROR", "TEST_AGY_WAIT", "TEST_AGY_SWITCH", "TEST_AGY_REPLACE",
+        "TEST_AGY_FIRST_LINK", "TEST_AGY_PROBE"];
+    var inherited = auth.Concat(paths).Concat(settings).ToArray();
+    var original = inherited.Concat(controls).ToDictionary(key => key, Env);
     var profiles = new AntigravityProfiles(root, Environment.ProcessPath);
     var a = Guid.NewGuid().ToString();
     var b = Guid.NewGuid().ToString();
     const string first = "test@example.com", second = "other@example.com";
     try
     {
-        Environment.SetEnvironmentVariable("GOOGLE_API_KEY", "test");
+        Directory.CreateDirectory(parentHome);
+        foreach (var key in controls) Environment.SetEnvironmentVariable(key, null);
+        foreach (var key in auth) Environment.SetEnvironmentVariable(key, "test-parent");
+        foreach (var key in paths) Environment.SetEnvironmentVariable(key, parentHome);
+        foreach (var key in settings) Environment.SetEnvironmentVariable(key, "0");
+        Environment.SetEnvironmentVariable("TEST_AGY_PARENT", parentHome);
+        Environment.SetEnvironmentVariable("TEST_AGY_PROFILES", Path.Combine(root, "agy-profiles"));
+        var parent = inherited.Concat(["TEMP", "TMP", "TMPDIR"]).ToDictionary(key => key, Env);
+        var workingDirectory = Directory.GetCurrentDirectory();
+        void CheckParent() => Check(Directory.GetCurrentDirectory() == workingDirectory &&
+            parent.All(pair => Env(pair.Key) == pair.Value) && !Directory.EnumerateFileSystemEntries(parentHome).Any(),
+            "agy modified the parent environment or inherited home");
+
+        Environment.SetEnvironmentVariable("TEST_AGY_SHARED", "1");
+        var windows = new WindowsCliPlatform();
+        var unix = new UnixCliPlatform();
+        Check(windows.AllowsSharedAgyLogin && !unix.AllowsSharedAgyLogin, "Shared agy must be Windows-only");
+        var shared = CliProcess.Antigravity(windows, Environment.ProcessPath!, null, AgyCommand.Status);
+        using (var process = System.Diagnostics.Process.Start(shared)!)
+        {
+            var status = await process.StandardOutput.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Check(process.ExitCode == 0 && AntigravityCliStatus.MatchesAccount(status, first), "Windows shared login");
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            Environment.SetEnvironmentVariable("TEST_AGY_PROBE", "signed-out");
+            Check((await AntigravityCliStatus.ReadVerifiedUsageAsync(Environment.ProcessPath!, null, first, default)).Quotas.Count == 0,
+                "Shared status implicated a private login");
+            Environment.SetEnvironmentVariable("TEST_AGY_PROBE", null);
+        }
+        foreach (var command in new[] { AgyCommand.Login, AgyCommand.Status, AgyCommand.Usage, AgyCommand.Credits })
+        {
+            try
+            {
+                CliProcess.Antigravity(unix, Environment.ProcessPath!, null, command);
+                throw new Exception($"Shared {command} accepted without a profile");
+            }
+            catch (ArgumentNullException) { }
+        }
+        Check(CliProcess.Antigravity(unix, Environment.ProcessPath!, null, AgyCommand.Version)
+            .ArgumentList is ["--version"], "Mac version probe still allowed");
+        CheckParent();
+        Console.WriteLine("PASS Windows shared agy login, Mac shared rejection and version probe");
+        if (!OperatingSystem.IsWindows())
+        {
+            Check(await AntigravityCliStatus.ReadLoginStatusAsync() == null, "Shared batch status on Mac");
+            Check((await AntigravityCliStatus.ReadUsageAsync(first, default, Task.FromResult<string?>(login))).Quotas.Count == 0,
+                "Shared usage accepted despite matching email on Mac");
+        }
+        try { await profiles.ReadAsync(a, first, default); throw new Exception("Unlinked account used shared login"); }
+        catch (DirectoryNotFoundException) { }
+        Check(!profiles.IsLinked(a) && !profiles.HasPrivateProfile(a), "Read created a missing profile");
+        Environment.SetEnvironmentVariable("TEST_AGY_SHARED", null);
+        if (!OperatingSystem.IsWindows())
+        {
+            var linkedHome = Directory.CreateDirectory(Path.Combine(root, "linked-temp")).FullName;
+            var linkedTemp = Directory.CreateSymbolicLink(Path.Combine(linkedHome, "tmp"), parentHome);
+            try
+            {
+                CliProcess.Antigravity(unix, Environment.ProcessPath!, linkedHome, AgyCommand.Status);
+                throw new Exception("Redirected CLI temporary directory accepted");
+            }
+            catch (IOException) { }
+            finally { linkedTemp.Delete(); }
+        }
+        CheckParent();
         Environment.SetEnvironmentVariable("TEST_AGY_EMAIL", first);
+        await CheckFirstLinkAsync(profiles, root, first, second);
         Environment.SetEnvironmentVariable("TEST_AGY_NO_SAVE", "1");
         try { await profiles.ConnectAsync(a, first, default); throw new Exception("Unverified login accepted"); }
         catch (UnauthorizedAccessException) { }
         Check(!profiles.IsLinked(a), "No saved credentials");
         Environment.SetEnvironmentVariable("TEST_AGY_NO_SAVE", null);
+        if (OperatingSystem.IsWindows())
+        {
+            Environment.SetEnvironmentVariable("TEST_AGY_SHARED_ONLY", "1");
+            try { await profiles.ConnectAsync(a, first, default); throw new Exception("Accepted shared-only sign-in"); }
+            catch (UnauthorizedAccessException) { }
+            Check(!profiles.IsLinked(a) && !profiles.HasPrivateProfile(a), "An unverified local file was committed");
+            Environment.SetEnvironmentVariable("TEST_AGY_SHARED_ONLY", null);
+        }
         Environment.SetEnvironmentVariable("TEST_AGY_LOGIN_ERROR", "1");
         Environment.SetEnvironmentVariable("TEST_AGY_USAGE_ERROR", "1");
         var enrolled = await profiles.EnrollAsync(_ => null, default);
@@ -304,14 +564,109 @@ if (!OperatingSystem.IsWindows())
         profiles = new AntigravityProfiles(root, Environment.ProcessPath);
         var results = await Task.WhenAll(profiles.ReadAsync(a, first, default), profiles.ReadAsync(b, second, default));
         Check(results[0].Count == 2 && results[1].Count == 1, "Separate quotas after restart");
+        var marker = Path.Combine(root, "agy-profiles", Guid.Parse(a).ToString("N"), "current");
+        var generation = File.ReadAllText(marker);
+        var identity = Path.Combine(Path.GetDirectoryName(marker)!, generation, "identity");
+        Task Read() => profiles.ReadAsync(a, first, default);
+        foreach (var probe in new[] { "disabled-text", "disabled-json" })
+        {
+            Environment.SetEnvironmentVariable("TEST_AGY_PROBE", probe);
+            await ExpectReadFailureAsync(Read);
+            Check(profiles.IsLinked(a) && File.ReadAllText(marker) == generation, "Missing balance invalidated the login");
+        }
+        Environment.SetEnvironmentVariable("TEST_AGY_PROBE", "disabled-pair");
+        Check(await profiles.ReadAsync(a, first, default) is
+            [{ Disabled: true, WindowDurationSeconds: 18000 }, { Disabled: false, WindowDurationSeconds: 604800, RemainingPercent: 0 }],
+            "Disabled short window lost a valid weekly zero");
+        Environment.SetEnvironmentVariable("TEST_AGY_PROBE", null);
+        Console.WriteLine("PASS agy reconnect rejects lone disabled Gemini, keeps login and accepts verified weekly zero");
+        var forbiddenShared = new Lazy<Task<string?>>(() => throw new Exception("Private profile used shared login"));
+        await CliCreditTests.CheckProfileAsync(profiles, a, first, identity);
+        Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits)> Route(AntigravityTiming? timing = null) =>
+            Task.Run(() => GoogleRadarService.ReadWindowsUsageOnWorkerAsync(a, first, default, forbiddenShared, profiles, timing));
+        var verifiedTiming = new AntigravityTiming(1);
+        var verified = await Route(verifiedTiming);
+        Check(verified.Quotas.Count == 2 && verified.NeedsRelink == false && verifiedTiming.Cli == AgyOutcome.Ok,
+            "Verified private quota routing");
+        foreach (var probe in new[] { "signed-out", "expired", "denied", "network", "unknown", "malformed" })
+        {
+            Environment.SetEnvironmentVariable("TEST_AGY_PROBE", probe);
+            await ExpectReadFailureAsync(Read, windowsAuth: probe is "signed-out" or "expired" or "denied");
+            if (OperatingSystem.IsWindows())
+            {
+                var failedTiming = new AntigravityTiming(1);
+                var failed = await Route(failedTiming);
+                var expected = probe switch
+                {
+                    "network" => AgyOutcome.Failed,
+                    "malformed" or "unknown" => AgyOutcome.Invalid,
+                    _ => AgyOutcome.AuthRequired
+                };
+                Check(failed.Quotas.Count == 0 && failedTiming.Cli == expected, $"Wrong CLI outcome for {probe}");
+            }
+        }
+        Environment.SetEnvironmentVariable("TEST_AGY_PROBE", null);
+        if (OperatingSystem.IsWindows())
+        {
+            var authFile = AntigravityProfiles.TerminalLogin(Path.GetDirectoryName(identity)!).FullName;
+            File.Delete(authFile);
+            await ExpectReadFailureAsync(Read, windowsAuth: true);
+            Check((await Route()).NeedsRelink == true, "Missing private login did not request repair");
+            File.WriteAllText(authFile, "");
+            await ExpectReadFailureAsync(Read, windowsAuth: true);
+            File.WriteAllText(authFile, "fixture");
+        }
+        Console.WriteLine("PASS private agy authentication vs shared, transport, unknown and malformed responses");
+        File.Delete(identity);
+        await ExpectReadFailureAsync(Read);
+        File.WriteAllText(identity, second);
+        await ExpectReadFailureAsync(Read, windowsAuth: true);
+        File.WriteAllText(identity, first);
+        Environment.SetEnvironmentVariable("TEST_AGY_REPLACE", "1");
         Environment.SetEnvironmentVariable("TEST_AGY_SWITCH", "1");
-        try { await profiles.ReadAsync(a, first, default); throw new Exception("Accepted switched account"); }
-        catch (InvalidOperationException) { }
+        await ExpectReadFailureAsync(Read);
+        Environment.SetEnvironmentVariable("TEST_AGY_SWITCH", null);
+        File.WriteAllText(identity, first);
+        Environment.SetEnvironmentVariable("TEST_AGY_REPLACE", null);
+        Check(File.ReadAllText(marker) != generation, "Fixture must switch the active profile");
+        await ExpectReadFailureAsync(Read, windowsAuth: true, missing: true);
+        File.Delete(marker);
+        Check(profiles.HasPrivateProfile(a), "Lost private profile policy on missing marker");
+        await ExpectReadFailureAsync(Read, windowsAuth: true, missing: true);
+        Check((await Route()).Quotas.Count == 0, "Missing marker accepted a different login");
+        foreach (var damaged in new[] { "", new string('x', 32), Guid.Empty.ToString("N") })
+        {
+            File.WriteAllText(marker, damaged);
+            Check(!profiles.IsLinked(a) && profiles.HasPrivateProfile(a) && profiles.IsLinked(b),
+                "Damaged marker affected another profile or allowed a shared login");
+            await ExpectReadFailureAsync(Read, windowsAuth: true, missing: true);
+            Check(File.ReadAllText(identity) == first, "Damaged marker removed an earlier login");
+        }
+        File.WriteAllText(marker, generation);
+        Check((await profiles.ReadAsync(a, first, default)).Count == 2 &&
+            (await profiles.ReadAsync(b, second, default)).Count == 1, "Independent profiles after recovery");
+        File.WriteAllText(marker, "");
+        try { await profiles.ConnectAsync(a, first, default); throw new Exception("Linked the wrong identity during repair"); }
+        catch (InvalidDataException) { }
+        Check(File.ReadAllText(identity) == first && !profiles.IsLinked(a), "Failed repair replaced the prior login");
+        Environment.SetEnvironmentVariable("TEST_AGY_EMAIL", first);
+        await profiles.ConnectAsync(a, first, default);
+        Check(File.ReadAllText(identity) == first && File.ReadAllText(marker) != generation &&
+            (await profiles.ReadAsync(a, first, default)).Count == 2 && (await profiles.ReadAsync(b, second, default)).Count == 1,
+            "Verified repair reused or erased the old generation or replaced another account");
+        Console.WriteLine("PASS agy missing, mismatched, replaced profiles and isolated recovery");
+        Environment.SetEnvironmentVariable("TEST_AGY_SWITCH", "1");
+        await ExpectReadFailureAsync(Read, windowsAuth: true);
         profiles.Remove(a);
         Check(!profiles.IsLinked(a) && profiles.IsLinked(b), "Selective removal");
+        CheckParent();
         Console.WriteLine("PASS agy profiles, concurrent reads, relink rollback, cancellation, identity switch, deletion");
     }
-    finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    finally
+    {
+        foreach (var (key, value) in original) Environment.SetEnvironmentVariable(key, value);
+        if (Directory.Exists(root)) Directory.Delete(root, true);
+    }
 }
 
 

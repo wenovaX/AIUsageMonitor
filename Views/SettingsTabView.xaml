@@ -115,6 +115,7 @@
                             <Button x:Name="AntigravityCliGuideButton" Text="{loc:Loc Key=settings.agy_install_guide}"
                                     Clicked="OnAntigravityCliGuideClicked" Style="{StaticResource UtilityButtonStyle}" IsVisible="False" />
                             <Button x:Name="AntigravityCliCheckButton" Text="{loc:Loc Key=settings.agy_check_again}"
+                                    ToolTipProperties.Text="{loc:Loc Key=settings.agy_check_hint}" SemanticProperties.Hint="{loc:Loc Key=settings.agy_check_hint}"
                                     Clicked="OnAntigravityCliCheckClicked" Style="{StaticResource UtilityButtonStyle}" />
                         </HorizontalStackLayout>
                     </Grid>
@@ -125,6 +126,23 @@
                     <VerticalStackLayout Spacing="10">
                         <Label Text="{loc:Loc Key=settings.app_data}" FontSize="{StaticResource SectionTitleSize}" FontAttributes="Bold" TextColor="{DynamicResource TextPrimary}" />
                         <Label Text="{loc:Loc Key=settings.data_detail}" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                        <Grid x:Name="StorageRow" IsVisible="False" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <VerticalStackLayout VerticalOptions="Center" Spacing="3">
+                                <Label Text="{loc:Loc Key=settings.storage_title}" FontAttributes="Bold" FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextPrimary}" />
+                                <Label x:Name="StorageDetail" FontSize="{StaticResource SupportingTextSize}" TextColor="{DynamicResource TextSecondary}" />
+                            </VerticalStackLayout>
+                            <Border Grid.Column="1" Padding="3" StrokeThickness="0" StrokeShape="RoundRectangle 10"
+                                    BackgroundColor="{DynamicResource SurfaceInset}" VerticalOptions="Center">
+                                <HorizontalStackLayout Spacing="3">
+                                    <Button x:Name="StorageDefault" AutomationId="StorageDefault" Text="{loc:Loc Key=settings.storage_default}"
+                                            Style="{StaticResource WorkspaceToolbarButtonStyle}" WidthRequest="78" />
+                                    <Button x:Name="StoragePortable" AutomationId="StoragePortable" Text="{loc:Loc Key=settings.storage_portable}"
+                                            Style="{StaticResource WorkspaceToolbarButtonStyle}" WidthRequest="84" />
+                                    <Button x:Name="StorageCustom" AutomationId="StorageCustom" Text="{loc:Loc Key=settings.storage_custom}"
+                                            Style="{StaticResource WorkspaceToolbarButtonStyle}" WidthRequest="106" />
+                                </HorizontalStackLayout>
+                            </Border>
+                        </Grid>
                         <HorizontalStackLayout Spacing="12">
                             <Button Text="{loc:Loc Key=settings.open_data}" Clicked="OnOpenDataClicked" Style="{StaticResource UtilityButtonStyle}" />
                             <Button Text="{loc:Loc Key=settings.reset_data}" Clicked="OnResetDataClicked" TextColor="{DynamicResource Danger}" Style="{StaticResource UtilityButtonStyle}" />

@@ -5,13 +5,13 @@ namespace AIUsageMonitor.Services;
 internal sealed record ProviderQuota(
     string Scope, double Used, double Limit, DateTimeOffset? ResetsAt,
     string? ModelId = null, string? Label = null, int? WindowDurationSeconds = null, bool? RequiresCredits = null,
-    bool Disabled = false)
+    bool Disabled = false, DateTimeOffset? CachedUntil = null)
 {
     internal static ProviderQuota FromAntigravity(AIUsageMonitor.Models.ModelQuotaInfo quota) =>
         new(quota.display_name, quota.Disabled ? 0 : 100 - quota.RemainingPercent, quota.Disabled ? 0 : 100,
             quota.Disabled ? null : quota.ResetAt, quota.ModelId,
             WindowDurationSeconds: quota.WindowDurationSeconds, RequiresCredits: quota.RequiresCredits,
-            Disabled: quota.Disabled);
+            Disabled: quota.Disabled, CachedUntil: quota.CachedUntil);
 }
 
 

@@ -8,6 +8,7 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
+    private readonly MacShutdown _macShutdown = new();
     private IntPtr _menuLibrary;
     private NSObject? _menuOpeningObserver;
     private NSObject? _refreshObserver;
@@ -29,25 +30,35 @@ public partial class MainPage
         var center = NSNotificationCenter.DefaultCenter;
         // AppKit consumes the snapshot only in menuNeedsUpdate. Build it once on
         // opening instead of rebuilding every row at each account refresh phase.
-        _menuOpeningObserver = center.AddObserver(new NSString("AIUsage.MenuOpening"), _ => PublishMenu());
-        _refreshObserver = center.AddObserver(new NSString("AIUsage.Refresh"), _ =>
-            Dispatcher.Dispatch(async () =>
-            {
-                if (!_refresh.IsOffline) await _refresh.RefreshAllAsync(RefreshPriority.Manual);
-            }));
-        _quitObserver = center.AddObserver(new NSString("AIUsage.Quit"), _ =>
-            Dispatcher.Dispatch(async () =>
-            {
-                try { await StopRefreshAsync(); }
-                finally { QuitMacApp(); }
-            }));
+        _menuOpeningObserver = center.AddObserver(new NSString("AIUsage.MenuOpening"), _ => MacCallback.Invoke(PublishMenu));
+        _refreshObserver = center.AddObserver(new NSString("AIUsage.Refresh"), note => DispatchMenu(() =>
+        {
+            if (!_refresh.IsOffline)
+                _ = MacCallback.RunAsync(() => _refresh.RefreshAllAsync(RefreshPriority.Manual));
+        }));
+        _quitObserver = center.AddObserver(new NSString("AIUsage.Quit"), note => DispatchMenu(() =>
+        {
+#if MAC_PERSONAL
+            if (_movingStorage) return;
+#endif
+            _ = _macShutdown.RunAsync(StopRefreshAsync, QuitMacApp);
+        }));
         _toggleObserver = center.AddObserver(new NSString("AIUsage.Toggle"), _ =>
-            Dispatcher.Dispatch(() => NotificationSettings.EnableBackgroundRefresh = !NotificationSettings.EnableBackgroundRefresh));
+            DispatchMenu(() => NotificationSettings.EnableBackgroundRefresh = !NotificationSettings.EnableBackgroundRefresh));
         // AppKit hides the application on close. Catalyst keeps the page loaded,
         // so tab lifecycle events alone cannot stop the hidden workspace.
-        _hiddenObserver = center.AddObserver(new NSString("NSApplicationDidHideNotification"), _ => SetMenuOnly(true));
-        _unhideObserver = center.AddObserver(new NSString("NSApplicationWillUnhideNotification"), _ => SetMenuOnly(false));
+        _hiddenObserver = center.AddObserver(new NSString("NSApplicationDidHideNotification"), _ => MacCallback.Invoke(() => SetMenuOnly(true)));
+        _unhideObserver = center.AddObserver(new NSString("NSApplicationWillUnhideNotification"), _ => MacCallback.Invoke(() => SetMenuOnly(false)));
         ApplyDockPreference();
+    }
+
+    private void DispatchMenu(Action callback)
+    {
+        // Check again on the dispatcher: a reset can start while an action is queued.
+        MacCallback.Invoke(() => Dispatcher.Dispatch(() =>
+        {
+            if (!_macShutdown.Started && !_refresh.Stopping) MacCallback.Invoke(callback);
+        }));
     }
 
     private void SetMenuOnly(bool hidden)
@@ -62,9 +73,9 @@ public partial class MainPage
         else
         {
             RenderWorkspaceOverview();
-            if (_deferredSettingsPreparation is { } prepare)
+            if (_deferredTabPreparation is { } prepare)
             {
-                _deferredSettingsPreparation = null;
+                _deferredTabPreparation = null;
                 Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(16), prepare);
             }
         }
@@ -79,15 +90,21 @@ public partial class MainPage
 
     private void QuitMacApp()
     {
-        if (_menuLibrary == IntPtr.Zero)
-            Application.Current?.Quit();
-        else
-            NSNotificationCenter.DefaultCenter.PostNotificationName(new NSString("AIUsage.Stopped"), null);
+        if (_menuLibrary != IntPtr.Zero)
+        {
+            try
+            {
+                NSNotificationCenter.DefaultCenter.PostNotificationName(new NSString("AIUsage.Stopped"), null);
+                return;
+            }
+            catch (Exception ex) { Log.Error("AppKit shutdown notification failed", ex); }
+        }
+        Application.Current?.Quit();
     }
 
     private void RemoveMenuObservers()
     {
-        _deferredSettingsPreparation = null;
+        _deferredTabPreparation = null;
         if (_menuOpeningObserver is not null) NSNotificationCenter.DefaultCenter.RemoveObserver(_menuOpeningObserver);
         _menuOpeningObserver = null;
         if (_refreshObserver is not null) NSNotificationCenter.DefaultCenter.RemoveObserver(_refreshObserver);
@@ -101,16 +118,34 @@ public partial class MainPage
 
     private void PublishMenu()
     {
-        if (_menuLibrary == IntPtr.Zero || _refresh.Stopping) return;
+        if (_menuLibrary == IntPtr.Zero) return;
+        bool stopping = _macShutdown.Started || _refresh.Stopping;
         var refresh = LocalizationManager.Text("dashboard.refresh_all_tooltip");
         var lines = new List<string>
         {
             LocalizationManager.Text("tray.show_app"),
-            _refresh.IsOffline ? "-" + LocalizationManager.Text("workspace.offline") + " · " + refresh : "+" + refresh,
+            stopping ? "-" + refresh : _refresh.IsOffline ? "-" + LocalizationManager.Text("workspace.offline") + " · " + refresh : "+" + refresh,
             (NotificationSettings.EnableBackgroundRefresh ? "+" : "-") +
                 LocalizationManager.Text("settings.background_refresh") + "   ·   " + NotificationSettings.RefreshIntervalDisplay,
             LocalizationManager.Text("tray.exit_app")
         };
+        if (!stopping)
+        {
+            try { AppendMenuAccounts(lines); }
+            catch (Exception ex)
+            {
+                // Replace stale names even if an account cannot be projected.
+                Log.Error("Menu snapshot unavailable", ex);
+                lines.RemoveRange(4, lines.Count - 4);
+                lines.Add(" " + LocalizationManager.Text("workspace.refresh_failed"));
+            }
+        }
+        using var snapshot = NSArray.FromStrings(lines.ToArray());
+        NSNotificationCenter.DefaultCenter.PostNotificationName(new NSString("AIUsage.Update"), snapshot);
+    }
+
+    private void AppendMenuAccounts(List<string> lines)
+    {
         var now = DateTimeOffset.Now;
         foreach (var account in ReadProviderAccounts().Where(a => _directory.Registry.Supports(a.Provider)))
         {
@@ -123,7 +158,5 @@ public partial class MainPage
             QuotaDisplay.AppendMenuAccount(lines, account, name, status, now);
         }
         if (lines.Count == 4) lines.Add(" " + LocalizationManager.Text("workspace.accounts_empty"));
-        using var snapshot = NSArray.FromStrings(lines.ToArray());
-        NSNotificationCenter.DefaultCenter.PostNotificationName(new NSString("AIUsage.Update"), snapshot);
     }
 }

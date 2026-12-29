@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using AIUsageMonitor.Localization;
 using AIUsageMonitor.Models;
 
 namespace AIUsageMonitor.Services;
@@ -19,6 +20,15 @@ internal sealed class ApiProjectAccount : IRefreshableAccount
     public DateTime? last_updated { get; set; }
     [JsonIgnore] public bool IsRefreshing { get; set; }
     [JsonIgnore] public bool IsRefreshQueued { get; set; }
-    [JsonIgnore] public bool HasError { get; set; }
-    [JsonIgnore] public string LastErrorMessage { get; set; } = "";
+
+    // The refresh queue writes the read status. A separate writer owns the
+    // shared file's error until it has actually committed another snapshot.
+    internal bool SaveFailed { get; set; }
+    private bool _refreshFailed;
+    [JsonIgnore] public bool HasError { get => _refreshFailed || SaveFailed; set => _refreshFailed = value; }
+    [JsonIgnore] public string LastErrorMessage
+    {
+        get => SaveFailed && !_refreshFailed ? LocalizationManager.Text("api_projects.save_error") : field;
+        set;
+    } = "";
 }

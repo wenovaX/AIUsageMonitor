@@ -51,6 +51,7 @@ if (new CodexAccount { plan_type = "prolite" }.PlanDisplay != "Pro Lite" ||
 Console.WriteLine("PASS provider plans, CLI identifiers, display names, localization, paid filter and unknown plans");
 
 AccountDirectoryTests.Run();
+AntigravityCacheTests.Run();
 
 var mac = new ProviderRegistry(ProviderPlatform.Mac);
 var windows = new ProviderRegistry(ProviderPlatform.Windows);

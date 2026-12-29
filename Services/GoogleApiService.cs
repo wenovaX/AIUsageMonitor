@@ -30,7 +30,6 @@ public class GoogleApiService
     private const string UserInfoUrl = "https://www.googleapis.com/oauth2/v2/userinfo";
     
     private const string LoadProjectUrl = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
-    private const string CreditsUrl = "https://cloudcode-pa.googleapis.com/v1internal:fetchCredits";
 
     private static readonly string[] QuotaEndpoints = new[]
     {
@@ -125,7 +124,8 @@ public class GoogleApiService
         return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.UserInfo, token) ?? throw new Exception("Failed to parse user info");
     }
 
-    internal async Task<(string? projectId, string? tier, double? credits)> FetchProjectContextAsync(string accessToken, CancellationToken cancellationToken = default)
+    internal async Task<(string? projectId, string? tier, double? credits)> FetchProjectContextAsync(string accessToken,
+        CancellationToken cancellationToken = default, AntigravityTiming? timing = null)
     {
         try
         {
@@ -134,7 +134,11 @@ public class GoogleApiService
             request.Content = new StringContent("""{"metadata":{"ideType":"ANTIGRAVITY"}}""", Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
-            if (!response.IsSuccessStatusCode) return default;
+            if (!response.IsSuccessStatusCode)
+            {
+                timing?.Context = AgyOutcome.Failed;
+                return default;
+            }
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
             using var doc = JsonDocument.Parse(json);
@@ -146,10 +150,13 @@ public class GoogleApiService
             tier ??= TryGetPropertyIgnoreCase(doc.RootElement, "currentTier", out var currentTier)
                 ? ReadTierName(currentTier) : null;
 
-            return (projectId, tier, ReadAiCredits(paidTier));
+            var balance = ReadAiCredits(paidTier);
+            timing?.Context = AgyOutcome.Ok;
+            return (projectId, tier, balance);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
+            timing?.Context = AgyOutcome.Failed;
             Log.Error("Project Context Error", ex);
             return default;
         }
@@ -183,39 +190,46 @@ public class GoogleApiService
             ? value : null;
     }
 
-    // Compatibility fallback for accounts that report a standalone credits value.
-    public async Task<double?> FetchCreditsAsync(string accessToken, CancellationToken cancellationToken = default)
+    // Share a single context read with the CLI so the plan and any reported
+    // balance are available before the model requests finish.
+    internal async Task<(string? projectId, string? tier, double? credits)> ReadQuotaContextAsync(
+        string accessToken, CancellationToken cancellationToken, AntigravityTiming? timing)
     {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, CreditsUrl);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
-
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            if (response.IsSuccessStatusCode)
-            {
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
-                using var doc = JsonDocument.Parse(json);
-                if (TryGetPropertyIgnoreCase(doc.RootElement, "credits", out var creditsProp))
-                    return ReadCreditAmount(creditsProp);
-            }
-            return null;
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            Log.Error("Credits Error", ex);
-            return null;
-        }
+        using var measure = timing?.Measure(AgyStage.Context);
+        var context = await FetchProjectContextAsync(accessToken, cancellationToken, timing).ConfigureAwait(false);
+        if (timing != null)
+            timing.Credits = context.credits.HasValue ? AgyOutcome.Ok :
+                timing.Context == AgyOutcome.Failed ? AgyOutcome.Failed : AgyOutcome.Missing;
+        return context;
     }
 
     /// <summary>
     /// Fetches Gemini and Google Cloud Code quota usage and limits for the available models.
     /// </summary>
-    public async Task<QuotaData> FetchQuotaAsync(string accessToken, CancellationToken cancellationToken = default)
+    public Task<QuotaData> FetchQuotaAsync(string accessToken, CancellationToken cancellationToken = default) =>
+        FetchQuotaAsync(accessToken, cancellationToken, null);
+
+    internal Task<QuotaData> FetchQuotaAsync(string accessToken, CancellationToken cancellationToken, AntigravityTiming? timing) =>
+        FetchQuotaAsync(accessToken, cancellationToken, timing, ReadQuotaContextAsync(accessToken, cancellationToken, timing));
+
+    internal async Task<QuotaData> FetchQuotaAsync(string accessToken, CancellationToken cancellationToken,
+        AntigravityTiming? timing, Task<(string? projectId, string? tier, double? credits)> context)
     {
-        var (projectId, tier, _) = await FetchProjectContextAsync(accessToken, cancellationToken);
-        var result = new QuotaData { PlanType = tier ?? "" };
+        var (projectId, tier, credits) = await context.ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = await FetchModelsAsync(accessToken, projectId, cancellationToken, timing).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var sorted = new QuotaData { PlanType = tier ?? "", Credits = credits };
+        foreach (var kv in result.models.OrderBy(kv => kv.Value.display_name, StringComparer.OrdinalIgnoreCase))
+            sorted.models[kv.Key] = kv.Value;
+        return sorted;
+    }
+
+    private async Task<QuotaData> FetchModelsAsync(string accessToken, string? projectId, CancellationToken cancellationToken,
+        AntigravityTiming? timing)
+    {
+        using var measure = timing?.Measure(AgyStage.Models);
+        var result = new QuotaData();
 
         var payload = projectId != null ? new JsonObject { ["project"] = projectId }.ToJsonString() : "{}";
         var successfulEndpointCount = 0;
@@ -224,7 +238,7 @@ public class GoogleApiService
         {
             try
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
@@ -293,7 +307,10 @@ public class GoogleApiService
                     // we have at least one quota that represents an actual AI model.
                     if (result.models.Values.Any(model => !AntigravityQuotaRules.IsInternalModel(model.ModelId) &&
                                                           !AntigravityQuotaRules.IsInternalModel(model.display_name)))
+                    {
+                        timing?.Models = AgyOutcome.Ok;
                         break;
+                    }
                 }
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -302,14 +319,10 @@ public class GoogleApiService
             }
         }
 
+        if (timing?.Models == AgyOutcome.NotRun)
+            timing.Models = successfulEndpointCount > 0 ? AgyOutcome.Missing : AgyOutcome.Failed;
         Log.Info($"GoogleQuota: Successful endpoints={successfulEndpointCount}, models={result.models.Count}");
-        
-        var sorted = new QuotaData { PlanType = result.PlanType };
-        foreach (var kv in result.models.OrderBy(kv => kv.Value.display_name, StringComparer.OrdinalIgnoreCase))
-        {
-            sorted.models[kv.Key] = kv.Value;
-        }
-        return sorted;
+        return result;
     }
 
     private static bool TryReadRemainingFraction(JsonElement quotaInfo, out double fraction)

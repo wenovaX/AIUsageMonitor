@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Windows.Input;
 using AIUsageMonitor.PlatformAbstractions;
@@ -26,12 +25,11 @@ public class WindowsController : BasePlatformController
 
 #if WINDOWS
     private TaskbarIcon? _trayIcon;
-    private Microsoft.Maui.Controls.MenuFlyoutItem? _showAppMenuItem;
+    private WindowsTrayMenu? _trayMenu;
     private Microsoft.UI.Xaml.Window? _platformWindow;
     private AppWindow? _appWindow;
     private IntPtr _windowHandle;
     private SubclassProc? _subclassProc;
-    private bool _isCloseDialogOpen;
 #endif
 
     public override bool SupportsTray => true;
@@ -89,7 +87,6 @@ public class WindowsController : BasePlatformController
             catch (Exception ex)
             {
                 SessionLog.Record(SessionEvent.ShutdownFailed, ex);
-                Debug.WriteLine($"Window destroy cleanup failed: {ex.Message}");
             }
         };
 
@@ -100,31 +97,15 @@ public class WindowsController : BasePlatformController
     public override void ConfigureTrayIcon(object trayIcon, ICommand showCommand, ICommand exitCommand, ICommand activateCommand)
     {
 #if WINDOWS
-        if (trayIcon is not TaskbarIcon taskbarIcon)
-            return;
+        if (trayIcon is not WindowsTrayMenu menu) return;
 
-        _trayIcon = taskbarIcon;
+        _trayMenu?.Detach();
+        _trayMenu = menu;
+        _trayIcon = menu.Icon;
         _trayIcon.DoubleClickCommand = activateCommand;
         _trayIcon.LeftClickCommand = activateCommand;
         _trayIcon.IconSource ??= ResolveTrayIconSource();
-
-        _showAppMenuItem = new Microsoft.Maui.Controls.MenuFlyoutItem
-        {
-            Text = LocalizationManager.Text("tray.show_app"),
-            Command = showCommand,
-            IsEnabled = false
-        };
-
-        var menuFlyout = new Microsoft.Maui.Controls.MenuFlyout();
-        menuFlyout.Add(_showAppMenuItem);
-        menuFlyout.Add(new Microsoft.Maui.Controls.MenuFlyoutSeparator());
-        menuFlyout.Add(new Microsoft.Maui.Controls.MenuFlyoutItem
-        {
-            Text = LocalizationManager.Text("tray.exit_app"),
-            Command = exitCommand
-        });
-        FlyoutBase.SetContextFlyout(_trayIcon, menuFlyout);
-
+        menu.Attach(showCommand, exitCommand);
         EnsureTrayIconInitialized();
 #endif
     }
@@ -137,14 +118,17 @@ public class WindowsController : BasePlatformController
             if (_isExiting)
                 return;
 
-            if (_appWindow?.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
-                presenter.Restore(true);
-            _appWindow?.Show(true);
-            _appWindow?.MoveInZOrderAtTop();
-            _platformWindow?.Activate();
-            if (_windowHandle != IntPtr.Zero) SetForegroundWindow(_windowHandle);
-            UpdateTrayMenuState(false);
-            RaiseWindowVisibilityChanged();
+            try
+            {
+                if (_appWindow?.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+                    presenter.Restore(true);
+                _appWindow?.Show(true);
+                _appWindow?.MoveInZOrderAtTop();
+                _platformWindow?.Activate();
+                if (_windowHandle != IntPtr.Zero) SetForegroundWindow(_windowHandle);
+                RaiseWindowVisibilityChanged();
+            }
+            catch (Exception ex) { SessionLog.Record(SessionEvent.UiCallbackFailed, ex, operation: UiOperation.Activation); }
         });
 #endif
     }
@@ -170,13 +154,13 @@ public class WindowsController : BasePlatformController
             catch (Exception ex)
             {
                 SessionLog.Record(SessionEvent.ShutdownFailed, ex);
-                Debug.WriteLine($"Application quit failed: {ex.Message}");
             }
-            finally
+            try
             {
                 _canCloseWindow = true;
                 Microsoft.Maui.Controls.Application.Current?.Quit();
             }
+            catch (Exception ex) { SessionLog.Record(SessionEvent.ShutdownFailed, ex); }
         });
     }
 
@@ -190,7 +174,7 @@ public class WindowsController : BasePlatformController
 
 #if WINDOWS
     [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr window);
+    internal static extern bool SetForegroundWindow(IntPtr window);
 
     private void OnWindowHandlerChanged(object? sender, EventArgs e)
     {
@@ -239,56 +223,29 @@ public class WindowsController : BasePlatformController
 
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        // ClosingEventArgs is only valid during the synchronous callback. Keep
+        // the window alive until the user chooses Exit and shutdown completes.
+        args.Cancel = !_canCloseWindow;
+        if (_isExiting) return;
         try
         {
-            var rememberChoice = GetRememberCloseChoice();
-            var minimizeToTray = GetMinimizeToTray();
-
-            if (_isExiting)
+            if (_platformWindow?.Content?.XamlRoot is not { } root || WindowsDialogs.IsOpen(root)) return;
+            bool remembered = GetRememberCloseChoice();
+            bool minimize;
+            if (remembered) minimize = GetMinimizeToTray();
+            else
             {
-                args.Cancel = !_canCloseWindow;
-                return;
-            }
-
-            if (rememberChoice)
-            {
-                if (minimizeToTray)
-                {
-                    args.Cancel = true;
-                    sender.Hide();
-                    UpdateTrayMenuState(true);
-                    RaiseWindowVisibilityChanged();
-                }
-                else
-                {
-                    args.Cancel = true;
-                    ExitApplication(SessionEvent.WindowExit);
-                }
-
-                return;
-            }
-
-            args.Cancel = true;
-
-            if (_isCloseDialogOpen || _platformWindow?.Content?.XamlRoot is null)
-                return;
-
-            _isCloseDialogOpen = true;
-            try
-            {
-                var rememberChoiceCheckBox = new Microsoft.UI.Xaml.Controls.CheckBox
+                var remember = new Microsoft.UI.Xaml.Controls.CheckBox
                 {
                     Content = LocalizationManager.Text("window.remember_choice")
                 };
-
                 var panel = new StackPanel { Spacing = 10 };
                 panel.Children.Add(new TextBlock
                 {
                     Text = LocalizationManager.Text("window.close_prompt"),
                     TextWrapping = TextWrapping.Wrap
                 });
-                panel.Children.Add(rememberChoiceCheckBox);
-
+                panel.Children.Add(remember);
                 var dialog = new ContentDialog
                 {
                     Title = LocalizationManager.Text("window.close_title"),
@@ -296,49 +253,31 @@ public class WindowsController : BasePlatformController
                     PrimaryButtonText = LocalizationManager.Text("window.send_to_tray"),
                     SecondaryButtonText = LocalizationManager.Text("window.exit_app"),
                     CloseButtonText = LocalizationManager.Text("common.cancel"),
-                    XamlRoot = _platformWindow.Content.XamlRoot
+                    XamlRoot = root
                 };
-
-                var result = await dialog.ShowAsync();
-                bool saveChoice = rememberChoiceCheckBox.IsChecked == true;
-
-                if (result == ContentDialogResult.Primary)
+                var result = await WindowsDialogs.TryShowAsync(dialog, closing: true);
+                if (_isExiting || sender.Id.Value != _appWindow?.Id.Value ||
+                    result is not (ContentDialogResult.Primary or ContentDialogResult.Secondary)) return;
+                minimize = result == ContentDialogResult.Primary;
+                if (remember.IsChecked == true)
                 {
-                    if (saveChoice)
-                    {
-                        SetRememberCloseChoice(true);
-                        SetMinimizeToTray(true);
-                    }
-
-                    ShowBackgroundNotification();
-                    sender.Hide();
-                    UpdateTrayMenuState(true);
-                    RaiseWindowVisibilityChanged();
-                }
-                else if (result == ContentDialogResult.Secondary)
-                {
-                    if (saveChoice)
-                    {
-                        SetRememberCloseChoice(true);
-                        SetMinimizeToTray(false);
-                    }
-
-                    ExitApplication(SessionEvent.WindowExit);
+                    // Never enable a stale exit preference if the first write fails.
+                    SetMinimizeToTray(minimize);
+                    SetRememberCloseChoice(true);
                 }
             }
-            finally
+
+            if (minimize)
             {
-                _isCloseDialogOpen = false;
+                if (!remembered) ShowBackgroundNotification();
+                sender.Hide();
+                RaiseWindowVisibilityChanged();
             }
+            else ExitApplication(SessionEvent.WindowExit);
         }
         catch (Exception ex)
         {
             SessionLog.Record(SessionEvent.CloseFailed, ex);
-            Debug.WriteLine($"Window closing failed: {ex.Message}");
-            if (!_isExiting)
-            {
-                args.Cancel = false;
-            }
         }
     }
 
@@ -346,7 +285,6 @@ public class WindowsController : BasePlatformController
     {
         _isExiting = true;
         _isResizeMoveActive = false;
-        _isCloseDialogOpen = false;
 
         if (_appWindow is not null)
         {
@@ -356,7 +294,7 @@ public class WindowsController : BasePlatformController
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"AppWindow closing cleanup failed: {ex.Message}");
+                SessionLog.Record(SessionEvent.ShutdownFailed, ex);
             }
             _appWindow = null;
         }
@@ -369,7 +307,7 @@ public class WindowsController : BasePlatformController
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Window subclass cleanup failed: {ex.Message}");
+                SessionLog.Record(SessionEvent.ShutdownFailed, ex);
             }
             _subclassProc = null;
             _windowHandle = IntPtr.Zero;
@@ -381,16 +319,17 @@ public class WindowsController : BasePlatformController
             {
                 _trayIcon.LeftClickCommand = null;
                 _trayIcon.DoubleClickCommand = null;
-                FlyoutBase.SetContextFlyout(_trayIcon, null);
+                _trayMenu?.Detach();
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Tray cleanup failed: {ex.Message}");
+                SessionLog.Record(SessionEvent.ShutdownFailed, ex);
             }
         }
 
         _platformWindow = null;
-        _showAppMenuItem = null;
+        _trayMenu = null;
+        _trayIcon = null;
         _isTrayIconInitialized = false;
     }
 
@@ -420,7 +359,7 @@ public class WindowsController : BasePlatformController
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Tray icon initialization failed: {ex.Message}");
+            SessionLog.Record(SessionEvent.UiCallbackFailed, ex, operation: UiOperation.Tray);
         }
     }
 
@@ -444,17 +383,6 @@ public class WindowsController : BasePlatformController
             Foreground = new SolidColorBrush(Colors.White),
             FontSize = 72
         };
-    }
-
-    private void UpdateTrayMenuState(bool isMinimizedToTray)
-    {
-        if (_isExiting)
-            return;
-
-        if (_showAppMenuItem is not null)
-        {
-            _showAppMenuItem.IsEnabled = isMinimizedToTray;
-        }
     }
 
     private void ShowBackgroundNotification()
@@ -494,6 +422,14 @@ public class WindowsController : BasePlatformController
 
     private IntPtr WindowSubclassProc(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, IntPtr dwRefData)
     {
+        // Never propagate a managed event-handler exception across the Win32 callback.
+        try { HandleWindowMessage(hWnd, message, wParam); }
+        catch (Exception ex) { SessionLog.Record(SessionEvent.UiCallbackFailed, ex, operation: UiOperation.WindowMessage); }
+        return DefSubclassProc(hWnd, message, wParam, lParam);
+    }
+
+    private void HandleWindowMessage(IntPtr hWnd, uint message, IntPtr wParam)
+    {
         switch (message)
         {
             case 0x001A when wParam == 0x1043: // WM_SETTINGCHANGE, SPI_SETCLIENTAREAANIMATION
@@ -508,13 +444,7 @@ public class WindowsController : BasePlatformController
 
             case WmExitSizeMove:
                 _isResizeMoveActive = false;
-                MainThread.BeginInvokeOnMainThread(() =>
-                {
-                    if (!_isExiting)
-                    {
-                        RaiseWindowResizeCompleted();
-                    }
-                });
+                if (!_isExiting) RaiseWindowResizeCompleted();
                 break;
 
             case WmNcDestroy:
@@ -527,8 +457,6 @@ public class WindowsController : BasePlatformController
                 _isResizeMoveActive = false;
                 break;
         }
-
-        return DefSubclassProc(hWnd, message, wParam, lParam);
     }
 
     private const uint WmEnterSizeMove = 0x0231;

@@ -79,14 +79,15 @@ public class TokenStorageService
         }
     }
 
-    // Serialize both writes against refresh. Restore the previous encrypted record on list failure.
-    internal async Task<string> CommitLoginAsync(string id, string access, string? refresh, Func<Task> commit)
+    // Restore the previous encrypted record if the account list or ownership check fails.
+    internal async Task<string> CommitLoginAsync(string id, string access, string? refresh, Func<Task> commit,
+        int? expiresInSeconds = null)
     {
         await _fileSemaphore.WaitAsync();
         try
         {
             // Return to the caller's context for the account-list callback.
-            var (store, old, effectiveRefresh) = await StageLoginAsync(id, access, refresh);
+            var (store, old, effectiveRefresh) = await StageLoginAsync(id, access, refresh, expiresInSeconds);
             try { await commit(); }
             catch
             {
@@ -102,7 +103,7 @@ public class TokenStorageService
     }
 
     private async Task<(Dictionary<string, StoredTokenSet> Store, StoredTokenSet? Old, string Refresh)> StageLoginAsync(
-        string id, string access, string? refresh)
+        string id, string access, string? refresh, int? expiresInSeconds)
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var store = await LoadStoreAsync();
@@ -120,7 +121,8 @@ public class TokenStorageService
         store[id] = new StoredTokenSet
         {
             AccessToken = LocalDataProtector.Protect(access, ProtectionPurpose),
-            RefreshToken = LocalDataProtector.Protect(refresh, ProtectionPurpose)
+            RefreshToken = LocalDataProtector.Protect(refresh, ProtectionPurpose),
+            ExpiresAt = expiresInSeconds.HasValue ? DateTime.UtcNow.AddSeconds(expiresInSeconds.Value) : null
         };
         await SaveStoreAsync(store);
         return (store, old, refresh);
@@ -251,6 +253,49 @@ public class TokenStorageService
                 ?? throw new InvalidDataException();
         }
         catch (FileNotFoundException) { return new(); }
+    }
+
+    // Import may add credentials, never replace an existing login. Keep the
+    // vault locked until the account file is durable or the addition rolled back.
+    internal async Task CommitImportAsync(IReadOnlyList<(string Id, string? Access, string? Refresh)> additions,
+        Func<Task> commit)
+    {
+        if (additions.Count == 0)
+        {
+            await commit();
+            return;
+        }
+        await _fileSemaphore.WaitAsync();
+        try
+        {
+            var previous = await StageImportAsync(additions);
+            try { await commit(); }
+            catch
+            {
+                if (previous != null) await SaveStoreAsync(previous);
+                else File.Delete(_filePath);
+                throw;
+            }
+        }
+        finally { _fileSemaphore.Release(); }
+    }
+
+    private async Task<Dictionary<string, StoredTokenSet>?> StageImportAsync(
+        IReadOnlyList<(string Id, string? Access, string? Refresh)> additions)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        bool existed = File.Exists(_filePath);
+        var previous = await LoadStoreAsync();
+        var staged = new Dictionary<string, StoredTokenSet>(previous);
+        foreach (var (id, access, refresh) in additions)
+        {
+            if (previous.TryGetValue(id, out var stored) &&
+                (!string.IsNullOrEmpty(stored.AccessToken) || !string.IsNullOrEmpty(stored.RefreshToken)))
+                throw new InvalidDataException("Import would overwrite stored credentials.");
+            staged[id] = new() { AccessToken = Upgrade(access), RefreshToken = Upgrade(refresh) };
+        }
+        await SaveStoreAsync(staged);
+        return existed || previous.Count != 0 ? previous : null;
     }
 
     internal async Task SaveAccountTokensAsync(

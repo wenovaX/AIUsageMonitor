@@ -62,6 +62,12 @@ foreach (bool mac in new[] { false, true })
             foreach (var fg in new[] { "TextPrimary", "TextSecondary", "TextMuted", "GaugeMedium", "GaugeWarning", "Success", "Danger" })
                 Contrast(fg, bg);
         Contrast("ActionText", "ActionBackground");
+        foreach (var agent in new[] { "CodexLaunch", "AgyLaunch" })
+            foreach (var edge in new[] { "Start", "End" })
+            {
+                Contrast("AgentLaunchText", agent + edge, 6);
+                Contrast(agent + "Spark", agent + edge, 4.5);
+            }
         foreach (string role in new[] { "GaugeRefillStar", "RefillTealText", "RefillGoldText", "RefillOrangeText" })
             Contrast(role, "Canvas");
         foreach (var band in new[] { "Short", "Long", "Medium", "Warning" })
@@ -81,6 +87,8 @@ Check(edited["Canvas"] == "#EEF0FF" && defaults["Canvas"] != edited["Canvas"] &&
       edited["TextPrimary"] == defaults["TextPrimary"], "Override isolation");
 foreach (var invalid in new[] { "[]", """{"other":{}}""", """{"dark":{"Typo":"#EEEEEE"}}""",
     """{"light":{"Canvas":"#GGGGGG"}}""", """{"light":{"Canvas":null}}""",
+    """{"\uD800":{}}""", """{"dark":{"\uDC00":"#123456"}}""",
+    """{"dark":{"TextPrimary":"\uD800"}}""",
     """{"light":{"Canvas":"#EEEEEE","Canvas":"#000000"}}""" })
 {
     try { Read(invalid); throw new Exception("Invalid theme accepted"); }

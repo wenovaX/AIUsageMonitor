@@ -142,12 +142,10 @@ internal sealed partial class WorkspaceGaugeTile
                 for (int j = 1; j < count; j++) path.AddLineToPoint(points[j].X, points[j].Y);
                 line.Path = path;
             }
-            float intensity = mark.Pulse ?? 0;
             line.StrokeColor = ink.ToPlatform().CGColor;
-            line.LineWidth = 1f + mark.Strength * (.8f + .45f * intensity);
-            line.Opacity = mark.Strength * (.82f + .18f * intensity);
-            double duration = motion && mark.Moving && mark.HasGlow ?
-                (mark.Pulse.HasValue ? CardMotion.FastDrift : CardMotion.Drift) + 1.6 * (1 - mark.Strength) : 0;
+            line.LineWidth = mark.TrailWidth;
+            line.Opacity = mark.TrailOpacity;
+            double duration = motion && mark.Moving && mark.HasGlow ? mark.DriftPeriod : 0;
             if (row.DriftDuration != duration)
             {
                 row.DriftDuration = duration;

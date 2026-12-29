@@ -38,13 +38,17 @@ public static class JsonFileUtility
         return Deserialize<T>(json, options);
     }
 
-    public static async Task WriteAsync<T>(string path, T value, JsonSerializerOptions? options = null)
+    public static async Task WriteAsync<T>(string path, T value, JsonSerializerOptions? options = null,
+        Action<string, string>? verify = null)
     {
+        StorageLocation.RequireActiveStore();
         var json = Serialize(value, options);
         var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
             await File.WriteAllTextAsync(temporaryPath, json, Utf8);
+            verify?.Invoke(temporaryPath, json);
+            StorageLocation.RequireActiveStore();
             File.Move(temporaryPath, path, overwrite: true);
         }
         finally
@@ -59,6 +63,7 @@ public static class JsonFileUtility
 
     public static void Write<T>(string path, T value, JsonSerializerOptions? options = null)
     {
+        StorageLocation.RequireActiveStore();
         var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
