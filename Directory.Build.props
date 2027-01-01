@@ -7,9 +7,11 @@
     <BuildWorkRoot>$(BuildRoot)temp\msbuild\$(BuildLane)\$(MSBuildProjectName)\</BuildWorkRoot>
     <BaseIntermediateOutputPath>$(BuildWorkRoot)obj\</BaseIntermediateOutputPath>
     <!-- On macOS only the main Release app lives outside the disposable tree. -->
+    <BuildOutputName>$(MSBuildProjectName)</BuildOutputName>
+    <BuildOutputName Condition="'$(MSBuildProjectName)' == 'AiDeck'">AIUsageMonitor</BuildOutputName>
     <BaseOutputPath>$(BuildWorkRoot)bin\</BaseOutputPath>
     <BaseOutputPath Condition="'$(BuildLane)' == 'development' and
-        (!$([MSBuild]::IsOSPlatform('OSX')) or ('$(MSBuildProjectName)' == 'AIUsageMonitor' and '$(Configuration)' == 'Release'))">$(BuildRoot)development\$(MSBuildProjectName)\bin\</BaseOutputPath>
+        (!$([MSBuild]::IsOSPlatform('OSX')) or ('$(MSBuildProjectName)' == 'AiDeck' and '$(Configuration)' == 'Release'))">$(BuildRoot)development\$(BuildOutputName)\bin\</BaseOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**;build\**;tempbin\**;tempobj\**</DefaultItemExcludes>
   </PropertyGroup>
 </Project>

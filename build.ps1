@@ -10,7 +10,7 @@ $buildRoot = Join-Path $root 'build'
 $jobId = (Get-Date -Format 'yyyyMMdd_HHmmss') + '_' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $jobTemp = Join-Path $buildRoot "temp/jobs/$jobId"
 $framework = 'net10.0-windows10.0.19041.0'
-$common = @('AIUsageMonitor.csproj', '-f', $framework, "-p:TargetFrameworks=$framework", '-r', 'win-x64',
+$common = @('AiDeck.csproj', '-f', $framework, "-p:TargetFrameworks=$framework", '-r', 'win-x64',
     '-p:UseMonoRuntime=false', '-p:UseSharedCompilation=false', '-nr:false')
 
 if ($Target -eq 'Store') {

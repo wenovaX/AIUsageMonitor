@@ -15,7 +15,7 @@ Mac은 Antigravity와 Codex를 지원합니다. API 카드와 계정 파일 가�
 프로젝트 루트에서 실행합니다.
 
 ```sh
-dotnet build AIUsageMonitor.csproj -p:TargetFrameworks=net10.0-maccatalyst -f net10.0-maccatalyst -r maccatalyst-arm64 -c Debug
+dotnet build AiDeck.csproj -p:TargetFrameworks=net10.0-maccatalyst -f net10.0-maccatalyst -r maccatalyst-arm64 -c Debug
 ```
 
 Debug 빌드는 `~/.local/bin/agy`가 있으면 Google 서명을 확인하고 앱에 포함합니다.<br>
@@ -32,7 +32,7 @@ Release 빌드는 `AgyCliPath`를 지정한 경우에만 포함합니다. CLI를
 기존 계정이 있다면 **개인용 앱을 처음 열기 전에** [데이터 이전](#저장-및-이전)을 완료하세요. 실행 중인 앱을 유지하며 빌드만 확인하려면 `-p:BuildLane=benchmark`를 추가하세요.
 
 ```sh
-dotnet publish AIUsageMonitor.csproj -p:TargetFrameworks=net10.0-maccatalyst -f net10.0-maccatalyst -r maccatalyst-arm64 -c Release -p:MacDistribution=Personal -p:CreatePackage=false -p:AgyCliPath="$HOME/.local/bin/agy"
+dotnet publish AiDeck.csproj -p:TargetFrameworks=net10.0-maccatalyst -f net10.0-maccatalyst -r maccatalyst-arm64 -c Release -p:MacDistribution=Personal -p:CreatePackage=false -p:AgyCliPath="$HOME/.local/bin/agy"
 ```
 
 Release는 NativeAOT를 사용합니다. Mono로 비교하려면 `-p:PublishAot=false`를 추가합니다.<br>

@@ -30,7 +30,7 @@ Check(WindowPlacement.Fit(120, 90, 1130, 900, 0, 0, 1920, 1040, 1)
     == new WindowPlacement(120, 90, 1130, 900, 850, 700), "Valid restored size changed");
 
 var root = new DirectoryInfo(AppContext.BaseDirectory);
-while (root != null && !File.Exists(Path.Combine(root.FullName, "AIUsageMonitor.csproj"))) root = root.Parent;
+while (root != null && !File.Exists(Path.Combine(root.FullName, "AiDeck.csproj"))) root = root.Parent;
 if (root == null) throw new DirectoryNotFoundException();
 var files = new[] { root.FullName, Path.Combine(root.FullName, "Views"), Path.Combine(root.FullName, "Resources", "Styles") }
     .SelectMany(path => Directory.EnumerateFiles(path, "*.xaml"));

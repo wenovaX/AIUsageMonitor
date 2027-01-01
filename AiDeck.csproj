@@ -35,6 +35,7 @@
 		<ApplicationTitle>AI Deck</ApplicationTitle>
 		<!-- WinUI resolves bundled resources by host name. Build the host and assembly together.
 		     Mac keeps its original executable, bundle ID and storage identity. -->
+		<AssemblyName>AIUsageMonitor</AssemblyName>
 		<AssemblyName Condition="$(TargetFramework.Contains('-windows'))">AIDeck</AssemblyName>
 		<AssemblyTitle>$(ApplicationTitle)</AssemblyTitle>
 		<Product>$(ApplicationTitle)</Product>

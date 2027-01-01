@@ -7,7 +7,7 @@
 AI Deck uses .NET 10 and .NET MAUI.<br>
 Windows uses WinUI 3. For macOS builds and data migration, see the [Mac Catalyst guide](MAC_PORT.kr.md).
 
-Keep `AIUsageMonitor.csproj`, the root namespace, app IDs, credential keys and data paths unchanged.<br>
+Use `AiDeck.csproj`, and keep the root namespace, app IDs, credential keys and data paths unchanged.<br>
 The [upgrade guide](USAGE_GUIDE.md#updating-from-aiusagemonitor) explains how existing users keep their sign-ins.
 
 | Area | Entry points |

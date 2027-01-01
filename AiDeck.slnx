@@ -4,7 +4,7 @@
     <BuildType Name="Publish" />
     <BuildType Name="Release" />
   </Configurations>
-  <Project Path="AIUsageMonitor.csproj">
+  <Project Path="AiDeck.csproj">
     <Deploy Solution="Publish|*" />
     <Deploy Solution="Release|*" />
   </Project>
