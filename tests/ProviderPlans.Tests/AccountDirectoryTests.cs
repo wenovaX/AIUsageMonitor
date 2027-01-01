@@ -24,9 +24,7 @@ internal static class AccountDirectoryTests
             new() { Provider = GeminiApi, id = "same", ProjectId = "demo-gemini", last_updated = cutoff.AddTicks(1) },
             new() { Provider = OpenAiApi, id = "same", ProjectId = "demo-openai" }
         ];
-        bool linked = false;
-        int probes = 0;
-        var directory = new AccountDirectory(google, codex, api, id => { probes++; return linked && id == cloud.id; });
+        var directory = new AccountDirectory(google, codex, api);
         var cache = new ProviderSnapshots();
         IReadOnlyList<ProviderAccount> Read(bool anonymous = false) => cache.Read(directory, anonymous);
         Check(directory.Find(Antigravity, "same") == cloud && directory.Find(Codex, "same") == cli &&
@@ -38,7 +36,7 @@ internal static class AccountDirectoryTests
         Check(directory[0] == cloud && directory.RefreshBatch(cutoff).Select(x => x.Account)
             .SequenceEqual([cloud, cli, api[1]]), "Stale filter or live store changed");
         var original = Read();
-        Check(ReferenceEquals(original, Read()) && probes == 1, "Unchanged read performed work");
+        Check(ReferenceEquals(original, Read()), "Unchanged read performed work");
         cli.IsRefreshing = true;
         var busy = Read();
         Check(busy[1].IsRefreshing && !original[1].IsRefreshing && ReferenceEquals(original[1].Quotas, busy[1].Quotas)
@@ -47,8 +45,7 @@ internal static class AccountDirectoryTests
         var connected = Read();
         Check(connected[0].HasGoogleLogin && !connected[0].AgyLinked && !original[0].HasGoogleLogin &&
             ReferenceEquals(connected[1], busy[1]), "Metadata-only connection lost");
-        linked = true;
-        cache.Invalidate(cloud);
+        cloud.AgyLinked = true;
         var verified = Read();
         Check(verified[0].AgyLinked && verified[0].HasGoogleLogin && !connected[0].AgyLinked, "CLI link not invalidated");
         cloud.AgyNeedsRelink = true;
@@ -79,6 +76,10 @@ internal static class AccountDirectoryTests
         LocalizationManager.Initialize("ko");
         Check(Read(true)[2].DisplayName == LocalizationManager.Format("api_projects.anonymous", 1) &&
             !ReferenceEquals(Read(true), hidden), "Language change lost");
+        Check(Read(true)[0].AgyLinked && !System.Text.Json.JsonSerializer.Serialize(cloud).Contains(nameof(cloud.AgyLinked)),
+            "Display state lost on privacy change or persisted to disk");
+        google[0] = new CloudAccount { id = cloud.id };
+        Check(!Read()[0].AgyLinked, "Replacement inherited a stale link");
         google.Clear();
         Check(Read().Count == 3 && directory.Find(Antigravity, cloud.id) is null && Read()[0].Provider == Codex,
             "Removed account still present");

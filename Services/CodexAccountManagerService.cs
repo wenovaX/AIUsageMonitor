@@ -7,10 +7,11 @@ public class CodexAccountManagerService
 {
     internal const string FileName = "codex_accounts.json";
     private readonly string _filePath;
-    private bool _readFailed;
+    internal bool LoadFailed { get; private set; }
+    internal bool IsReadOnly { get; private set; }
     private void EnsureWritable()
     {
-        if (_readFailed) throw new InvalidDataException("Account data could not be loaded.");
+        if (IsReadOnly) throw new InvalidDataException("Account data could not be loaded.");
     }
 
     private readonly TokenStorageService _tokenStorage;
@@ -33,12 +34,18 @@ public class CodexAccountManagerService
         try
         {
             var files = await startup;
-            if (files.Codex is not { } json) return;
-            var list = AccountFileData.Codex(json, out bool migrate);
+            var source = files.Codex;
+            var peer = files.Google;
+            LoadFailed = source.Incomplete;
+            IsReadOnly = LoadFailed || peer.Incomplete;
+            if (source.Json is not { } json) return;
+            var list = AccountFileData.Codex(json, out bool migrate, damaged: () => LoadFailed = true);
+            IsReadOnly |= LoadFailed;
             foreach (var row in list)
             {
-                if (row.CliProfileId.HasValue || !files.ConflictsWith(row.id)) continue;
-                if (row.access_token.Length != 0 || row.refresh_token.Length != 0) _readFailed = true;
+                // Private CLI credentials never come from the shared vault.
+                if (!LoadFailed && (row.CliProfileId.HasValue || peer.CanUseSharedKey(row.id))) continue;
+                if (row.access_token.Length != 0 || row.refresh_token.Length != 0) IsReadOnly = true;
                 row.access_token = row.refresh_token = "";
                 row.HasCredentialConflict = row.HasError = true;
             }
@@ -46,6 +53,7 @@ public class CodexAccountManagerService
                 list.Where(account => !account.CliProfileId.HasValue && !account.HasCredentialConflict).Select(account => account.id));
             foreach (var acc in list)
             {
+                if (acc.HasCredentialConflict) continue;
                 if (acc.CliProfileId is { } profileId)
                 {
                     acc.SubscriptionUntil = await CodexCliService.ReadSubscriptionUntilAsync(profileId, acc.email, acc.plan_type);
@@ -58,12 +66,12 @@ public class CodexAccountManagerService
             Accounts.Clear();
             foreach (var acc in list) Accounts.Add(acc);
 
-            if (migrate && !_readFailed)
+            if (migrate && !IsReadOnly)
                 await SaveAccountsAsync();
         }
         catch (Exception ex)
         {
-            _readFailed = true;
+            LoadFailed = IsReadOnly = true;
             Log.Error($"Failed to load codex accounts ({ex.GetType().Name})");
         }
     }
@@ -244,12 +252,13 @@ public class CodexAccountManagerService
     public async Task ImportAccountsAsync(string sourcePath, IEnumerable<string>? reservedIds = null)
     {
         EnsureWritable();
-        var json = await JsonFileUtility.ReadTextAsync(sourcePath);
+        var json = await AccountFileReader.ReadTextAsync(sourcePath);
         await _saveSemaphore.WaitAsync();
         try
         {
+            var reserved = await AccountFileReader.ReservedAsync(codex: false, reservedIds);
             var rows = Accounts.ToList();
-            foreach (var incoming in AccountFileData.Codex(json, out _, rows, reservedIds))
+            foreach (var incoming in AccountFileData.Codex(json, out _, rows, reserved))
             {
                 int index = rows.FindIndex(a => IsSameAccount(a, incoming));
                 if (index < 0) { rows.Add(incoming); continue; }

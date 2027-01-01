@@ -180,9 +180,9 @@ internal static class AccountActionTests
             }
 
             if ((await Link("different@example.invalid"))?.ErrorKey != "errors.agy_mismatch" ||
-                verified != 0 || actions.AgyProfiles.IsLinked(google.id))
+                verified != 0 || google.AgyLinked || actions.AgyProfiles.IsLinked(google.id))
                 throw new Exception("Wrong agy identity accepted");
-            if ((await Link(google.email))?.Account != google || verified != 1 || !actions.AgyProfiles.IsLinked(google.id))
+            if ((await Link(google.email))?.Account != google || verified != 1 || !google.AgyLinked || !actions.AgyProfiles.IsLinked(google.id))
                 throw new Exception("Matching agy profile was not linked");
             var home = actions.AgyProfiles.CurrentHome(google.id);
             if (home == null || (await Link(google.email))?.ErrorKey == null || verified != 1 ||

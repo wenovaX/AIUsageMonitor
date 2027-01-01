@@ -73,6 +73,7 @@ public partial class MainPage
         else
         {
             RenderWorkspaceOverview();
+            _ = ShowAccountRecoveryAsync();
             if (_deferredTabPreparation is { } prepare)
             {
                 _deferredTabPreparation = null;

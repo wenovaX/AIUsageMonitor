@@ -51,7 +51,7 @@ internal static class GoogleRadarTests
             var http = new Google { RejectToken = scenario == "unauthorized" };
             using var client = new HttpClient(http);
             var radar = new GoogleRadarService(new GoogleApiService(client), new OAuthService());
-            var account = new CloudAccount { email = "fixture@example.com", access_token = "old", refresh_token = "saved" };
+            var account = new CloudAccount { AgyLinked = true, email = "fixture@example.com", access_token = "old", refresh_token = "saved" };
             var login = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             // Null login prevents real CLI discovery or usage.
@@ -71,7 +71,7 @@ internal static class GoogleRadarTests
                     release.SetResult(null);
                 }
                 await refresh.WaitAsync(timeout);
-                if (scenario != "success" || account.access_token != "new" || account.refresh_token != "rotated" ||
+                if (scenario != "success" || account.AgyLinked || account.access_token != "new" || account.refresh_token != "rotated" ||
                     account.credits != 2 || account.quotas.Count == 0)
                     throw new Exception($"Incorrect Google refresh result ({scenario})");
             }
@@ -83,7 +83,7 @@ internal static class GoogleRadarTests
                 release.TrySetResult(null);
                 http.Release.TrySetResult();
             }
-            if (scenario != "success" && (account.access_token != "old" || account.refresh_token != "saved" ||
+            if (scenario != "success" && (!account.AgyLinked || account.access_token != "old" || account.refresh_token != "saved" ||
                 account.quotas.Count > 0 || account.CreditsReported == true))
                 throw new Exception($"Discarded refresh changed account ({scenario})");
         }

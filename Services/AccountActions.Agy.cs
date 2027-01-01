@@ -12,6 +12,7 @@ internal sealed partial class AccountActions
     internal Task<AccountResult?> ConnectAgyAsync(Request request, CloudAccount? account, bool anonymous,
         Action<CloudAccount> verified, bool onlyIfUnlinked = false) => request.RunAsync(async () =>
     {
+        if (google.IsReadOnly) return new(ErrorKey: "account.recovery");
         var profiles = AgyProfiles;
         bool connected = false;
         try
@@ -58,6 +59,7 @@ internal sealed partial class AccountActions
 
                 connected = true;
                 request.Check(AiProvider.Antigravity, account);
+                account.AgyLinked = true;
                 verified(account);
 #if MACCATALYST
                 var (usageId, usageEmail) = (account.id, account.email);

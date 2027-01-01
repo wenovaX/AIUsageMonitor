@@ -10,6 +10,7 @@ internal sealed partial class AccountActions
     internal Task<AccountResult?> ConnectMetadataAsync(Request request, CloudAccount account,
         Action<CloudAccount> linked) => request.RunAsync(async () =>
     {
+        if (google.IsReadOnly) return new(ErrorKey: "account.recovery");
         request.Check(AiProvider.Antigravity, account);
         var login = await radar.AuthorizeAsync(request.Token);
         var info = await radar.GetUserInfoAsync(login.access_token, request.Token);

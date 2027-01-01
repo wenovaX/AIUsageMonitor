@@ -19,6 +19,9 @@ public class CloudAccount : INotifyPropertyChanged, IRefreshableAccount
     internal bool GoogleSessionOnly { get; set; }
     // Only a confirmed private CLI login failure can request repair. This is
     // independent of the Google connection and is rechecked on each app run.
+    // Display state belongs to this in-memory row only. Authentication and
+    // terminal launch must still resolve and verify the actual private home.
+    [JsonIgnore] internal bool AgyLinked { get; set; }
     [JsonIgnore] internal bool AgyNeedsRelink { get; set; }
     internal bool HasGoogleLogin => !string.IsNullOrWhiteSpace(refresh_token) || !string.IsNullOrWhiteSpace(access_token);
     internal bool HasCreditBalance => CreditsReported ?? (credits != 0);

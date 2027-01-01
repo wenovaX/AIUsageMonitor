@@ -7,17 +7,15 @@ namespace AIUsageMonitor.Services;
 internal sealed class AccountDirectory
 {
     private readonly IReadOnlyList<IRefreshableAccount>[] _stores;
-    private readonly Func<string, bool>? _isAgyLinked;
     private readonly IObservedProvider[] _sources;
     private CancellationTokenSource? _starting;
     internal ProviderRegistry Registry { get; }
 
     internal AccountDirectory(IReadOnlyList<CloudAccount> google, IReadOnlyList<CodexAccount> codex,
-        IReadOnlyList<ApiProjectAccount>? projects = null, Func<string, bool>? isAgyLinked = null,
+        IReadOnlyList<ApiProjectAccount>? projects = null,
         IEnumerable<IObservedProvider>? observations = null)
     {
         _stores = projects is null ? [google, codex] : [google, codex, projects];
-        _isAgyLinked = isAgyLinked;
         var sources = observations?.ToArray() ?? [];
         Registry = sources.Length == 0 ? ProviderRegistry.Default :
             new(ProviderRegistry.Platform, sources.Select(s => s.Descriptor).ToArray());
@@ -145,7 +143,7 @@ internal sealed class AccountDirectory
     internal ProviderAccount Project(int index, bool anonymous, DateTimeOffset? at = null) => Resolve(index, out int localIndex) switch
     {
         ObservedAccount observed => observed.Project(localIndex, anonymous),
-        CloudAccount account => ProviderAccountCatalog.Project(account, localIndex, anonymous, _isAgyLinked?.Invoke(account.id) == true, at),
+        CloudAccount account => ProviderAccountCatalog.Project(account, localIndex, anonymous, account.AgyLinked, at),
         CodexAccount account => ProviderAccountCatalog.Project(account, localIndex, anonymous),
         ApiProjectAccount project => ProviderAccountCatalog.Project(project, localIndex, anonymous),
         _ => throw new ArgumentOutOfRangeException(nameof(index))

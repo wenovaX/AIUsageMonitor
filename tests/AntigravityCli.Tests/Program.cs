@@ -582,11 +582,11 @@ static async Task CheckCliEnvironmentAsync()
         Console.WriteLine("PASS agy reconnect rejects lone disabled Gemini, keeps login and accepts verified weekly zero");
         var forbiddenShared = new Lazy<Task<string?>>(() => throw new Exception("Private profile used shared login"));
         await CliCreditTests.CheckProfileAsync(profiles, a, first, identity);
-        Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits)> Route(AntigravityTiming? timing = null) =>
+        Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits, bool Linked)> Route(AntigravityTiming? timing = null) =>
             Task.Run(() => GoogleRadarService.ReadWindowsUsageOnWorkerAsync(a, first, default, forbiddenShared, profiles, timing));
         var verifiedTiming = new AntigravityTiming(1);
         var verified = await Route(verifiedTiming);
-        Check(verified.Quotas.Count == 2 && verified.NeedsRelink == false && verifiedTiming.Cli == AgyOutcome.Ok,
+        Check(verified.Linked && verified.Quotas.Count == 2 && verified.NeedsRelink == false && verifiedTiming.Cli == AgyOutcome.Ok,
             "Verified private quota routing");
         foreach (var probe in new[] { "signed-out", "expired", "denied", "network", "unknown", "malformed" })
         {

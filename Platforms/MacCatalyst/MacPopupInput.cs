@@ -35,7 +35,8 @@ public partial class MainPage
         _refreshShortcutObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             new NSString("AIUsage.RefreshShortcut"), note =>
             {
-                if (!_macShutdown.Started && RefreshShortcutTarget is { } target)
+                if (!_macShutdown.Started && !IsBusy && !AccountMenuOverlay.IsVisible && Navigation.ModalStack.Count == 0 &&
+                    RefreshShortcutTarget is { AllowsRefreshShortcut: true } target)
                     _ = MacCallback.RunAsync(target.RefreshAllAsync);
             });
 #if MAC_PERSONAL

@@ -8,7 +8,7 @@
   </PropertyGroup>
   <Import Project="../CliSources.props" />
   <ItemGroup>
-    <Compile Include="../../Services/AccountFileData.cs" />
+    <Compile Include="../../Services/AccountFileData.cs;../../Services/AccountFileReader.cs" />
     <Compile Include="../../Services/QuotaWindows.cs" />
     <Compile Include="../../Services/AccountManagerService.cs;../../Services/CodexAccountManagerService.cs;../../Services/LegacyAccountTokenReader.cs;../../Models/CodexModels.cs" />
     <Compile Include="../../Services/WorkspaceViewOptions.cs" />

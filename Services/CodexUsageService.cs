@@ -101,10 +101,10 @@ internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api
     // workspace can have several members, including rows now linked to the CLI.
     private bool IsExclusiveKey(CodexAccount account, string key)
     {
-        if (string.IsNullOrWhiteSpace(key)) return false;
-        var canonical = AccountFileData.IdentityKey(key);
+        if (string.IsNullOrWhiteSpace(key) || accounts.IsReadOnly || google.IsReadOnly) return false;
+        var canonical = AccountIdentityIndex.Key(key);
         bool Matches(string? value) =>
-            string.Equals(canonical, AccountFileData.IdentityKey(value), StringComparison.OrdinalIgnoreCase);
+            string.Equals(canonical, AccountIdentityIndex.Key(value), StringComparison.OrdinalIgnoreCase);
         return !accounts.Accounts.Any(other => other != account && (Matches(other.id) || Matches(other.account_id)))
             && !google.Accounts.Any(other => Matches(other.id));
     }

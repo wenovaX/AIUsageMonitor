@@ -24,8 +24,29 @@ public partial class MainPage
             _pagePlatform.OnWorkspaceReady();
             _refresh.Configure(NotificationSettings.EnableBackgroundRefresh, NotificationSettings.RefreshIntervalMinutes,
                 immediate: true);
+            await ShowAccountRecoveryAsync();
         }
         catch (Exception ex) { Log.Error("Unable to initialize account refresh", ex); }
+    }
+
+    private bool _recoveryShown;
+
+    private async Task ShowAccountRecoveryAsync()
+    {
+        if (_recoveryShown || !_refresh.Loaded || _refresh.Stopping || IsMenuOnly ||
+            (!_accountManager.IsReadOnly && !_codexAccountManager.IsReadOnly)) return;
+        _recoveryShown = true;
+        var provider = (_accountManager.LoadFailed, _codexAccountManager.LoadFailed) switch
+        {
+            (true, false) => AiProvider.Antigravity.Label(),
+            (false, true) => AiProvider.Codex.Label(),
+            _ => $"{AiProvider.Antigravity.Label()} · {AiProvider.Codex.Label()}"
+        };
+        try
+        {
+            await DisplayAlertAsync(provider, LocalizationManager.Text("account.recovery"), LocalizationManager.Text("common.ok"));
+        }
+        catch (Exception ex) { Log.Error($"Account recovery notice unavailable ({ex.GetType().Name})"); }
     }
 
     private void OnPlatformWindowVisibilityChanged(object? sender, EventArgs e) =>

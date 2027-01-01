@@ -137,7 +137,7 @@ public partial class MainPage
                 return;
             }
 #endif
-            if (e.Key is VirtualKey.R or VirtualKey.T && !e.KeyStatus.WasKeyDown &&
+            if (e.Key is VirtualKey.R or VirtualKey.T or VirtualKey.F5 && !e.KeyStatus.WasKeyDown &&
                 page.RefreshShortcutTarget is { } target && page.TryWorkspaceShortcut(e, target))
                 return;
 

@@ -16,7 +16,7 @@
   <Import Project="../AccountSources.props" />
   <Import Project="../CliSources.props" />
   <ItemGroup>
-    <Compile Include="../../Services/AccountFileData.cs" />
+    <Compile Include="../../Services/AccountFileData.cs;../../Services/AccountFileReader.cs" />
     <Compile Include="../../Services/Projects/*.cs" />
     <Compile Include="../../Services/TerminalProtection.cs;../../Services/TerminalSessions.cs;../../Services/TerminalProjects.cs;../../Services/AntigravityProfiles.cs;../../Services/AntigravityCliStatus.cs" />
     <Compile Include="../../ViewModels/WorkspaceHomeViewModel.cs;../../Services/WorkspaceAliases.cs;../../Services/WorkspaceViewOptions.cs;../../Services/DocumentationPreview.cs" />

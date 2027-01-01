@@ -46,9 +46,6 @@ namespace AIUsageMonitor
             builder.Services.AddTransient(services => new AccountDirectory(
                 services.GetRequiredService<AccountManagerService>().Accounts,
                 services.GetRequiredService<CodexAccountManagerService>().Accounts,
-#if MACCATALYST || WINDOWS_PROJECTS
-                isAgyLinked: AntigravityProfiles.Current.IsLinked,
-#endif
 #if !MACCATALYST
                 projects: services.GetRequiredService<ApiProjectUsageService>().Accounts,
 #endif

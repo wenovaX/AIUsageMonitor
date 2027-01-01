@@ -15,7 +15,9 @@ public partial class MainPage
 
     private static bool IsWorkspaceShortcut(VirtualKey key, bool control, bool shift, bool other, bool blocked)
     {
-        if (blocked || !control || other) return false;
+        if (blocked || other) return false;
+        if (key == VirtualKey.F5) return !control && !shift;
+        if (!control) return false;
 #if WINDOWS_PROJECTS
         if (key == VirtualKey.T && shift) return true;
 #endif
@@ -52,6 +54,7 @@ public partial class MainPage
             return true;
         }
 #endif
+        if (!target.AllowsRefreshShortcut) return false;
         e.Handled = true;
         _ = target.RefreshAllAsync();
         return true;

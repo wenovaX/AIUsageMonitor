@@ -11,6 +11,7 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
     internal Task<AccountResult?> ConnectCodexAsync(Request request, CodexAccount? existing, bool anonymous) =>
         request.RunAsync(async () =>
         {
+            if (codex.IsReadOnly) return new(ErrorKey: "account.recovery");
             request.Check(AiProvider.Codex, existing);
             var previous = existing?.CliProfileId;
             var retire = previous;
@@ -91,7 +92,7 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             // Cleanup must never throw inside LoginAndSaveAsync's rollback boundary.
             if (retire is Guid old && !codex.Accounts.Any(a => a.CliProfileId == old))
                 await cli.DiscardProfileAsync(old);
-            if (migrated && connected != null && !google.Accounts.Any(a => a.id == connected.id) &&
+            if (migrated && connected != null && !google.LoadFailed && !google.Accounts.Any(a => a.id == connected.id) &&
                 !codex.Accounts.Any(a => a != connected && (a.id == connected.id || a.account_id == connected.id)))
                 await tokens.RemoveTokensAsync(connected.id);
             return new(connected);
@@ -105,6 +106,8 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
     internal Task<AccountResult?> ImportAsync(Request request, AiProvider provider, string path) =>
         request.RunAsync(async () =>
         {
+            if (provider == AiProvider.Codex ? codex.IsReadOnly : google.IsReadOnly)
+                return new(ErrorKey: "account.recovery");
             await request.ExclusiveAsync(new(provider, null), null, () => files.ImportAsync(provider, path));
             return new();
         }, "errors.import_failed_detail");
@@ -123,6 +126,8 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
         Func<AiProvider, string, Task> removeAlias) =>
         request.RunAsync(async () =>
         {
+            if (account is CodexAccount && codex.IsReadOnly || account is CloudAccount && google.IsReadOnly)
+                return new(ErrorKey: "account.recovery");
             var id = account.id;
             bool committed = false;
             try
@@ -182,6 +187,7 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
     internal Task<AccountResult?> ConnectGoogleAsync(Request request, CloudAccount? expected, bool anonymous) =>
         request.RunAsync(async () =>
         {
+            if (google.IsReadOnly) return new(ErrorKey: "account.recovery");
             request.Check(AiProvider.Antigravity, expected);
             var login = await radar.AuthorizeAsync(request.Token);
             var info = await radar.GetUserInfoAsync(login.access_token, request.Token);

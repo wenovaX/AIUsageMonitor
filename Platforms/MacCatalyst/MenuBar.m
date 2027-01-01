@@ -13,7 +13,10 @@ static BOOL IsRefreshShortcut(NSEvent *event) {
         NSString *key = event.characters;
         return [key isEqualToString:@"r"] || [key isEqualToString:@"R"];
     }
-    return NO;
+    // Fn can set the Function flag. Match the logical F5 character so that
+    // the hardware media key by itself keeps its normal system behavior.
+    NSString *key = event.charactersIgnoringModifiers;
+    return modifiers == 0 && key.length == 1 && [key characterAtIndex:0] == NSF5FunctionKey;
 }
 
 @interface AIUsageMenu : NSObject <NSWindowDelegate, NSMenuDelegate>

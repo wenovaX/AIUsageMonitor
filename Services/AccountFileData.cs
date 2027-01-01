@@ -9,7 +9,8 @@ namespace AIUsageMonitor.Services;
 internal static class AccountFileData
 {
     internal static List<CloudAccount> Google(string json, out bool migrate, IEnumerable<CloudAccount>? current = null,
-        IEnumerable<string>? reserved = null) => Read(json, out migrate, current, reserved, (element, tokens) =>
+        AccountIdentityIndex? reserved = null, Action? damaged = null) =>
+        Read(json, out migrate, current, reserved, damaged, (element, tokens) =>
     {
         CloudAccount row;
         try { row = Deserialize<CloudAccount>(element); }
@@ -41,7 +42,8 @@ internal static class AccountFileData
     });
 
     internal static List<CodexAccount> Codex(string json, out bool migrate, IEnumerable<CodexAccount>? current = null,
-        IEnumerable<string>? reserved = null) => Read(json, out migrate, current, reserved, (element, tokens) =>
+        AccountIdentityIndex? reserved = null, Action? damaged = null) =>
+        Read(json, out migrate, current, reserved, damaged, (element, tokens) =>
     {
         var row = Deserialize<CodexAccount>(element);
         row.name ??= "";
@@ -58,75 +60,48 @@ internal static class AccountFileData
     private static T Deserialize<T>(JsonElement row) where T : class =>
         JsonFileUtility.Deserialize<T>(row.GetRawText()) ?? throw new InvalidDataException();
 
-    // Project owners and agy homes use the parsed GUID. The credential vault
-    // uses the original spelling, so canonical keys are for comparison only.
-    internal static string IdentityKey(string? value) =>
-        Guid.TryParse(value, out var id) ? id.ToString("N") : value ?? "";
-
-    // Both providers historically used one key space. Take one snapshot before
-    // either can hydrate or migrate a login. Only compare IDs, never change them.
-    internal sealed record Startup(string? Google, string? Codex, HashSet<string> Conflicts)
-    {
-        internal bool ConflictsWith(string key) => Conflicts.Count > 0 && Conflicts.Contains(IdentityKey(key));
-    }
+    internal sealed record Startup(AccountFileSnapshot Google, AccountFileSnapshot Codex);
 
     internal static async Task<Startup> ReadStartupAsync()
     {
-        static async Task<string?> ReadFile(string name)
-        {
-            var path = AppDataPaths.GetDataFilePath(name, FileSystem.AppDataDirectory);
-            try { return await JsonFileUtility.ReadTextAsync(path).ConfigureAwait(false); }
-            catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
-        }
-
-        static HashSet<string> Keys(string json, bool codex)
-        {
-            using var doc = JsonDocument.Parse(json);
-            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in doc.RootElement.EnumerateArray())
-            {
-                if (row.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
-                    keys.Add(IdentityKey(id.GetString()));
-                // A workspace record can outlive a switch to a private CLI profile.
-                if (codex && row.TryGetProperty("account_id", out var workspace) &&
-                    workspace.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(workspace.GetString()))
-                    keys.Add(IdentityKey(workspace.GetString()));
-            }
-            return keys;
-        }
-
-        var files = await Task.WhenAll(ReadFile(AccountManagerService.FileName),
-            ReadFile(CodexAccountManagerService.FileName)).ConfigureAwait(false);
-        if (files[0] is not { } g || files[1] is not { } c)
-            return new(files[0], files[1], []);
-        var conflicts = Keys(g, false);
-        conflicts.IntersectWith(Keys(c, true));
-        return new(g, c, conflicts);
+        var files = await Task.WhenAll(AccountFileReader.ReadAsync(codex: false),
+            AccountFileReader.ReadAsync(codex: true)).ConfigureAwait(false);
+        return new(files[0], files[1]);
     }
 
-    private static List<T> Read<T>(string json, out bool migrate, IEnumerable<T>? current, IEnumerable<string>? reserved,
+    private static List<T> Read<T>(string json, out bool migrate, IEnumerable<T>? current, AccountIdentityIndex? reserved, Action? damaged,
         Func<JsonElement, LegacyAccountTokens, T> parse) where T : class, IRefreshableAccount
     {
         using var document = JsonDocument.Parse(json);
         if (document.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidDataException();
         var owners = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
         foreach (var existing in current ?? [])
-            if (!owners.TryAdd(IdentityKey(existing.id), existing))
+            if (!owners.TryAdd(AccountIdentityIndex.Key(existing.id), existing))
                 throw new InvalidDataException("Conflicting account identity.");
-        var otherProvider = new HashSet<string>((reserved ?? []).Select(IdentityKey), StringComparer.OrdinalIgnoreCase);
         var seen = new Dictionary<string, LegacyAccountTokens>(StringComparer.OrdinalIgnoreCase);
         var rows = new List<T>();
         migrate = false;
         foreach (var element in document.RootElement.EnumerateArray())
         {
-            if (element.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
-            var tokens = LegacyAccountTokenReader.Read(element);
-            var row = parse(element, tokens);
-            var key = IdentityKey(row.id);
-            if (string.IsNullOrWhiteSpace(row.id) || otherProvider.Contains(key) ||
-                row is CodexAccount { CliProfileId: null } codex && otherProvider.Contains(IdentityKey(codex.account_id)) ||
-                owners.TryGetValue(key, out var owner) && Conflicts(owner, row))
+            // Only a cold start may display the intact rows of a damaged file.
+            // Backups and ambiguous ownership are always rejected as a unit.
+            T row;
+            LegacyAccountTokens tokens;
+            try
+            {
+                if (element.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+                tokens = LegacyAccountTokenReader.Read(element);
+                row = parse(element, tokens);
+                if (string.IsNullOrWhiteSpace(row.id)) throw new InvalidDataException();
+            }
+            catch (Exception ex) when (damaged != null && ex is JsonException or InvalidDataException)
+            {
+                damaged();
+                continue;
+            }
+            var key = AccountIdentityIndex.Key(row.id);
+            reserved?.Check(row.id, (row as CodexAccount)?.account_id);
+            if (owners.TryGetValue(key, out var owner) && Conflicts(owner, row))
                 throw new InvalidDataException("Conflicting account identity.");
             migrate |= tokens != default || !element.TryGetProperty("id", out _);
             if (!seen.TryAdd(key, tokens))

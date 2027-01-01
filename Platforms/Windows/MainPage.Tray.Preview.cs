@@ -50,7 +50,11 @@ public partial class MainPage
             IsWorkspaceShortcut(VirtualKey.R, true, false, false, true) ||
             IsWorkspaceShortcut(VirtualKey.R, false, false, false, false) ||
             IsWorkspaceShortcut(VirtualKey.R, true, false, true, false) ||
-            IsWorkspaceShortcut(VirtualKey.F5, false, false, false, false) ||
+            !IsWorkspaceShortcut(VirtualKey.F5, false, false, false, false) ||
+            IsWorkspaceShortcut(VirtualKey.F5, true, false, false, false) ||
+            IsWorkspaceShortcut(VirtualKey.F5, false, true, false, false) ||
+            IsWorkspaceShortcut(VirtualKey.F5, false, false, true, false) ||
+            IsWorkspaceShortcut(VirtualKey.F5, false, false, false, true) ||
             IsWorkspaceShortcut(VirtualKey.T, true, false, false, false) ||
 #if WINDOWS_PROJECTS
             !IsWorkspaceShortcut(VirtualKey.T, true, true, false, false) ||

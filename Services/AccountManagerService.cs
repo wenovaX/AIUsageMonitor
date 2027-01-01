@@ -7,10 +7,31 @@ public class AccountManagerService
 {
     internal const string FileName = "accounts.json";
     private readonly string _filePath;
-    private bool _readFailed;
+    internal bool LoadFailed { get; private set; }
+    internal bool IsReadOnly { get; private set; }
     private void EnsureWritable()
     {
-        if (_readFailed) throw new InvalidDataException("Account data could not be loaded.");
+        if (IsReadOnly) throw new InvalidDataException("Account data could not be loaded.");
+    }
+
+    // Probe only unpublished rows. No probe can land on an account that has
+    // since been reconnected, deleted or replaced with the same identifier.
+    internal Func<string, bool>? ProbeAgyLink { get; init; }
+#if MACCATALYST || WINDOWS_PROJECTS
+        = AntigravityProfiles.Current.IsLinked;
+#endif
+
+    private Task LoadLinksAsync(List<CloudAccount> rows, int start = 0)
+    {
+        if (ProbeAgyLink is not { } probe || start >= rows.Count) return Task.CompletedTask;
+        return Task.Run(() =>
+        {
+            for (int i = start; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (!row.HasCredentialConflict) row.AgyLinked = probe(row.id);
+            }
+        });
     }
 
     private readonly TokenStorageService _tokenStorage;
@@ -33,13 +54,18 @@ public class AccountManagerService
         try
         {
             var files = await startup;
-            if (files.Google is not { } json) return;
-            var list = AccountFileData.Google(json, out bool migrate);
+            var source = files.Google;
+            var peer = files.Codex;
+            LoadFailed = source.Incomplete;
+            IsReadOnly = LoadFailed || peer.Incomplete;
+            if (source.Json is not { } json) return;
+            var list = AccountFileData.Google(json, out bool migrate, damaged: () => LoadFailed = true);
+            IsReadOnly |= LoadFailed;
             foreach (var row in list)
             {
-                if (!files.ConflictsWith(row.id)) continue;
+                if (!LoadFailed && peer.CanUseSharedKey(row.id)) continue;
                 // An inline legacy credential must stay in its original file.
-                if (row.HasGoogleLogin) _readFailed = true;
+                if (row.HasGoogleLogin) IsReadOnly = true;
                 row.access_token = "";
                 row.refresh_token = null;
                 row.HasCredentialConflict = row.HasError = true;
@@ -47,7 +73,9 @@ public class AccountManagerService
             // Legacy accounts with no email are identified by their stored ID.
             var unique = list.DistinctBy(a => string.IsNullOrWhiteSpace(a.email)
                 ? "id:" + a.id : "email:" + a.email, StringComparer.OrdinalIgnoreCase).ToList();
-            var storedTokens = await _tokenStorage.LoadAccountTokensAsync(unique.Where(a => !a.HasCredentialConflict).Select(a => a.id));
+            var tokens = _tokenStorage.LoadAccountTokensAsync(unique.Where(a => !a.HasCredentialConflict).Select(a => a.id));
+            await Task.WhenAll(tokens, LoadLinksAsync(unique));
+            var storedTokens = await tokens;
             foreach (var acc in unique)
             {
                 var (access, refresh, _) = storedTokens.GetValueOrDefault(acc.id);
@@ -57,12 +85,12 @@ public class AccountManagerService
             Accounts.Clear();
             foreach (var acc in unique) Accounts.Add(acc);
 
-            if (!_readFailed && (migrate || unique.Count != list.Count))
+            if (!IsReadOnly && (migrate || unique.Count != list.Count))
                 await SaveAccountsAsync();
         }
         catch (Exception ex)
         {
-            _readFailed = true;
+            LoadFailed = IsReadOnly = true;
             Log.Error($"Failed to load accounts ({ex.GetType().Name})");
         }
     }
@@ -267,12 +295,13 @@ public class AccountManagerService
     public async Task ImportAccountsAsync(string sourcePath, IEnumerable<string>? reservedIds = null)
     {
         EnsureWritable();
-        var json = await JsonFileUtility.ReadTextAsync(sourcePath);
+        var json = await AccountFileReader.ReadTextAsync(sourcePath);
         await _saveSemaphore.WaitAsync();
         try
         {
+            var reserved = await AccountFileReader.ReservedAsync(codex: true, reservedIds);
             var rows = Accounts.ToList();
-            foreach (var incoming in AccountFileData.Google(json, out _, rows, reservedIds))
+            foreach (var incoming in AccountFileData.Google(json, out _, rows, reserved))
             {
                 if (string.IsNullOrWhiteSpace(incoming.email)) throw new InvalidDataException("Missing Google email.");
                 int index = rows.FindIndex(a => string.Equals(a.email, incoming.email, StringComparison.OrdinalIgnoreCase));
@@ -302,6 +331,7 @@ public class AccountManagerService
                     CopyCredits(incoming, existing);
                 rows[index] = incoming;
             }
+            await LoadLinksAsync(rows, Accounts.Count);
             await AccountFileData.CommitAsync(Accounts, rows, _filePath, _tokenStorage, Update);
             SortAccounts();
         }

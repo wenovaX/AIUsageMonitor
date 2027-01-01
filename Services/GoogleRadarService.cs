@@ -44,11 +44,20 @@ public class GoogleRadarService
             var info = await metadata.ConfigureAwait(false);
             return NeedsCliCredits(info.Plan ?? previousPlan, info.Credits);
         }
-        await Task.WhenAll(quotas, metadata);
+        try { await Task.WhenAll(quotas, metadata); }
+        catch when (quotas.IsFaulted && !cancellationToken.IsCancellationRequested)
+        {
+            // A network error is not a sign-out. Check the marker only on failure.
+            var linked = await Task.Run(() => AntigravityProfiles.Current.IsLinked(id), cancellationToken);
+            if (!cancellationToken.IsCancellationRequested && id == account.id && email == account.email)
+                account.AgyLinked = linked;
+            throw;
+        }
         cancellationToken.ThrowIfCancellationRequested();
         if (id != account.id || !string.Equals(email, account.email, StringComparison.OrdinalIgnoreCase))
             throw new OperationCanceledException("Account changed during refresh.", cancellationToken);
         var (usage, cliCredits) = await quotas;
+        account.AgyLinked = true;
         var windows = AntigravityQuotaRules.UsableWindows(usage);
         bool hasUsage = windows.Any(q => q.ModelId == "agy-gemini" && AntigravityCliStatus.IsWindowQuota(q));
         if (!hasUsage && account.quotas.Any(q => q.ModelId == "agy-gemini"))
@@ -136,7 +145,7 @@ public class GoogleRadarService
         await Task.WhenAll(google, cli).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         var quota = await google;
-        var (cliQuotas, needsRelink, cliCredits) = await cli;
+        var (cliQuotas, needsRelink, cliCredits, linked) = await cli;
         // System models (chat_, tab_) are not usage quotas. Never let an API
         // response containing only those records replace a saved AI quota snapshot.
         var aiModels = quota.models.Values.Where(m =>
@@ -158,6 +167,7 @@ public class GoogleRadarService
             cancellationToken.ThrowIfCancellationRequested();
             if (id != account.id || !string.Equals(email, account.email, StringComparison.OrdinalIgnoreCase))
                 throw new OperationCanceledException("Account changed during refresh.", cancellationToken);
+            account.AgyLinked = linked;
             if (needsRelink.HasValue) account.AgyNeedsRelink = needsRelink.Value;
             var usedCache = AntigravityQuotaRules.ApplyQuotas(account, aiModels, cliQuotas, quota.PlanType, now);
             account.access_token = accessToken;
@@ -179,7 +189,7 @@ public class GoogleRadarService
         }
     }
 
-    internal static async Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits)> ReadWindowsUsageOnWorkerAsync(
+    internal static async Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits, bool Linked)> ReadWindowsUsageOnWorkerAsync(
         string id, string email, CancellationToken token, Lazy<Task<string?>>? batchLogin,
         AntigravityProfiles? profiles = null, AntigravityTiming? timing = null, Func<Task<bool>>? requestCredits = null)
     {
@@ -200,12 +210,12 @@ public class GoogleRadarService
             {
                 var usage = await profiles.ReadOnWorkerAsync(id, email, token, timing, requestCredits);
                 token.ThrowIfCancellationRequested();
-                return (usage.Quotas, false, usage.Credits);
+                return (usage.Quotas, false, usage.Credits, true);
             }
             catch (AgyAuthenticationException) when (!token.IsCancellationRequested)
             {
                 timing?.Cli = AgyOutcome.AuthRequired;
-                return ([], true, null);
+                return ([], true, null, profiles.IsLinked(id));
             }
             catch (Exception ex) when (!token.IsCancellationRequested &&
                 ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException or OperationCanceledException)
@@ -213,12 +223,12 @@ public class GoogleRadarService
                 // A profile generation change invalidates even a successful CLI read.
                 if (timing?.Cli is AgyOutcome.NotRun or AgyOutcome.Ok) timing.Cli = AgyOutcome.Failed;
                 Log.Info("Private agy usage unavailable. Using the Google quota snapshot.");
-                return ([], null, null);
+                return ([], null, null, profiles.IsLinked(id));
             }
         }
         token.ThrowIfCancellationRequested();
         var shared = await AntigravityCliStatus.ReadUsageAsync(email, token, batchLogin?.Value, timing, requestCredits);
-        return (shared.Quotas, null, shared.Credits);
+        return (shared.Quotas, null, shared.Credits, false);
     }
 #endif
 }

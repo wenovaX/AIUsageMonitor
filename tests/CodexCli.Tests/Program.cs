@@ -280,6 +280,10 @@ try
     await AccountActionTests.RunAsync(cli);
     await ResetTestDataAsync();
     await AccountFileTests.RunAsync();
+    await ResetTestDataAsync();
+    await AccountRecoveryTests.RunAsync();
+    await ResetTestDataAsync();
+    await AgyDisplayTests.RunAsync();
     Console.WriteLine("PASS cleanup, reset, login, usage, identity, logout, isolation, cancellation and retry");
 }
 finally

@@ -18,7 +18,8 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
         await Task.WhenAll(loads);
 #if MAC_PERSONAL || WINDOWS_PROJECTS
         // Finish before allowing account changes. A broken history cannot block quota refresh.
-        try { await ProjectMigration.RunAsync(codexAccounts.Accounts, googleAccounts.Accounts); }
+        try { await ProjectMigration.RunAsync(codexAccounts.Accounts.Where(a => !a.HasCredentialConflict),
+            googleAccounts.Accounts.Where(a => !a.HasCredentialConflict)); }
         catch (Exception ex) { Log.Error($"Project history migration deferred ({ex.GetType().Name})"); }
 #endif
         return projectsLoaded;
@@ -36,6 +37,10 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
 
     public Task SaveAsync(AiProvider provider) => provider switch
     {
+        // A private CLI can refresh in memory while a damaged peer prevents
+        // persistence. Never turn these updates into retries against the file.
+        AiProvider.Antigravity when googleAccounts.IsReadOnly => Task.CompletedTask,
+        AiProvider.Codex when codexAccounts.IsReadOnly => Task.CompletedTask,
         AiProvider.Antigravity => googleAccounts.SaveAccountsAsync(),
         AiProvider.Codex => codexAccounts.SaveAccountsAsync(),
         AiProvider.OpenAiApi or AiProvider.GeminiApi => projects.SaveAsync(),

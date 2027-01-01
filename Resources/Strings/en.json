@@ -274,6 +274,7 @@
   "settings.save_failed": "Could not save settings. Check available space and folder permissions.",
   "settings.reset_failed": "Reset could not finish. Reopen the app to check your data.",
   "settings.reset_storage_conflict": "The default location still contains a copy of your data. Back up that userdata folder and move it elsewhere before resetting. Your current data is unchanged.",
+  "account.recovery": "Some account details could not be verified. Changes are limited to protect your data.\nCheck the account files and permissions, then reopen the app.",
   "account.save_failed": "Could not save account changes. Check available space and folder permissions.",
   "account.remove.save_failed": "Could not save the account list. The account was kept. Try deleting it again.",
   "settings.cleanup_failed": "Some account data remains. Cleanup will retry on launch. If the problem persists, check the data folder in Settings.",

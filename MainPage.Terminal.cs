@@ -35,7 +35,7 @@ public partial class MainPage
         if (ProjectOwner.ForAccount(provider, id) is not { } owner) return null;
         return _directory.Find(provider, id) switch
         {
-            CodexAccount { CliProfileId: Guid profile } row when provider == AiProvider.Codex &&
+            CodexAccount { CliProfileId: Guid profile, HasCredentialConflict: false } row when provider == AiProvider.Codex &&
                 profile != Guid.Empty && !string.IsNullOrWhiteSpace(row.email) =>
                 new(owner, id, row, row.email, profile),
             CloudAccount { HasCredentialConflict: false } row when provider == AiProvider.Antigravity && !string.IsNullOrWhiteSpace(row.email) =>

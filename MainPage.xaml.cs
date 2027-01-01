@@ -578,6 +578,12 @@ public partial class MainPage : ContentPage
 
         try
         {
+            if (providerTab == AiProvider.Codex ? _codexAccountManager.LoadFailed : _accountManager.LoadFailed)
+            {
+                await DisplayAlertAsync(providerTab.Value.Label(), LocalizationManager.Text("account.recovery"),
+                    LocalizationManager.Text("common.ok"));
+                return;
+            }
             var fileName = providerTab == AiProvider.Antigravity
                 ? "AIUsageMonitor_accounts.json"
                 : "AIUsageMonitor_codex_accounts.json";

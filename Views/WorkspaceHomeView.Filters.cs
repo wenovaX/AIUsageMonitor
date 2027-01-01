@@ -269,6 +269,9 @@ public partial class WorkspaceHomeView
 
     private async void OnRefreshAllClicked(object? sender, EventArgs e) => await RefreshAllAsync();
 
+    internal bool AllowsRefreshShortcut => !AccountSearch.IsFocused && !AliasInput.IsFocused &&
+        !CardMenuOverlay.IsVisible && !ViewOptionsOverlay.IsVisible;
+
     internal async Task RefreshAllAsync()
     {
         if (BindingContext is not MainPage page || !RefreshAllButton.IsEnabled) return;

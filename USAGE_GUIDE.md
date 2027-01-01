@@ -28,7 +28,7 @@ Open **Manage accounts → Add Account** and choose a service.
 If Mac shows a temporary Google connection, it lasts until you quit. Your agy sign-in stays active.
 
 - **Find** — Search by name or service. **View** remembers filters, sorting, and grouping. Search text clears when you quit.
-- **Refresh** — Press **Ctrl+R** on Windows or **⌘R** on Mac. Right-click a card to refresh just that account.
+- **Refresh** — Press **F5** on either platform. You can also use **Ctrl+R** on Windows or **⌘R** on Mac. Right-click a card to refresh just that account.
 - **Reconnect** — On Windows, right-click an Antigravity card to link agy. If **Relink agy** appears, sign in again with the same account. On a Codex card, select **!** to sign in again.
 - **Remove** — Right-click the card, choose removal, and confirm.
 
@@ -86,7 +86,7 @@ Close terminals launched from the app before moving the data. The app restarts a
 Mac에서 Google 임시 연결 안내가 나오면 앱을 종료할 때까지만 연결됩니다. agy 로그인은 유지됩니다.
 
 - **찾기** — 이름이나 서비스로 검색하세요. **보기 옵션**에서 정한 필터, 정렬, 그룹은 저장됩니다. 앱을 종료하면 검색어는 지워집니다.
-- **새로고침** — Windows는 **Ctrl+R**, Mac은 **⌘R**을 누르세요. 한 계정만 갱신하려면 카드를 우클릭하세요.
+- **새로고침** — **F5**를 누르세요. Windows에서는 **Ctrl+R**, Mac에서는 **⌘R**도 쓸 수 있어요. 한 계정만 갱신하려면 카드를 우클릭하세요.
 - **다시 연결** — Windows에서는 Antigravity 카드를 우클릭해 agy를 연결할 수 있습니다. **agy 재연결**이 보이면 같은 계정으로 로그인하세요. Codex는 카드 상세에서 **!**를 누르세요.
 - **삭제** — 카드를 우클릭하고 삭제를 선택한 뒤 확인하세요.
 
