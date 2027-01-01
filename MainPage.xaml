@@ -118,7 +118,17 @@
                             <ActivityIndicator IsRunning="{Binding IsLoginWaiting}" Color="{DynamicResource Info}" WidthRequest="18" HeightRequest="18" />
                             <Label Text="{loc:Loc Key=login.waiting_title}" TextColor="{DynamicResource TextStrong}" FontSize="16" FontAttributes="Bold" />
                         </HorizontalStackLayout>
-                        <Label Text="{loc:Loc Key=login.waiting_detail}" TextColor="{DynamicResource TextSecondary}" FontSize="13" HorizontalOptions="Center" />
+                        <Label x:Name="LoginWaitingDetail" TextColor="{DynamicResource TextSecondary}" FontSize="13"
+                               Margin="16,0" HorizontalTextAlignment="Center" />
+                        <Border x:Name="LoginTarget" IsVisible="False" Margin="20,2,20,0" Padding="12,9" MinimumHeightRequest="62"
+                                StrokeThickness="0" StrokeShape="RoundRectangle 11" BackgroundColor="{DynamicResource InfoPanel}">
+                            <VerticalStackLayout Spacing="3" VerticalOptions="Center">
+                                <Label x:Name="LoginTargetName" FontSize="13" FontAttributes="Bold" TextColor="{DynamicResource Info}"
+                                       HorizontalTextAlignment="Center" LineBreakMode="TailTruncation" />
+                                <Label x:Name="LoginTargetEmail" FontSize="14" TextColor="{DynamicResource TextStrong}"
+                                       HorizontalTextAlignment="Center" LineBreakMode="CharacterWrap" />
+                            </VerticalStackLayout>
+                        </Border>
                         <Button Text="{loc:Loc Key=login.cancel}" Clicked="OnCancelLoginClicked" Style="{StaticResource UtilityButtonStyle}"
                                 HeightRequest="36" Padding="32,0" FontSize="13" Margin="0,8,0,0" HorizontalOptions="Center" />
                     </VerticalStackLayout>

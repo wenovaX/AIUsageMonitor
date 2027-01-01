@@ -210,7 +210,23 @@ public partial class MainPage
         await DocumentationPreview.CaptureAsync(root, "Workspace");
         if (options.Contains("--check-login"))
         {
-            IsLoginWaiting = true;
+            var original = IsAnonymousMode;
+            IsAnonymousMode = false;
+            BeginLoginWait(new Models.CloudAccount { id = "atlas" });
+            await Task.Delay(350);
+            if (!LoginTarget.IsVisible || LoginTargetEmail.Text != "atlas@example.com")
+                throw new InvalidOperationException("Selected account missing from login.");
+            await DocumentationPreview.CaptureAsync(root, "LoginTarget");
+            IsAnonymousMode = true;
+            await Task.Delay(250);
+            if (LoginTargetEmail.IsVisible || !string.IsNullOrEmpty(LoginTargetEmail.Text) ||
+                LoginTargetName.Text.Contains("Atlas", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Private login hint visible.");
+            await DocumentationPreview.CaptureAsync(root, "LoginAnonymous");
+            IsLoginWaiting = false;
+            IsAnonymousMode = original;
+            BeginLoginWait(null);
+            if (LoginTarget.IsVisible) throw new InvalidOperationException("New login retained a previous account.");
             await Task.Delay(500);
             await DocumentationPreview.CaptureAsync(root, "LoginWaiting");
             IsLoginWaiting = false;
@@ -222,6 +238,10 @@ public partial class MainPage
             }
             ClearLoginNotice();
         }
+#if WINDOWS_PROJECTS
+        if (options.Contains("--check-launch"))
+            await CheckLaunchSheetAsync(root.XamlRoot);
+#endif
         if (options.Contains("--reference"))
             await workspace.CaptureRefreshPreviewAsync(root);
         if (options.Contains("--check-cards"))

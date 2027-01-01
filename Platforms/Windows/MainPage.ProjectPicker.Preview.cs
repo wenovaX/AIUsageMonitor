@@ -9,6 +9,22 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
+    private static async Task CheckLaunchSheetAsync(WinXaml.XamlRoot root)
+    {
+        foreach (var provider in new[] { AiProvider.Antigravity, AiProvider.Codex })
+        {
+            TerminalModel[] models = provider == AiProvider.Codex
+                ? [new("sample-code", ["low", "medium", "high", "xhigh"]), new("fixed", [])]
+                : TerminalModel.FromAgy("gemini-3.8-flash-high  High\ngemini-3.8-flash-low  Low\ngemini-3.8-flash-medium  Medium\nfixed  Fixed");
+            TerminalConversation[] chats = [new(Guid.NewGuid(), DateTimeOffset.Now.AddHours(-2))];
+            var sheet = new WindowsProjectSheet(root, false, LocalizationManager.Text("launch_options.title"),
+                provider.Label() + (provider == AiProvider.Codex ? " · Cedar" : " · Atlas"), provider);
+            await sheet.PreviewAsync("Launch-" + provider, () => sheet.PickLaunchAsync(provider, true,
+                _ => Task.FromResult(models), _ => Task.FromResult(chats),
+                (_, _) => Task.CompletedTask, default));
+        }
+    }
+
     // No launch service, account store, filesystem browser or native project data participates.
     internal static async Task CheckProjectSheetsAsync(WinXaml.XamlRoot root)
     {
@@ -52,6 +68,33 @@ public partial class MainPage
     private sealed partial class WindowsProjectSheet
     {
         private Func<Task>? _checkSheet;
+
+        private async Task CheckLaunchChoicesAsync(U.ComboBox model, U.ComboBox effort, U.ComboBox history, bool codex)
+        {
+            double Y() => history.TransformToVisual(_body).TransformPoint(default).Y;
+            var initial = Y();
+            if (model.Items.Count != 3 || effort.IsEnabled) throw new InvalidOperationException("Wrong initial options.");
+            model.SelectedIndex = 1;
+            await Task.Delay(120);
+            if (!effort.IsEnabled || effort.Items.Count != (codex ? 5 : 3) || Y() != initial)
+                throw new InvalidOperationException("Model choice changed the layout or available levels.");
+            effort.SelectedIndex = codex ? 3 : 1;
+            history.SelectedIndex = 1;
+            // Keep the guide consistent whether WinUI initially focused a field or the launch button.
+            if (Environment.GetCommandLineArgs().Contains("--guide") &&
+                WinXaml.Input.FocusManager.GetFocusedElement(_dialog.XamlRoot) is WinXaml.UIElement focus)
+            {
+                focus.UseSystemFocusVisuals = false;
+                focus.Focus(WinXaml.FocusState.Pointer);
+            }
+            await Task.Delay(120);
+            await CaptureSheetAsync(codex ? "Launch-Codex-High" : "Launch-Agy-Medium");
+            model.SelectedIndex = 2;
+            await Task.Delay(120);
+            if (effort.IsEnabled || effort.SelectedIndex != 0 || effort.Items.Count != 1 ||
+                history.SelectedIndex != 1 || Y() != initial)
+                throw new InvalidOperationException("Fixed model kept the previous effort or shifted the layout.");
+        }
 
         private Task CaptureSheetAsync(string name)
         {

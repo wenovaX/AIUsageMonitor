@@ -66,7 +66,7 @@ internal static class GoogleRadarTests
         Console.WriteLine("PASS Google invalid_grant, malformed responses, optional Mac metadata and login preservation");
     }
 
-    private sealed class Google : HttpMessageHandler
+    private sealed class Google(DateTimeOffset? reset = null) : HttpMessageHandler
     {
         internal readonly TaskCompletionSource Context = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,6 +86,11 @@ internal static class GoogleRadarTests
                 "/token" => """{"access_token":"new","refresh_token":"rotated"}""",
                 _ when path.EndsWith(":loadCodeAssist") =>
                     """{"paidTier":{"name":"Pro","availableCredits":[{"creditType":"GOOGLE_ONE_AI","creditAmount":2}]}}""",
+                _ when path.EndsWith(":fetchAvailableModels") && reset.HasValue =>
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        models = new { gemini = new { quotaInfo = new { remainingFraction = 0.0949784, resetTime = reset } } }
+                    }),
                 _ when path.EndsWith(":fetchAvailableModels") => """{"models":{"gemini":{"quotaInfo":{"remainingFraction":0.5}}}}""",
                 _ => throw new InvalidOperationException("Unexpected Google request")
             };
@@ -105,11 +110,10 @@ internal static class GoogleRadarTests
             cli is not { Linked: null, NeedsRelink: null, Quotas.Count: 0, Credits: null })
             throw new Exception("Busy agy profile was probed or its link state was inferred");
 
-        var http = new Google();
-        http.Release.SetResult();
-        using var client = new HttpClient(http);
-        var radar = new GoogleRadarService(new GoogleApiService(client), new OAuthService());
-        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        var now = DateTimeOffset.UtcNow;
+        var deadline = now.AddMinutes(10);
+        var shortReset = now.AddHours(2);
+        var weeklyReset = now.AddDays(3);
         var account = new CloudAccount
         {
             id = id, email = email, access_token = "fixture", plan_type = "Pro", AgyNeedsRelink = true
@@ -117,15 +121,45 @@ internal static class GoogleRadarTests
         account.quotas.Add(new()
         {
             ModelId = "agy-gemini", percentage = 72, WindowDurationSeconds = QuotaWindows.FiveHourWindow,
-            CachedUntil = deadline
+            ResetAt = shortReset, CachedUntil = deadline
         });
-        await radar.UpdateAccountDataAsync(account, batchLogin: forbidden);
-        if (!account.last_updated.HasValue || account.AgyLinked || !account.AgyNeedsRelink ||
-            account.credits != 2 || account.access_token != "fixture" ||
-            !account.quotas.Any(q => q.ModelId == "gemini" && q.RemainingPercent == 50) ||
-            !account.quotas.Any(q => q.ModelId == "agy-gemini" && q.RemainingPercent == 72 && q.CachedUntil == deadline))
-            throw new Exception("Active agy blocked Google HTTP or changed its CLI state or cache deadline");
-        Console.WriteLine("PASS active agy allows Google HTTP, retains private login and preserves the quota cache deadline");
+        account.quotas.Add(new()
+        {
+            ModelId = "agy-gemini", percentage = 100, WindowDurationSeconds = QuotaWindows.WeeklyWindow,
+            ResetAt = weeklyReset, CachedUntil = deadline
+        });
+        foreach (var reset in new DateTimeOffset?[] { null, weeklyReset })
+        {
+            var http = new Google(reset);
+            http.Release.SetResult();
+            using var client = new HttpClient(http);
+            var radar = new GoogleRadarService(new GoogleApiService(client), new OAuthService());
+            await radar.UpdateAccountDataAsync(account, batchLogin: forbidden);
+            if (!account.last_updated.HasValue || account.AgyLinked || !account.AgyNeedsRelink ||
+                account.credits != 2 || account.access_token != "fixture")
+                throw new Exception("Active agy blocked Google HTTP or changed its CLI state");
+
+            var card = ProviderAccountCatalog.Project(account, 1, false, account.AgyLinked, now);
+            var windows = ProviderQuotaSummary.OverviewQuotas(card);
+            if (windows is not [{ WindowDurationSeconds: QuotaWindows.FiveHourWindow, Used: 28 },
+                                { WindowDurationSeconds: QuotaWindows.WeeklyWindow }] ||
+                windows[0].ResetsAt != shortReset || windows[0].CachedUntil != deadline || windows[1].ResetsAt != weeklyReset)
+                throw new Exception("Active agy lost a window or changed the unmatched 5h cache deadline");
+            var weekly = windows[1];
+            var badge = Localization.LocalizationManager.Text("workspace.quota_cached");
+            bool cached = Views.QuotaDisplay.Countdown(card, windows, weekly, now) == badge;
+            var label = Views.QuotaDisplay.RemainingLabel(weekly, now);
+            if (reset == null)
+            {
+                if (!account.quotas.Any(q => q.WindowDurationSeconds == null && q.RemainingPercent == 50) ||
+                    label != "100%" || weekly.CachedUntil != deadline || !cached)
+                    throw new Exception("Google data without a reset displaced the cached weekly quota");
+            }
+            else if (Math.Abs(weekly.Limit - weekly.Used - 9.49784) > 1e-8 ||
+                label != "9%" || weekly.CachedUntil != null || cached)
+                throw new Exception("Matching Google reset did not refresh the cached 100% weekly quota");
+        }
+        Console.WriteLine("PASS active agy retains login and 5h cache while a matching Google reset refreshes weekly usage");
     }
 #endif
 

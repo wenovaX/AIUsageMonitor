@@ -41,16 +41,18 @@ internal static class DocumentationPreview
         var now = DateTimeOffset.Now;
         bool checkPlans = Environment.GetCommandLineArgs().Contains("--check-plans");
 
-        ProviderAccount Antigravity(string id, string name, string plan, int shortUsed, int weeklyUsed) =>
+        ProviderAccount Antigravity(string id, string name, string plan, int shortUsed, int weeklyUsed,
+            int resetMinutes = 120, int weeklyDays = 4) =>
             new(AiProvider.Antigravity, id, name, false, now.LocalDateTime,
-                [new("gemini", shortUsed, 100, now.AddHours(2), WindowDurationSeconds: QuotaWindows.FiveHourWindow),
-                 new("gemini", weeklyUsed, 100, now.AddDays(4), WindowDurationSeconds: QuotaWindows.WeeklyWindow),
+                [new("gemini", shortUsed, 100, now.AddMinutes(resetMinutes), WindowDurationSeconds: QuotaWindows.FiveHourWindow),
+                 new("gemini", weeklyUsed, 100, now.AddDays(weeklyDays), WindowDurationSeconds: QuotaWindows.WeeklyWindow),
                  new("non_gemini", 36, 100, now.AddHours(4), RequiresCredits: true)],
                 Email: $"{id}@example.com", CreditsDisplay: "240.00", PlanDisplay: ProviderPlans.Resolve(AiProvider.Antigravity, plan).Display, Tier: ProviderPlans.Classify(AiProvider.Antigravity, plan));
 
-        ProviderAccount Codex(string id, string name, string plan, int shortUsed, int weeklyUsed, int resetHours) =>
+        ProviderAccount Codex(string id, string name, string plan, int shortUsed, int weeklyUsed, int resetHours,
+            int resetMinutes = 42) =>
             new(AiProvider.Codex, id, name, false, now.LocalDateTime,
-                [new("primary", shortUsed, 100, now.AddMinutes(42), Label: "5h", WindowDurationSeconds: QuotaWindows.FiveHourWindow),
+                [new("primary", shortUsed, 100, now.AddMinutes(resetMinutes), Label: "5h", WindowDurationSeconds: QuotaWindows.FiveHourWindow),
                  new("secondary", weeklyUsed, 100, now.AddHours(resetHours), Label: LocalizationManager.Text("codex.weekly"), WindowDurationSeconds: QuotaWindows.WeeklyWindow)],
                 Email: $"{id}@example.com", CreditsDisplay: "$0.00", PlanDisplay: ProviderPlans.Resolve(AiProvider.Codex, plan).Display,
                 Tier: ProviderPlans.Classify(AiProvider.Codex, plan),
@@ -90,27 +92,27 @@ internal static class DocumentationPreview
         return
         [
             Antigravity("atlas", "Atlas", "Pro", 18, 39),
-            Antigravity("ember", "Ember", "Ultra", 64, 16),
-            Antigravity("juniper", "Juniper", "Pro", 28, 81),
-            Antigravity("sable", "Sable", "Pro", 45, 32),
-            Antigravity("luna", "Luna", "Pro", 100, 47),
+            Antigravity("ember", "Ember", "Ultra", 64, 16, 37, 6),
+            Antigravity("juniper", "Juniper", "Pro", 28, 81, 195, 1),
+            Antigravity("sable", "Sable", "Pro", 45, 32, 86, 3),
+            Antigravity("luna", "Luna", "Pro", 100, 47, 16, 2),
             .. guide ? new[]
             {
                 Antigravity("sky", "Sky", "Starter", 0, 23) with
                 {
                     Quotas = [new("gemini", 23, 100, now.AddDays(2), WindowDurationSeconds: QuotaWindows.WeeklyWindow)]
                 },
-                Antigravity("fern", "Fern", "Pro", 6, 34)
+                Antigravity("fern", "Fern", "Pro", 6, 34, 255, 5)
             } : Array.Empty<ProviderAccount>(),
             new(AiProvider.GeminiApi, "prism", "Prism", false, now.LocalDateTime, [],
                 ApiMetrics: new(LocalizationManager.Text("api_projects.listed_models"), "42",
                     LocalizationManager.Text("api_projects.updated"), now.ToString("g"))),
             Codex("cedar", "Cedar", "Plus", 22, 46, 43),
-            Codex("kite", "Kite", "Plus", 100, 36, 37),
-            Codex("rio", "Rio", checkPlans || guide ? "Pro Max" : "Pro", 48, 14, 84),
+            Codex("kite", "Kite", "Plus", 100, 36, 37, 24),
+            Codex("rio", "Rio", checkPlans || guide ? "Pro Max" : "Pro", 48, 14, 84, 130),
             .. guide ? new[]
             {
-                Codex("echo", "Echo", "Pro Lite", 34, 42, 96),
+                Codex("echo", "Echo", "Pro Lite", 34, 42, 96, 180),
                 Codex("iris", "Iris", "Free", 0, 35, 120) with
                 {
                     Quotas = [new("primary", 35, 100, now.AddDays(5), WindowDurationSeconds: 30 * 86400)]
@@ -121,8 +123,8 @@ internal static class DocumentationPreview
                     checkCards ? "12,345.67 USD" : "8.42 USD",
                     LocalizationManager.Text("api_projects.month_requests"), "1,240",
                     LocalizationManager.Text("api_projects.card_month_cost"))),
-            Codex("orbit", "Orbit", "Pro", 38, 72, 50),
-            Codex("tide", "Tide", "Plus", 56, 100, 31),
+            Codex("orbit", "Orbit", "Pro", 38, 72, 50, 97),
+            Codex("tide", "Tide", "Plus", 56, 100, 31, 228),
             .. Enumerable.Range(1, checkCards ? 18 : 0)
                 .Select(i => checkPlans
                     ? Codex($"scroll{i}", $"Sample {i}", samples[(i - 1) % samples.Length], 21, 37, 72)

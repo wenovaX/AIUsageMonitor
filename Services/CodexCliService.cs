@@ -24,7 +24,7 @@ internal sealed class CodexCliService
     internal Task StopIdleAsync(Guid profile) =>
         WithProfileLockAsync(profile, () => Task.FromResult(true), CancellationToken.None);
 
-    internal Task<string[]> ListTerminalModelsAsync(Guid profile, string email, CancellationToken token) =>
+    internal Task<TerminalModel[]> ListTerminalModelsAsync(Guid profile, string email, CancellationToken token) =>
         WithTerminalServerAsync(profile, email, async server =>
         {
             var models = await ReadModelsAsync(server);
@@ -32,9 +32,9 @@ internal sealed class CodexCliService
             return models;
         }, token);
 
-    private static async Task<string[]> ReadModelsAsync(Server server)
+    private static async Task<TerminalModel[]> ReadModelsAsync(Server server)
     {
-        var models = new List<string>();
+        var models = new List<TerminalModel>();
         await foreach (var row in ReadPagesAsync(server, "model/list", new JsonObject { ["includeHidden"] = false }))
         {
             if (Property(row, "hidden").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined))
@@ -45,9 +45,15 @@ internal sealed class CodexCliService
                 !inputs.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.ValueEquals("text"))))
                 continue;
             var model = String(row, "model") ?? String(row, "id");
-            if (TerminalLaunchOptions.IsValidModel(model)) models.Add(model!);
+            if (!TerminalLaunchOptions.IsValidModel(model)) continue;
+            var supported = Property(row, "supportedReasoningEfforts");
+            string[] efforts = supported.ValueKind == JsonValueKind.Array
+                ? TerminalLaunchOptions.CodexEfforts.Intersect(supported.EnumerateArray()
+                    .Select(item => String(item, "reasoningEffort")).OfType<string>(), StringComparer.Ordinal).ToArray()
+                : [];
+            models.Add(new(model!, efforts));
         }
-        return models.Distinct(StringComparer.Ordinal).ToArray();
+        return models.DistinctBy(model => model.Id, StringComparer.Ordinal).ToArray();
     }
 
     internal Task<TerminalConversation[]> ListTerminalConversationsAsync(
@@ -68,7 +74,7 @@ internal sealed class CodexCliService
         }), token);
 
 #if WINDOWS_PROJECTS
-    internal Task<string[]> ListApiModelsAsync(string home, CancellationToken token) =>
+    internal Task<TerminalModel[]> ListApiModelsAsync(string home, CancellationToken token) =>
         WithApiServerAsync(home, ReadModelsAsync, token);
 
     internal Task<TerminalConversation[]> ListApiConversationsAsync(string home, string folder, CancellationToken token) =>

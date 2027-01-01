@@ -104,7 +104,7 @@ public partial class MainPage
         }
 
         if (!request.Ready || !Current()) return false;
-        IsLoginWaiting = true;
+        BeginLoginWait(account);
         AccountResult? result;
         try
         {

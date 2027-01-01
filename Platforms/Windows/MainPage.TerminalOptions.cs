@@ -48,7 +48,7 @@ public partial class MainPage
 
             string? verifiedAgy = null;
             var apiModels = (target.Account as ApiProjectAccount)?.Snapshot?.OpenAiModels;
-            Task<string[]> Models(CancellationToken ct) => Scan(async () =>
+            Task<TerminalModel[]> Models(CancellationToken ct) => Scan(async () =>
             {
                 CheckHome();
                 if (target.CodexProfile is Guid codex)
@@ -57,7 +57,8 @@ public partial class MainPage
                 {
                     var catalog = await _codexCli.ListApiModelsAsync(target.Home, ct);
                     // The HTTP catalog also includes image, audio and embedding models.
-                    return apiModels == null ? catalog : catalog.Intersect(apiModels, StringComparer.Ordinal).ToArray();
+                    return apiModels == null ? catalog :
+                        catalog.IntersectBy(apiModels, model => model.Id, StringComparer.Ordinal).ToArray();
                 }
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -76,7 +77,7 @@ public partial class MainPage
                     output = await AntigravityCliStatus.RunAsync(verifiedAgy, target.Home, timeout.Token,
                         AgyCommand.Models, checkAuth: true);
                 }
-                return TerminalLaunchOptions.AgyModelIds(output);
+                return TerminalModel.FromAgy(output);
             }, ct);
 
             Task<TerminalConversation[]> History(CancellationToken ct) => Scan(async () =>
@@ -123,13 +124,10 @@ public partial class MainPage
                     }, ct);
                 });
 
-            string subtitle = provider.Label();
-            if (target.Account is ApiProjectAccount)
-            {
-                var card = ReadProviderAccounts().FirstOrDefault(a => a.Provider == provider && a.Id == profile.Id);
-                if (card == null) return new();
-                subtitle = IsAnonymousMode ? card.DisplayName : _workspaceHomeViewModel.DisplayName(card);
-            }
+            var card = ReadProviderAccounts().FirstOrDefault(a => a.Provider == provider && a.Id == profile.Id);
+            if (card == null) return new();
+            var display = IsAnonymousMode ? card.DisplayName : _workspaceHomeViewModel.DisplayName(card);
+            string subtitle = target.Account is ApiProjectAccount ? display : $"{provider.Label()} · {display}";
             options = await PickLaunchOptionsAsync(provider, subtitle, canResume, Models, History, Archive, request.Token);
             request.Check(provider, target.Account);
             return new(target.Account);

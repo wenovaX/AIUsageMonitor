@@ -32,7 +32,7 @@ if (args.Contains("model_provider='aideck_openai'"))
         !args.Contains("model_providers.aideck_openai.base_url='https://api.openai.com/v1'") ||
         !args.Contains("model_providers.aideck_openai.env_key='AIDECK_OPENAI_API_KEY'") ||
         !args.Contains("shell_environment_policy.exclude=['AIDECK_OPENAI_API_KEY']") ||
-        args[^4..] is not ["--model", "test-model", "resume", "ccdd0066-1234-5678-9abc-0123456789ab"] ||
+        args[^6..] is not ["-c", "model_reasoning_effort='medium'", "--model", "test-model", "resume", "ccdd0066-1234-5678-9abc-0123456789ab"] ||
         File.Exists(Path.Combine(home, "auth.json"))) return 38;
     File.WriteAllText(Path.Combine(cwd, "ready"), "ready");
     for (int i = 0; i < 500 && !File.Exists(Path.Combine(cwd, "exit")); i++) await Task.Delay(20);
@@ -134,7 +134,7 @@ async Task CheckOpenAiAsync()
     Task<TerminalRun> LaunchKey(string folder, string key = "sk-test-fixture", string model = "test-model") =>
         OpenAiTerminal.StartFixtureAsync(folder, [project, extra], () => Task.CompletedTask,
             () => { reads++; return Task.FromResult(key); },
-            new(model, Guid.Parse("ccdd0066-1234-5678-9abc-0123456789ab")));
+            new(model, Guid.Parse("ccdd0066-1234-5678-9abc-0123456789ab"), "medium"));
     await Reject<CodexCliException>(() => LaunchKey(codex));
     await Reject<CodexCliException>(() => LaunchKey(GeminiTerminal.Home(id)));
     await Reject<InvalidDataException>(() => LaunchKey(home, model: "--flag"));

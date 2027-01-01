@@ -23,7 +23,7 @@ Choose **Connect first account** in an empty workspace. For more accounts, use *
 | Codex | The Codex CLI. Sign in through the browser when prompted. |
 | Antigravity on Windows | Sign in with Google. Choose **Later** to monitor usage without linking the Antigravity CLI (`agy`). |
 | Antigravity on Mac | Sign in to `agy`. For plan and credit details, open the card and choose **More info → Link Google**. |
-| Gemini API on Windows | An API key shows the available model count. It does not show usage or billing. |
+| Gemini API on Windows | Use an API key to see the model count and run agy. Usage and billing are unavailable. |
 | OpenAI API on Windows | Choose **API key** to list models and run Codex. Choose **Admin key** and enter a project ID to check requests and costs. |
 
 If Mac shows a temporary Google connection, it lasts until you quit. Your agy sign-in stays active.
@@ -38,21 +38,34 @@ If Mac shows a temporary Google connection, it lasts until you quit. Your agy si
 
 Use the Windows desktop ZIP or Mac Personal build. Install the CLI you want to run.
 
-1. Open an account card and choose **Run Codex** or **Run agy**. If Windows asks you to link agy, sign in with the same Google account.
+1. Open an account card and choose **Run Codex** or **Run agy**. If asked to sign in again, match the account in the [waiting window](Preview/Guide/Login-Target.png).
 2. Choose **Quick start** for a new workspace. To save a project, choose **New project** and give it a name. You can add up to eight folders.
 3. To return later, open [**Projects**](Preview/Projects.png), select **Run**, and choose an account. Review the folders before starting. The agent can change files in them.
 
-On Windows, **Launch options** lets you choose a model or keep the CLI default. Start a new chat or pick a date to continue a chat from the same account and first folder.<br>
-Choose a dated chat to manage its history. Codex archives it. agy permanently deletes it after confirmation. Linked subagents may be included. Project files stay in place.<br>
-The OpenAI API card runs Codex. The Gemini API card runs agy. Both use separate profiles and may incur API charges outside your subscription.<br>
-Only open trusted projects with API keys. Tools started by the CLI may have access to the key. Refreshing a key card lists models without generating a response.
+With account details open, press **Ctrl+Shift+T** on Windows or **⇧⌘T** on Mac to choose a project.
 
-With account details open, press **Ctrl+Shift+T** on Windows or **⇧⌘T** on Mac to choose a project.<br>
-On Windows, you can refresh while the terminal is open. Codex uses the current sign-in without renewing it. Antigravity checks Google and keeps unexpired CLI readings until it can check them again.<br>
-The app checks the account again when the terminal closes. Close it before starting another session with that account.
+- **Files** — **Open workspaces** takes you to `AIUsageMonitor Workspaces` when you work without a folder. Removing a project keeps your files.
+- **Privacy** — **Anonymous** hides account names and emails, including in the waiting window. Project names, descriptions and folder names stay visible.
 
-Use **Open workspaces** to find files created without a selected folder. AI Deck keeps the existing `AIUsageMonitor Workspaces` folder.<br>
-Deleting a project keeps your files. **Anonymous** hides account names and email addresses. Project names, descriptions, and folder names stay visible.
+### Launch options on Windows
+
+Keep the defaults to start a new chat. Change only what you need.
+
+| Field | What to choose |
+| --- | --- |
+| **Starting model** | Keep the CLI default or choose a model available to this account. |
+| **Reasoning effort** | Pick a level supported by that model. Changing models resets this field. |
+| **Conversation** | Start fresh or resume a chat from the same account and first folder. |
+
+<img src="Preview/Guide/Launch-Options.png" width="510" alt="Atlas using agy with Medium reasoning effort and the latest chat in this folder">
+
+**Chat history** — Select a dated chat to manage it. Codex archives it. agy permanently deletes it after confirmation and may also delete linked subagent chats. Your project files stay in place.
+
+**Refresh** — Press **F5** in the workspace while the terminal is open. Codex uses the current sign-in. Antigravity updates a limit when Google confirms which reset it belongs to. **Cached** marks an older reading.<br>
+Closing the terminal refreshes the account again. Close it before starting another session with that account.
+
+**API keys** — A standard OpenAI API key runs Codex. A Gemini API key runs agy. Each uses a separate profile. Refreshing the card lists models without generating a response.<br>
+API use can cost extra. Open only trusted projects because tools started by the CLI may have access to the key.
 
 ## Settings
 
@@ -100,7 +113,7 @@ Close terminals launched from the app before moving the data. The app restarts a
 | Codex | Codex CLI를 설치하고 안내에 따라 브라우저에서 로그인하세요. |
 | Windows의 Antigravity | Google 계정으로 로그인하세요. **나중에**를 누르면 Antigravity CLI(`agy`)를 연결하지 않아도 사용량을 볼 수 있습니다. |
 | Mac의 Antigravity | `agy`에 로그인하세요. 플랜과 크레딧은 카드에서 **추가 정보 → Google 연결**을 누르면 확인할 수 있습니다. |
-| Windows의 Gemini API | API 키로 사용 가능한 모델 수를 확인할 수 있습니다. 사용량과 요금은 표시되지 않습니다. |
+| Windows의 Gemini API | API 키로 사용 가능한 모델 수를 확인하고 agy를 실행할 수 있습니다. 사용량과 요금은 표시되지 않습니다. |
 | Windows의 OpenAI API | **일반 API 키**로 모델 목록을 보고 Codex를 실행하세요. 요청 수와 비용은 **Admin 키**와 프로젝트 ID로 확인하세요. |
 
 Mac에서 Google 임시 연결 안내가 나오면 앱을 종료할 때까지만 연결됩니다. agy 로그인은 유지됩니다.
@@ -115,21 +128,35 @@ Mac에서 Google 임시 연결 안내가 나오면 앱을 종료할 때까지만
 
 Windows 데스크톱 ZIP 또는 Mac 개인용 앱에서 쓸 수 있습니다. 먼저 실행할 CLI를 설치하세요.
 
-1. 계정 카드에서 **Codex 실행**이나 **agy 실행**을 누르세요. Windows에서 agy 연결을 요청하면 같은 Google 계정으로 로그인하세요.
+1. 계정 카드에서 **Codex 실행**이나 **agy 실행**을 누르세요. 다시 로그인해야 한다면 [대기 창](Preview/ko/Login-Target.png)에 표시된 계정을 선택하세요.
 2. 새 작업 공간이 필요하면 **바로 실행**을 누르세요. 저장하려면 **프로젝트 만들기**에서 이름을 정하세요. 폴더는 최대 8개까지 추가할 수 있습니다.
 3. 다시 작업할 때는 [**프로젝트**](Preview/ko/Projects.png)에서 **실행**을 누르고 계정을 고르세요. 에이전트가 파일을 수정할 수 있으니 시작 전에 폴더를 확인하세요.
 
-Windows의 **실행 옵션**에서 모델을 고르거나 CLI 기본값을 쓰세요. 새 대화를 시작하거나, 같은 계정과 첫 번째 폴더에서 나눈 대화를 날짜로 골라 이어갈 수 있습니다.<br>
-날짜를 고르면 기록을 정리할 수 있습니다. 확인을 누르면 Codex는 대화를 보관하고, agy는 영구 삭제합니다. 연결된 하위 대화도 포함될 수 있습니다. 작업 파일은 그대로 남습니다.<br>
-OpenAI API 카드에서는 Codex를, Gemini API 카드에서는 agy를 실행합니다. 구독 로그인과 따로 관리하며 API 사용료가 발생할 수 있습니다.<br>
-CLI가 실행한 도구가 키를 읽을 수 있으니 신뢰하는 프로젝트에서만 사용하세요. 일반 키 카드를 새로고침하면 응답 생성 없이 모델 목록만 조회합니다.
+계정 상세에서 Windows는 **Ctrl+Shift+T**, Mac은 **⇧⌘T**를 누르면 프로젝트 선택 창이 열립니다.
 
-계정 상세를 연 상태에서 Windows는 **Ctrl+Shift+T**, Mac은 **⇧⌘T**로 프로젝트 선택창을 열 수 있습니다.<br>
-Windows에서는 터미널을 열어 둔 채 새로고침할 수 있습니다. Codex는 현재 로그인으로 한도만 조회합니다. Antigravity는 Google에서 확인하고, CLI에서만 받는 수치는 유효한 동안 유지합니다.<br>
-터미널을 닫으면 해당 계정을 다시 조회합니다. 같은 계정으로 새 터미널을 열려면 기존 터미널을 먼저 닫으세요.
+- **작업 파일** — 폴더를 지정하지 않았다면 **작업 공간 열기**를 누르세요. `AIUsageMonitor Workspaces` 폴더에서 파일을 찾을 수 있습니다. 프로젝트를 삭제해도 파일은 남습니다.
+- **익명 표시** — 로그인 대기 창을 포함해 계정 이름과 이메일을 가립니다. 프로젝트 이름, 설명, 폴더 이름은 화면에 남습니다.
 
-폴더를 지정하지 않고 만든 파일은 **작업 공간 열기**에서 찾을 수 있습니다. 기존 `AIUsageMonitor Workspaces` 폴더를 그대로 사용합니다. 프로젝트를 삭제해도 작업 파일은 남습니다.<br>
-**익명 표시**는 계정 이름과 이메일을 가립니다. 프로젝트 이름, 설명, 폴더 이름은 화면에 남습니다.
+#### Windows 실행 옵션
+
+기본값 그대로 실행하면 새 대화가 열립니다. 필요한 항목만 바꿔 보세요.
+
+| 항목 | 선택 방법 |
+| --- | --- |
+| **시작 모델** | CLI 기본 모델을 쓰거나 이 계정에서 쓸 수 있는 모델을 고르세요. |
+| **추론 수준** | 모델이 지원하는 단계만 표시됩니다. 모델을 바꾸면 이 항목도 초기화됩니다. |
+| **대화** | 새 대화를 시작하거나 같은 계정과 첫 번째 폴더에서 나눈 대화를 이어가세요. |
+
+<img src="Preview/ko/Launch-Options.png" width="510" alt="Atlas 계정에서 추론 수준을 Medium으로 고르고 이 폴더의 마지막 대화를 이어가는 화면">
+
+**대화 기록** — 날짜가 표시된 대화를 고르면 기록을 정리할 수 있습니다. Codex는 선택한 대화를 보관합니다. agy는 확인 후 영구 삭제하며, 연결된 하위 대화도 삭제될 수 있습니다. 작업 파일은 그대로 남습니다.
+
+**새로고침** — 터미널을 열어 둔 채 작업실에서 **F5**를 누르세요. Codex는 현재 로그인으로 한도를 조회합니다.<br>
+Antigravity는 초기화 시각으로 5시간 한도와 주간 한도를 구분할 수 있을 때 잔량을 갱신합니다. **이전 값**은 마지막으로 확인한 수치입니다.<br>
+터미널을 닫으면 한도를 다시 확인합니다. 같은 계정으로 새 터미널을 열려면 기존 터미널을 먼저 닫으세요.
+
+**API 키** — 일반 OpenAI API 키로 Codex를, Gemini API 키로 agy를 실행할 수 있습니다. 구독 로그인과 따로 관리하며, 카드를 새로고침하면 응답 생성 없이 모델 목록만 조회합니다.<br>
+API 사용료가 별도로 발생할 수 있습니다. CLI가 실행한 도구가 키를 읽을 수 있으니 신뢰하는 프로젝트에서만 사용하세요.
 
 ### 설정
 

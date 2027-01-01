@@ -12,7 +12,7 @@ namespace AIUsageMonitor;
 public partial class MainPage
 {
     private async Task<TerminalLaunchOptions?> PickLaunchOptionsAsync(AiProvider provider, string subtitle, bool canResume,
-        Func<CancellationToken, Task<string[]>> loadModels, Func<CancellationToken, Task<TerminalConversation[]>> loadHistory,
+        Func<CancellationToken, Task<TerminalModel[]>> loadModels, Func<CancellationToken, Task<TerminalConversation[]>> loadHistory,
         Func<TerminalConversation, CancellationToken, Task> archive, CancellationToken token)
     {
         if (_platformWindow?.Content?.XamlRoot is not { } root || token.IsCancellationRequested) return null;
@@ -26,7 +26,7 @@ public partial class MainPage
     private sealed partial class WindowsProjectSheet
     {
         internal async Task<TerminalLaunchOptions?> PickLaunchAsync(AiProvider provider, bool canResume,
-            Func<CancellationToken, Task<string[]>> loadModels, Func<CancellationToken, Task<TerminalConversation[]>> loadHistory,
+            Func<CancellationToken, Task<TerminalModel[]>> loadModels, Func<CancellationToken, Task<TerminalConversation[]>> loadHistory,
             Func<TerminalConversation, CancellationToken, Task> archive, CancellationToken token)
         {
             bool codex = provider is AiProvider.Codex or AiProvider.OpenAiApi;
@@ -59,6 +59,10 @@ public partial class MainPage
             }
 
             var model = Picker(T("launch_options.model"), T("launch_options.default"));
+            var effort = Picker(T("launch_options.effort"), T("launch_options.effort_default"));
+            TerminalModel[] catalog = [];
+            TerminalModel? SelectedModel() => model.SelectedIndex > 0 && model.SelectedIndex <= catalog.Length
+                ? catalog[model.SelectedIndex - 1] : null;
             var conversation = Picker(T("launch_options.conversation"), T("launch_options.new"));
             var modelState = Text(T("launch_options.loading"), _art.Accent, 12);
             var historyState = Text(T(canResume ? "launch_options.loading" : "launch_options.fresh"), _art.Accent, 12);
@@ -90,11 +94,23 @@ public partial class MainPage
                 Background = WindowsAgentArt.Tint(billed ? "Warning" : _art.Accent, .08f),
                 Child = new U.StackPanel { Spacing = 6, Children = { message, confirmActions } }
             };
-            // Reserve both fields and the notice area. Loading, confirmation and failure
+            // Reserve the fields and the notice area. Loading, confirmation and failure
             // only change their contents, never the positions of the launch controls.
             var fields = new U.StackPanel { Spacing = 7 };
-            fields.Children.Add(Pair(Text(T("launch_options.model"), "TextPrimary", 14, true), modelState));
-            fields.Children.Add(model);
+            var modelField = new U.StackPanel { Spacing = 7 };
+            modelField.Children.Add(Pair(Text(T("launch_options.model"), "TextPrimary", 14, true), modelState));
+            modelField.Children.Add(model);
+            var effortField = new U.StackPanel { Spacing = 7, Width = 136 };
+            effortField.Children.Add(Text(T("launch_options.effort"), "TextPrimary", 14, true));
+            effortField.Children.Add(effort);
+            if (_body.Width >= 384)
+                fields.Children.Add(Pair(modelField, effortField));
+            else
+            {
+                effortField.Width = double.NaN;
+                fields.Children.Add(modelField);
+                fields.Children.Add(effortField);
+            }
             fields.Children.Add(Pair(Text(T("launch_options.conversation"), "TextPrimary", 14, true), historyState));
             fields.Children.Add(canResume ? Pair(conversation, manage) : conversation);
             fields.Children.Add(notice);
@@ -106,6 +122,7 @@ public partial class MainPage
                 if (!Active()) return;
                 bool ready = pending == null && !saving;
                 model.IsEnabled = ready && model.Items.Count > 1;
+                effort.IsEnabled = ready && effort.Items.Count > 1;
                 conversation.IsEnabled = ready && conversation.Items.Count > 1;
                 manage.IsEnabled = ready && SelectedRow() != null;
                 _dialog.IsPrimaryButtonEnabled = ready;
@@ -113,14 +130,30 @@ public partial class MainPage
                 message.Foreground = Brush(pending != null ? codex ? "Warning" : "Danger" : billed ? "Warning" : "TextSecondary");
             }
 
+            model.SelectionChanged += (_, _) =>
+            {
+                if (!Active()) return;
+                var selectedModel = SelectedModel();
+                effort.Items.Clear();
+                if (selectedModel == null || selectedModel.HasDefault)
+                    effort.Items.Add(T("launch_options.effort_default"));
+                if (selectedModel != null)
+                    foreach (string level in selectedModel.Efforts)
+                        effort.Items.Add(level == "xhigh" ? "XHigh" : char.ToUpperInvariant(level[0]) + level[1..]);
+                // Never carry an unsupported level across a model change.
+                effort.SelectedIndex = 0;
+                UpdateButtons();
+            };
+
             async Task ReadModelsAsync()
             {
                 try
                 {
-                    var ids = await loadModels(ct);
+                    var models = await loadModels(ct);
                     if (!Active()) return;
-                    foreach (var id in ids.Where(TerminalLaunchOptions.IsValidModel).Distinct(StringComparer.Ordinal))
-                        model.Items.Add(id);
+                    catalog = models.Where(m => TerminalLaunchOptions.IsValidModel(m.Id))
+                        .DistinctBy(m => m.Id, StringComparer.Ordinal).ToArray();
+                    foreach (var entry in catalog) model.Items.Add(entry.Id);
                 }
                 catch (Exception) { /* Leave the CLI default available. */ }
                 if (!Active()) return;
@@ -217,6 +250,9 @@ public partial class MainPage
                 if (Active() && !saving && pending is { } row && SelectedRow() == row)
                     write = ManageAsync(row);
             };
+#if DOCUMENTATION_PREVIEW
+            _checkSheet = () => CheckLaunchChoicesAsync(model, effort, conversation, codex);
+#endif
             UpdateButtons();
             _dialog.Opened += (_, _) =>
             {
@@ -238,7 +274,8 @@ public partial class MainPage
                 int selected = conversation.SelectedIndex;
                 var selectedRow = history.Selected(selected, forLaunch: true);
                 if (selected != 0 && selectedRow == null) return null;
-                return new TerminalLaunchOptions(model.SelectedIndex > 0 ? model.SelectedItem as string : null, selectedRow?.Id);
+                return model.SelectedIndex == 0 ? new TerminalLaunchOptions(Conversation: selectedRow?.Id)
+                    : SelectedModel()?.Choose(effort.SelectedIndex, selectedRow?.Id);
             }
             finally
             {

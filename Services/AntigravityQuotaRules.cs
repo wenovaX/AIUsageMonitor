@@ -13,7 +13,8 @@ internal static class AntigravityQuotaRules
 
     // Windows can receive a valid Google snapshot even if the independent agy
     // probe failed. A verified Gemini response (including weekly only) replaces
-    // the entire previous Gemini set. An unlabelled API row proves no period.
+    // the entire previous Gemini set. Otherwise only a unique reset can tie an
+    // unlabelled Google balance to a previously verified period.
     internal static bool ApplyQuotas(CloudAccount account, List<ModelQuotaInfo> api,
         IReadOnlyList<ModelQuotaInfo> cli, string plan, DateTimeOffset now)
     {
@@ -44,6 +45,12 @@ internal static class AntigravityQuotaRules
                     old.WindowDurationSeconds is not (QuotaWindows.FiveHourWindow or QuotaWindows.WeeklyWindow) ||
                     merged.Any(q => SameWindow(q, old))) continue;
 
+                if (MatchGeminiReset(old, account, api, now) is { } current)
+                {
+                    merged.Add(current);
+                    continue;
+                }
+
                 // Bound both windows by one short period. A repeated failure or
                 // restart must never renew the lifetime of an old reading.
                 var read = account.last_updated is { } stamp ? new DateTimeOffset(stamp.ToUniversalTime()) : now;
@@ -58,6 +65,37 @@ internal static class AntigravityQuotaRules
         }
         account.UpdateQuotas(merged);
         return cached;
+    }
+
+    private static ModelQuotaInfo? MatchGeminiReset(ModelQuotaInfo old, CloudAccount account,
+        List<ModelQuotaInfo> api, DateTimeOffset now)
+    {
+        // The terminal can hold the CLI profile for hours. Reuse only the period,
+        // never the old balance. Matching by time left would confuse 5h and weekly.
+        if (old.ResetAt is not { } reset || reset <= now ||
+            account.quotas.Any(q => q.ModelId == "agy-gemini" && q.ResetAt == reset &&
+                q.WindowDurationSeconds != old.WindowDurationSeconds)) return null;
+
+        ModelQuotaInfo? limiting = null;
+        bool? credits = null;
+        foreach (var row in api)
+        {
+            if (row.ResetAt != reset || !IsGemini(row.ModelId, row.display_name)) continue;
+            if (row.WindowDurationSeconds.HasValue) return null;
+            if (row.Disabled || row.CachedUntil.HasValue || row.RemainingFraction is not (>= 0 and <= 1)) continue;
+
+            // Follow the same limiting-model and credit consensus rules as the card.
+            if (limiting == null) credits = row.RequiresCredits;
+            else if (credits != row.RequiresCredits) credits = null;
+            if (limiting == null || row.IsPreferredTo(limiting)) limiting = row;
+        }
+        if (limiting == null) return null;
+        return new ModelQuotaInfo
+        {
+            ModelId = old.ModelId, display_name = old.display_name, WindowDurationSeconds = old.WindowDurationSeconds,
+            ResetAt = limiting.ResetAt, resetTime = limiting.resetTime, RequiresCredits = credits,
+            RemainingFraction = limiting.RemainingFraction, percentage = limiting.percentage
+        };
     }
 
     private static bool ChangedPlan(string previous, string current)

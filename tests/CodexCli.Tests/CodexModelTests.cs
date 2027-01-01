@@ -15,7 +15,17 @@ internal static class CodexModelTests
             {
                 data = new object[]
                 {
-                    new { id = "picker-id", model = "test-one", inputModalities = new[] { "text", "image" } },
+                    new
+                    {
+                        id = "picker-id", model = "test-one", inputModalities = new[] { "text", "image" },
+                        supportedReasoningEfforts = new object[]
+                        {
+                            new { reasoningEffort = "xhigh" }, new { reasoningEffort = "medium" },
+                            new { reasoningEffort = "high" }, new { reasoningEffort = "low" },
+                            new { reasoningEffort = "minimal" }, new { reasoningEffort = "none" },
+                            new { reasoningEffort = "low" }, new { reasoningEffort = "--invalid" }
+                        }
+                    },
                     new { model = "hidden", hidden = true },
                     new { model = "image-only", inputModalities = new[] { "image" } },
                     new { model = "--unexpected-option" },
@@ -25,7 +35,16 @@ internal static class CodexModelTests
                 nextCursor = "page-two"
             };
         if (!cursor.ValueEquals("page-two")) throw new Exception("Wrong cursor.");
-        return new { data = new[] { new { id = "test-two", hidden = false } }, nextCursor = "page-two" };
+        return new
+        {
+            data = new object[]
+            {
+                new { id = "test-two", hidden = false },
+                new { model = "unknown", supportedReasoningEfforts = new object[] { new { reasoningEffort = "future" }, "high" } },
+                new { model = "subset", supportedReasoningEfforts = new[] { new { reasoningEffort = "high" } } }
+            },
+            nextCursor = "page-two"
+        };
     }
 
     internal static async Task RunAsync(CodexCliService cli, Guid profile, string email)
@@ -46,10 +65,14 @@ internal static class CodexModelTests
         catch (OperationCanceledException) { }
         if (File.Exists(pages)) throw new Exception("Queried a rejected profile.");
         var models = await cli.ListTerminalModelsAsync(profile, email, default);
-        if (!models.SequenceEqual(["test-one", "test-two"]) || File.ReadAllText(pages) != "++" ||
+        if (!models.Select(model => model.Id).SequenceEqual(["test-one", "test-two", "unknown", "subset"]) ||
+            File.ReadAllText(pages) != "++" ||
             File.ReadAllText(Path.Combine(home, "auth.json")) != "original")
             throw new Exception("Visible models, bounded pagination or login preservation failed.");
-        Console.WriteLine("PASS profile-scoped model/list, visibility, pagination, cancellation and identity");
+        if (!models[0].Efforts.SequenceEqual(["none", "minimal", "low", "medium", "high", "xhigh"]) ||
+            models[1].Efforts.Length != 0 || models[2].Efforts.Length != 0 || !models[3].Efforts.SequenceEqual(["high"]))
+            throw new Exception("Incorrect per-model reasoning efforts, ordering or CLI default fallback.");
+        Console.WriteLine("PASS profile-scoped model/list, reasoning efforts, visibility, pagination, cancellation and identity");
     }
 }
 #endif

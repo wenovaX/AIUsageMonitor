@@ -47,8 +47,17 @@ Store builds omit interactive terminals.
 - `DesktopTerminal` delegates to `WindowsCliTerminal` or `MacCliTerminal`. An active session blocks another launch, sign-in changes and deletion for that account.
 - After the CLI exits, refresh the account when online. Deleting a project leaves its files in place.
 
+### Windows launch options
+
+- `MainPage.TerminalOptions.cs` reads the model list and conversation history one at a time. History belongs to the selected profile and first folder.
+- `TerminalModel` orders supported effort levels from lowest to highest. Changing the model resets the level. If the catalog is unavailable, keep the CLI default.
+- Codex reads levels from `model/list` and sets `model_reasoning_effort` for this run only.
+- For agy, group the variants from `agy models` by model and pass the original variant ID to `--model`.
+- Gemini and OpenAI API keys use separate CLI profiles. Keep them apart from browser sign-ins.
+
 ## Sign-in and refresh
 
+- `BeginLoginWait` shows the selected account. Anonymous mode hides the name and email immediately. Clear the selection when the dialog closes.
 - Codex verifies the account in a fresh profile. For profiles with terminal history, replace only the credentials and roll back if saving fails.
 - Save the account before queuing its first refresh. Users can manage accounts while the queue is offline.
 - Check Google and Codex IDs together at startup. Leave conflicting logins untouched and pause their refresh.
@@ -61,7 +70,9 @@ Store builds omit interactive terminals.
 - Merge CLI quotas only when the login matches. Mac reads quotas from the linked agy profile. Google supplies optional plan and credit data.
 - Read `command.data.groups[].buckets[]` from `agy usage --json`. Use text rows for missing windows on older CLIs.
 - Keep the balance from `loadCodeAssist`, including zero. If missing on Pro or Ultra, check `/credits` on a matching agy 1.x profile (1.6.4 or later). Never convert quota percentages into credits.
-- If the Windows CLI probe fails, mark saved Gemini windows as **Cached** until reset or five hours after the last reading, whichever comes first. A verified weekly-only response clears 5h.
+- During a Windows terminal session, Codex reads usage without renewing credentials. Antigravity can still query Google. Mac Personal defers refresh for the active account.
+- If agy is busy or unavailable, Google may return a Gemini balance without a period. Reuse a saved period only if exactly one future reset matches and the tier has not changed.
+- Mark saved Gemini balances as **Cached** until reset or five hours after the original reading, whichever comes first. A verified weekly-only response clears 5h.
 - Exclude expired quota readings from alerts. Slack summaries omit email addresses and nicknames.
 - Call `ProviderSnapshots.Invalidate(account)` for a changed snapshot or `Clear()` for a changed list.
 - Windows shares a timer across visible cards. Mac uses Core Animation and Metal.
@@ -80,6 +91,8 @@ userdata/data/
   projects-v1.json
   codex-profiles/
   agy-profiles/
+  gemini-api-profiles/
+  openai-api-profiles/
 ```
 
 - `NotificationService` retries a failed write twice. It warns once and keeps the latest settings for the next edit or shutdown.
@@ -173,14 +186,19 @@ The preview uses sample accounts and an in-memory project list. Each capture ove
 
 ```powershell
 ./build.ps1 -Target Preview
-./run-build.ps1 -Target Preview -AppArgs '--capture','--guide'
-# Save Workspace.png and Projects.png before the light capture.
+./run-build.ps1 -Target Preview -AppArgs '--capture','--guide','--check-launch','--check-login'
+# Copy the dark captures before switching to light.
 ./run-build.ps1 -Target Preview -AppArgs '--capture','--guide','--default','--light'
 ```
 
-Use the light capture for `Account-Details.png` and `Guide-Settings.png` (published as `Settings.png`).<br>
-Copy from `build/temp/preview/documentation-preview-data/` before switching languages. Append `,'--ko'` to each command for Korean.
+Copy from `build/temp/preview/documentation-preview-data/` after each run. Append `,'--ko'` to both commands for Korean.<br>
+Publish English screens under `Preview/` and English dialogs and settings under `Preview/Guide/`. Put all Korean images under `Preview/ko/`.
 
-On Windows, run the preview executable with
-`--capture --ko --default --check-cards --check-projects --check-sheets --check-tray --check-activation --check-login` to check cards, pickers and sign-in feedback.<br>
+| Theme | Screens | Dialogs and settings |
+| --- | --- | --- |
+| Dark | `Workspace.png`, `Projects.png` | `Launch-Agy-Medium.png` → `Launch-Options.png`, `LoginTarget.png` → `Login-Target.png` |
+| Light | `Account-Details.png` | `Guide-Settings.png` → `Settings.png` |
+
+`--check-launch` checks effort choices and layout. `--check-login` checks the selected account, anonymous mode and a new sign-in.<br>
+For a full UI check, run the preview EXE with `--capture --ko --default --check-cards --check-projects --check-sheets --check-tray --check-activation --check-launch --check-login`.<br>
 Replace `--default` with `--minimum` to check the smallest window.

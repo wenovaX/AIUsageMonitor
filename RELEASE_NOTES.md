@@ -2,11 +2,23 @@
 
 ## Unreleased
 
-**AIUsageMonitor is now AI Deck.** Look for the new Weave icon in the Windows tray and Mac menu bar.<br>
-[Keep your accounts when updating](USAGE_GUIDE.md#updating-from-aiusagemonitor)
+### English
 
-**AIUsageMonitor의 새 이름은 AI Deck입니다.** Windows 트레이와 Mac 메뉴 막대에서 새 Weave 아이콘을 찾아보세요.<br>
-[기존 로그인 정보를 유지하며 업데이트하기](USAGE_GUIDE.md#aiusagemonitor에서-업데이트하기)
+**AIUsageMonitor is now AI Deck.** [Keep your accounts when updating](USAGE_GUIDE.md#updating-from-aiusagemonitor).
+
+- See which account to use when the browser asks you to sign in again.
+- On Windows, [choose a model and reasoning effort](USAGE_GUIDE.md#launch-options-on-windows) separately. Start a new chat or return to one from the same account and folder.
+- Refresh limits on Windows without closing your terminal. Antigravity can now update the weekly balance when Google confirms the same reset time.
+- Run Codex with a standard OpenAI API key or agy with a Gemini API key on Windows. API charges are separate from subscriptions.
+
+### 한국어
+
+**AIUsageMonitor의 새 이름은 AI Deck입니다.** [기존 로그인 정보를 유지하며 업데이트하세요](USAGE_GUIDE.md#aiusagemonitor에서-업데이트하기).
+
+- 다시 로그인할 때 대기 창에서 연결할 계정을 확인할 수 있습니다.
+- Windows에서 [모델과 추론 수준을 따로 고를 수 있습니다](USAGE_GUIDE.md#windows-실행-옵션). 새 대화를 시작하거나 같은 계정과 폴더의 이전 대화를 이어가세요.
+- Windows에서 터미널을 닫지 않고 한도를 새로고침할 수 있습니다. Google이 알려 준 초기화 시각이 기존 주간 한도와 일치하면 Antigravity의 주간 잔량도 갱신됩니다.
+- Windows에서 일반 OpenAI API 키로 Codex를, Gemini API 키로 agy를 실행할 수 있습니다. API 사용료는 구독료와 별도입니다.
 
 ## v1.5.0
 

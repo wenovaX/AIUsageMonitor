@@ -61,6 +61,7 @@ public partial class MainPage : ContentPage
         set 
         { 
             _isAnonymousMode = value; 
+            if (IsLoginWaiting) UpdateLoginTarget();
             OnPropertyChanged(); 
             
             // Sync with all accounts
@@ -90,16 +91,54 @@ public partial class MainPage : ContentPage
 
     private readonly RefreshSession _refresh;
 
+    private IRefreshableAccount? _loginTarget;
     private bool _isLoginWaiting;
     public bool IsLoginWaiting
     {
         get => _isLoginWaiting;
-        set
+        private set
         {
             if (value) ClearLoginNotice();
+            else _loginTarget = null;
+            UpdateLoginTarget();
             _isLoginWaiting = value;
             OnPropertyChanged();
         }
+    }
+
+    private void BeginLoginWait(IRefreshableAccount? target)
+    {
+        _loginTarget = target;
+        IsLoginWaiting = true;
+    }
+
+    private void UpdateLoginTarget()
+    {
+        // The sidebar can still toggle privacy while the browser is open.
+        var target = _loginTarget;
+        string? name = null, email = null;
+        if (target is CloudAccount or CodexAccount)
+        {
+            var provider = target is CodexAccount ? AiProvider.Codex : AiProvider.Antigravity;
+            var card = ReadProviderAccounts().FirstOrDefault(a => a.Provider == provider && a.Id == target.id);
+            if (card != null)
+            {
+                var label = IsAnonymousMode ? target switch
+                {
+                    CloudAccount cloud => cloud.GetDisplayName(true, cloud.DisplayIndex),
+                    CodexAccount codex => codex.GetDisplayName(true, codex.DisplayIndex),
+                    _ => ""
+                } : _workspaceHomeViewModel.DisplayName(card);
+                email = IsAnonymousMode ? null : card.Email;
+                name = string.Equals(label, email, StringComparison.OrdinalIgnoreCase)
+                    ? provider.Label() : $"{provider.Label()} · {label}";
+            }
+        }
+        LoginWaitingDetail.Text = LocalizationManager.Text(name == null ? "login.waiting_detail" : "login.waiting_account");
+        LoginTargetName.Text = name;
+        LoginTargetEmail.Text = email;
+        LoginTargetEmail.IsVisible = email != null;
+        LoginTarget.IsVisible = name != null;
     }
 
     private Microsoft.Maui.Controls.Window? _loginNoticeWindow;
@@ -376,15 +415,15 @@ public partial class MainPage : ContentPage
 
 #if !MACCATALYST
     private Task LoginWithGoogleAsync(CloudAccount? existing = null, bool browserConfirmed = false) =>
-        LoginAsync(AiProvider.Antigravity, browserConfirmed, request =>
+        LoginAsync(AiProvider.Antigravity, existing, browserConfirmed, request =>
             _actions.ConnectGoogleAsync(request, existing, IsAnonymousMode), offerAgy: existing == null);
 #endif
 
     private Task LoginViaCodexCliAsync(CodexAccount? existing = null, bool browserConfirmed = false) =>
-        LoginAsync(AiProvider.Codex, browserConfirmed, request =>
+        LoginAsync(AiProvider.Codex, existing, browserConfirmed, request =>
             _actions.ConnectCodexAsync(request, existing, IsAnonymousMode));
 
-    private async Task LoginAsync(AiProvider provider, bool browserConfirmed,
+    private async Task LoginAsync(AiProvider provider, IRefreshableAccount? target, bool browserConfirmed,
         Func<AccountOperations.Request, Task<AccountResult?>> connect, bool offerAgy = false)
     {
         int visit = TabContentHost.Visit;
@@ -392,7 +431,7 @@ public partial class MainPage : ContentPage
         if (request == null || (!browserConfirmed && !await ConfirmBrowserLoginAsync(provider.Label())) ||
             !request.Ready) return;
 
-        IsLoginWaiting = true;
+        BeginLoginWait(target);
         AccountResult? result;
         try { result = await connect(request); }
         finally { IsLoginWaiting = false; }

@@ -1,7 +1,7 @@
 # <img src="Resources/Brand/weave.svg" width="32" height="32" alt=""> AI Deck
 
-**Windows와 macOS에서 Antigravity와 Codex를 한곳에 모아 보세요.**<br>
-남은 한도를 확인하고, 계정을 골라 프로젝트를 시작하세요.
+**Windows와 macOS에서 Antigravity와 Codex의 남은 한도를 한눈에 확인하세요.**<br>
+초기화 시간을 비교하고, 원하는 계정으로 프로젝트를 시작하세요.
 
 [English](README.md) · [사용 가이드](USAGE_GUIDE.md#한국어) · [업데이트 소식](RELEASE_NOTES.md) · [개발 문서](DEVELOPMENT.kr.md)
 
@@ -20,8 +20,11 @@ Codex는 Codex CLI가 필요합니다. Antigravity는 Windows에서 Google 계�
 
 ## 프로젝트 시작하기
 
-Windows 데스크톱과 Mac 개인용 앱에서 **Codex 실행**이나 **agy 실행**을 누르면 선택한 계정으로 터미널이 열립니다.<br>
-새 작업 공간이 필요하면 **바로 실행**을 누르세요. 같은 폴더를 다시 쓰려면 프로젝트로 저장하세요.
+Windows 데스크톱이나 Mac 개인용 앱에서 계정 카드를 열고 **Codex 실행** 또는 **agy 실행**을 누르세요.<br>
+새 작업 공간이 필요하면 **바로 실행**을, 같은 폴더를 다시 쓰려면 **프로젝트 만들기**를 선택하세요.
+
+Windows에서는 [모델과 추론 수준을 따로 고르거나](USAGE_GUIDE.md#windows-실행-옵션) 기본값을 쓸 수 있습니다.<br>
+이전 대화를 이어가고, 터미널을 열어 둔 채 한도도 새로고침할 수 있습니다.
 
 ![즐겨찾기와 연결된 폴더를 확인하고 프로젝트별로 실행할 수 있는 화면](Preview/ko/Projects.png)
 

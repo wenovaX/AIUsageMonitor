@@ -22,8 +22,46 @@ internal sealed class TerminalConversationChoices(AiProvider provider, IEnumerab
 }
 #endif
 
-internal sealed record TerminalLaunchOptions(string? Model = null, Guid? Conversation = null)
+// Codex accepts a separate effort setting. agy advertises concrete model IDs,
+// so keep the original ID for every selectable variant, including the base.
+internal sealed record TerminalModel(string Id, string[] Efforts)
 {
+    private Dictionary<string, string>? Variants { get; init; }
+    internal bool HasDefault => Variants == null || Variants.ContainsKey("");
+
+    internal TerminalLaunchOptions? Choose(int index, Guid? conversation)
+    {
+        if (HasDefault && index == 0) return new(Id, conversation);
+        if (HasDefault) index--;
+        if (index < 0 || index >= Efforts.Length) return null;
+        var level = Efforts[index];
+        if (Variants == null) return new(Id, conversation, level);
+        return Variants.TryGetValue(level, out var original) ? new(original, conversation) : null;
+    }
+
+    internal static TerminalModel[] FromAgy(string? output)
+    {
+        var groups = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        foreach (var id in TerminalLaunchOptions.AgyModelIds(output))
+        {
+            int dash = id.LastIndexOf('-');
+            var suffix = dash > 0 ? id[(dash + 1)..].ToLowerInvariant() : "";
+            if (!TerminalLaunchOptions.AgyEfforts.Contains(suffix)) suffix = "";
+            var family = suffix.Length == 0 ? id : id[..dash];
+            if (!groups.TryGetValue(family, out var variants))
+                groups.Add(family, variants = new(StringComparer.Ordinal));
+            variants.TryAdd(suffix, id);
+        }
+        return groups.Select(pair => new TerminalModel(pair.Key,
+            TerminalLaunchOptions.AgyEfforts.Where(pair.Value.ContainsKey).ToArray()) { Variants = pair.Value }).ToArray();
+    }
+}
+
+internal sealed record TerminalLaunchOptions(string? Model = null, Guid? Conversation = null, string? CodexEffort = null)
+{
+    internal static readonly string[] CodexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+    internal static readonly string[] AgyEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
+
     internal static bool IsValidModel(string? model) =>
         model is { Length: > 0 and <= 128 } && char.IsAsciiLetterOrDigit(model[0]) &&
         model.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':' or '/');
@@ -49,6 +87,14 @@ internal sealed record TerminalLaunchOptions(string? Model = null, Guid? Convers
 
     internal void AppendTo(System.Diagnostics.ProcessStartInfo start, AiProvider provider)
     {
+        if (CodexEffort != null)
+        {
+            if (provider is not (AiProvider.Codex or AiProvider.OpenAiApi) ||
+                !IsValidModel(Model) || !CodexEfforts.Contains(CodexEffort))
+                throw new InvalidDataException();
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add($"model_reasoning_effort='{CodexEffort}'");
+        }
         if (Model != null)
         {
             if (!IsValidModel(Model)) throw new InvalidDataException();

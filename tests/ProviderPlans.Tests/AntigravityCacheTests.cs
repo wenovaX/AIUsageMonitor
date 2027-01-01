@@ -20,7 +20,12 @@ internal static class AntigravityCacheTests
             plan_type = "Pro", last_updated = now.AddMinutes(-15).LocalDateTime,
             quotas = [Row(FiveHourWindow, 71), Row(WeeklyWindow, 84)]
         };
-        List<ModelQuotaInfo> Google() => [Row(null, 36, "models/gemini-pro")];
+        ModelQuotaInfo Meter(DateTimeOffset reset, double fraction, string id = "models/gemini-pro") => new()
+        {
+            ModelId = id, display_name = id, ResetAt = reset,
+            RemainingFraction = fraction, percentage = (int)Math.Round(fraction * 100)
+        };
+        List<ModelQuotaInfo> Google() => [Meter(now.AddDays(2), 0.36)];
         static IReadOnlyList<ProviderQuota> Card(CloudAccount account) =>
             ProviderQuotaSummary.OverviewQuotas(ProviderAccountCatalog.Project(account, 1, false, false));
 
@@ -121,6 +126,47 @@ internal static class AntigravityCacheTests
         if (AntigravityQuotaRules.ApplyQuotas(Saved(), Google(), [], "Starter", now) ||
             AntigravityQuotaRules.ApplyQuotas(new(), Google(), [], "Pro", now))
             throw new Exception("Plan change or different account inherited a reading");
+
+        var week = now.AddDays(3);
+        var shortReset = now.AddHours(2);
+        var live = Saved();
+        live.quotas[1].RemainingFraction = 1;
+        live.quotas[1].percentage = 100;
+        AntigravityQuotaRules.ApplyQuotas(live, Google(), [], "Pro", now);
+        var liveMeter = Meter(week.ToOffset(TimeSpan.FromHours(9)), .0949784);
+        if (!AntigravityQuotaRules.ApplyQuotas(live, [liveMeter, Meter(week, 0, "agy-external")],
+                [], "Pro", now.AddMinutes(1)) ||
+            Card(live) is not [{ WindowDurationSeconds: FiveHourWindow, Used: 29, CachedUntil: not null },
+                               { WindowDurationSeconds: WeeklyWindow, CachedUntil: null } weekly] ||
+            Math.Abs(weekly.Used - 90.50216) > 1e-8 || weekly.ResetsAt != week ||
+            Card(live)[0].CachedUntil != shortReset || liveMeter.WindowDurationSeconds != null)
+            throw new Exception("Matching HTTP reset failed to update just the weekly CLI window");
+
+        live.last_updated = now.AddMinutes(1).LocalDateTime;
+        live = JsonSerializer.Deserialize<CloudAccount>(JsonSerializer.Serialize(live))!;
+        if (AntigravityQuotaRules.ApplyQuotas(live,
+                [Meter(week, .08), Meter(shortReset, 0), Meter(week, .12, "models/gemini-flash")], [], "Pro", now.AddMinutes(2)) ||
+            Card(live) is not [{ Used: 100, CachedUntil: null }, { Used: 92, CachedUntil: null }])
+            throw new Exception("Multiple windows, zero or persisted reset mapping failed");
+        AntigravityQuotaRules.ApplyQuotas(live, [Meter(week, .01)], [Row(WeeklyWindow, 42)], "", now);
+        if (Card(live) is not [{ Used: 58, CachedUntil: null }])
+            throw new Exception("Inferred period overrode verified CLI on terminal exit");
+
+        var collision = Saved();
+        collision.quotas[1].ResetAt = shortReset;
+        AntigravityQuotaRules.ApplyQuotas(collision, [Meter(shortReset, .01)], [], "Pro", now);
+        if (Card(collision) is not [{ Used: 29, CachedUntil: not null }, { Used: 16, CachedUntil: not null }])
+            throw new Exception("Ambiguous reset was assigned to two windows");
+        var different = Saved();
+        AntigravityQuotaRules.ApplyQuotas(different, [Meter(week.AddSeconds(1), .01),
+            Meter(shortReset, .01, "models/claude"), Meter(week, double.NaN)], [], "Pro", now);
+        if (Card(different) is not [{ Used: 29, CachedUntil: not null }, { Used: 16, CachedUntil: not null }])
+            throw new Exception("Unrelated or invalid reading replaced a previous window");
+        var changed = Saved();
+        AntigravityQuotaRules.ApplyQuotas(changed, [Meter(week, .34)], [], "Ultra", now);
+        if (Card(changed).Any(q => q.WindowDurationSeconds != null))
+            throw new Exception("Plan change reused a previous period");
+        Console.WriteLine("PASS exact Gemini reset match, partial cache, restart, collision, zero and CLI recovery");
         Console.WriteLine("PASS Windows agy loss, cache expiry, reload, weekly-only, disabled, plan change and recovery");
     }
 }

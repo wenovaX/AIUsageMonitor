@@ -20,6 +20,17 @@ internal static class LaunchChoiceTests
         var models = TerminalLaunchOptions.AgyModelIds("ID  NAME\n\u001b[Kgemini-test   Gemini Test\n" +
             "  * gemini-test\tDuplicate\nother-1.2-high  Other\n--flag  invalid\nWarning: failed\n");
         if (!models.SequenceEqual(["gemini-test", "other-1.2-high"])) throw new Exception("Wrong model list");
+        var grouped = TerminalModel.FromAgy(
+            "ID  NAME\ngemini-test-max  Max\ngemini-test-high  High\ngemini-test-xhigh  XHigh\n" +
+            "gemini-test-low  Low\ngemini-test-medium  Medium\ngemini-test-low  Duplicate\n" +
+            "other  Default\nother-high  High\nfixed  Fixed\nfuture-turbo  Unknown\n");
+        if (grouped.Length != 4 || grouped[0].Id != "gemini-test" || grouped[0].HasDefault ||
+            !grouped[0].Efforts.SequenceEqual(["low", "medium", "high", "xhigh", "max"]) ||
+            grouped[0].Choose(0, null)?.Model != "gemini-test-low" ||
+            grouped[0].Choose(5, null) != null || grouped[0].Choose(-1, null) != null ||
+            grouped[1].Choose(0, null)?.Model != "other" || grouped[1].Choose(1, null)?.Model != "other-high" ||
+            grouped[2].Efforts.Length != 0 || grouped[3].Choose(0, null)?.Model != "future-turbo")
+            throw new Exception("Model variants were reordered, invented or lost");
 
         static string[] Args(AiProvider provider, TerminalLaunchOptions option)
         {
@@ -32,7 +43,17 @@ internal static class LaunchChoiceTests
             !Args(AiProvider.Antigravity, new("test", selected)).SequenceEqual(["--model", "test", "--conversation", selected.ToString("D")]) ||
             !Args(AiProvider.GeminiApi, new(Conversation: selected)).SequenceEqual(["--conversation", selected.ToString("D")]))
             throw new Exception("Invalid launch parameters");
+        var codexModel = new TerminalModel("test", ["low", "high"]);
+        if (codexModel.Choose(0, null) != new TerminalLaunchOptions("test") ||
+            !Args(AiProvider.Codex, codexModel.Choose(2, selected)!).SequenceEqual(
+                ["-c", "model_reasoning_effort='high'", "--model", "test", "resume", selected.ToString("D")]) ||
+            !Args(AiProvider.Antigravity, grouped[0].Choose(3, selected)!).SequenceEqual(
+                ["--model", "gemini-test-xhigh", "--conversation", selected.ToString("D")]))
+            throw new Exception("Wrong model, effort or conversation at launch");
+        try { Args(AiProvider.GeminiApi, new("test", CodexEffort: "high")); throw new Exception("Unexpected Codex setting"); }
+        catch (InvalidDataException) { }
         foreach (var opt in new TerminalLaunchOptions[] { new("--flag"), new("a\nb"), new("a b"),
+            new(CodexEffort: "high"), new("test", CodexEffort: "low'\noption='true"),
             new(Conversation: Guid.Empty) })
         {
             try { Args(AiProvider.Codex, opt); throw new Exception("Invalid option accepted"); }

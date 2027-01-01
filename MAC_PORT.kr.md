@@ -89,6 +89,9 @@ python3 -B tests/test_mac_personal_migration.py
 python3 -B tests/test_mac_terminal.py
 ```
 
+Mac에서는 **추가 정보 → Google 연결** 대기 창에 선택한 agy 계정이 표시되는지 확인하세요.<br>
+익명 표시를 켜면 이름과 이메일이 사라져야 합니다. 취소한 뒤 새 계정을 추가할 때 이전 계정 정보가 남아 있으면 안 됩니다.
+
 ## 빌드 캐시 정리
 
 빌드가 끝나면 프로젝트 루트에서 아래 명령을 한 번 실행하세요. Python 3가 필요합니다.

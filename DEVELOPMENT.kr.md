@@ -47,8 +47,17 @@ Store 빌드에는 대화형 터미널 실행 기능이 없습니다.
 - `DesktopTerminal`은 OS에 따라 `WindowsCliTerminal` 또는 `MacCliTerminal`을 호출합니다. 실행 중인 계정은 중복 실행, 재로그인, 삭제를 막습니다.
 - CLI가 종료되면 온라인 상태에서 해당 계정을 갱신합니다. 프로젝트를 삭제해도 작업 파일은 남습니다.
 
+### Windows 실행 옵션
+
+- `MainPage.TerminalOptions.cs`는 모델 목록과 대화 이력을 차례로 읽습니다. 선택한 프로필과 첫 번째 폴더가 같은 대화만 표시합니다.
+- `TerminalModel`은 지원하는 추론 수준을 낮은 순서로 정렬합니다. 모델을 바꾸면 단계를 초기화합니다. 목록을 읽지 못하면 CLI 기본값을 사용합니다.
+- Codex는 `model/list`에서 지원 단계를 읽고 이번 실행에만 `model_reasoning_effort`를 지정합니다.
+- agy는 `agy models` 결과를 모델별로 묶고 선택한 단계의 원본 ID를 `--model`로 전달합니다.
+- Gemini API와 OpenAI API는 브라우저 로그인과 분리된 CLI 프로필을 각각 사용합니다.
+
 ## 로그인과 새로고침
 
+- `BeginLoginWait`는 선택한 계정을 표시합니다. 익명 모드를 켜면 즉시 이름과 이메일을 숨깁니다. 대기 창을 닫으면 선택 정보를 지웁니다.
 - Codex는 새 프로필에서 계정을 확인합니다. 터미널 이력이 있는 프로필은 인증 파일만 바꾸고, 저장에 실패하면 복원합니다.
 - 계정을 먼저 저장하고 첫 조회를 예약합니다. 연결이 끊겨도 계정 관리를 계속할 수 있습니다.
 - 시작할 때 Google과 Codex의 저장 ID를 함께 확인합니다. ID가 겹치면 해당 로그인 기록을 그대로 두고 갱신을 보류합니다.
@@ -61,7 +70,9 @@ Store 빌드에는 대화형 터미널 실행 기능이 없습니다.
 - 로그인 계정이 일치할 때만 CLI 한도를 반영합니다. Mac은 연결한 agy 프로필에서 한도를 읽고, Google을 추가로 연결하면 플랜과 잔액도 확인합니다.
 - `agy usage --json`의 `command.data.groups[].buckets[]`에서 한도를 읽습니다. 빠진 기간만 기존 텍스트 응답에서 찾습니다.
 - `loadCodeAssist`가 잔액을 알려주면 0도 그대로 표시합니다. Pro·Ultra 잔액이 빠지면 같은 계정의 agy 1.x(1.6.4 이상)에서 `/credits`로 확인합니다. 한도 비율은 크레딧으로 환산하지 않습니다.
-- Windows에서 CLI 조회에 실패하면 Gemini 한도에 **이전 값**을 표시합니다. 초기화 시각과 마지막 조회 후 5시간 중 이른 시각까지만 유지합니다. 주간만 정상 수신하면 5h를 지웁니다.
+- Windows에서 터미널이 열려 있어도 Codex는 기존 인증으로 한도를 읽고 Antigravity는 Google에 한도를 조회합니다. Mac 개인용은 사용 중인 계정만 갱신을 보류합니다.
+- agy를 조회할 수 없을 때 Google이 Gemini 잔량만 보내면 저장된 초기화 시각을 비교합니다. 플랜 등급이 같고, 아직 지나지 않은 초기화 시각이 하나만 일치할 때 해당 기간에 새 잔량을 반영합니다.
+- 갱신하지 못한 Gemini 한도는 **이전 값**으로 표시합니다. 한도가 초기화되거나 처음 조회한 뒤 5시간이 지나면 지웁니다. 주간 한도만 정상 수신하면 5h도 지웁니다.
 - 기한이 지난 한도 정보는 알림에서 제외합니다. Slack 요약에는 이메일과 닉네임을 넣지 않습니다.
 - 계정 정보 변경 시 `ProviderSnapshots.Invalidate(account)`, 목록 변경 시 `Clear()`로 화면 캐시를 갱신합니다.
 - Windows는 보이는 카드의 타이머를 공유합니다. Mac은 Core Animation과 Metal을 사용합니다.
@@ -80,6 +91,8 @@ userdata/data/
   projects-v1.json
   codex-profiles/
   agy-profiles/
+  gemini-api-profiles/
+  openai-api-profiles/
 ```
 
 - `NotificationService`는 저장에 실패하면 최대 두 번 더 시도합니다. 실패가 계속되면 한 번 알리고 최신 변경을 다음 저장 또는 종료 때 다시 시도합니다.
@@ -171,14 +184,19 @@ foreach ($test in Get-ChildItem -Path 'tests/*.Tests/*.csproj') {
 
 ```powershell
 ./build.ps1 -Target Preview
-./run-build.ps1 -Target Preview -AppArgs '--capture','--guide'
-# 라이트 화면을 찍기 전에 Workspace.png와 Projects.png를 복사하세요.
+./run-build.ps1 -Target Preview -AppArgs '--capture','--guide','--check-launch','--check-login'
+# 라이트 화면을 찍기 전에 다크 화면을 복사하세요.
 ./run-build.ps1 -Target Preview -AppArgs '--capture','--guide','--default','--light'
 ```
 
-라이트 화면에서는 `Account-Details.png`와 `Guide-Settings.png`를 사용합니다. 설정 이미지는 `Settings.png`로 저장합니다.<br>
-언어를 바꾸기 전에 `build/temp/preview/documentation-preview-data/`에서 결과를 복사하세요. 한국어는 두 실행 명령 끝에 각각 `,'--ko'`를 추가합니다.
+촬영할 때마다 `build/temp/preview/documentation-preview-data/`에서 결과를 복사하세요. 한국어는 두 실행 명령 끝에 각각 `,'--ko'`를 추가합니다.<br>
+영어 기본 화면은 `Preview/`, 영어 팝업과 설정은 `Preview/Guide/`에 저장합니다. 한국어 이미지는 모두 `Preview/ko/`에 저장합니다.
 
-Windows에서 카드, 선택창과 로그인 안내를 점검하려면 미리보기 EXE에 다음 인수를 붙입니다.<br>
-`--capture --ko --default --check-cards --check-projects --check-sheets --check-tray --check-activation --check-login`<br>
+| 테마 | 기본 화면 | 팝업과 설정 |
+| --- | --- | --- |
+| 다크 | `Workspace.png`, `Projects.png` | `Launch-Agy-Medium.png` → `Launch-Options.png`, `LoginTarget.png` → `Login-Target.png` |
+| 라이트 | `Account-Details.png` | `Guide-Settings.png` → `Settings.png` |
+
+`--check-launch`는 추론 단계와 배치를, `--check-login`은 선택 계정과 익명 모드, 신규 로그인 화면을 검사합니다.<br>
+전체 화면 검사는 미리보기 EXE에 `--capture --ko --default --check-cards --check-projects --check-sheets --check-tray --check-activation --check-launch --check-login`을 붙여 실행하세요.<br>
 작은 창은 `--default`를 `--minimum`으로 바꿉니다.

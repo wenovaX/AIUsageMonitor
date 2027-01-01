@@ -1,7 +1,7 @@
 # <img src="Resources/Brand/weave.svg" width="32" height="32" alt=""> AI Deck
 
-**One workspace for Antigravity and Codex on Windows and macOS.**<br>
-Check your remaining limits, pick an account, and start a project.
+**Track Antigravity and Codex limits on Windows and macOS.**<br>
+Compare reset times, pick an account and open your project.
 
 [한국어](README.kr.md) · [User guide](USAGE_GUIDE.md) · [What’s new](RELEASE_NOTES.md) · [Developer guide](DEVELOPMENT.md)
 
@@ -20,8 +20,11 @@ Codex requires the Codex CLI. Antigravity uses Google sign-in on Windows and the
 
 ## Start a project
 
-On Windows desktop and Mac Personal, select **Run Codex** or **Run agy** on a card to open a terminal with that account.<br>
-Choose **Quick start** for a fresh workspace, or save a project to reuse its folders next time.
+On Windows desktop and Mac Personal, open a card and select **Run Codex** or **Run agy**.<br>
+Choose **Quick start** for a fresh workspace, or save a project to reuse its folders.
+
+On Windows, [pick a model and reasoning effort](USAGE_GUIDE.md#launch-options-on-windows) or keep the defaults.<br>
+You can resume a previous chat and refresh limits while the terminal stays open.
 
 ![Projects with a favorite, linked folders, and a Run button for each project](Preview/Projects.png)
 

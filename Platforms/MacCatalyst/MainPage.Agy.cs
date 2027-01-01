@@ -14,13 +14,17 @@ public partial class MainPage
         if (!await ConfirmBrowserLoginAsync("Google", sessionOnly ? "login.google_session_detail" : "login.browser_confirm_detail")
             || !request.Ready) return;
 
-        IsLoginWaiting = true;
-        var result = await _actions.ConnectMetadataAsync(request, account, linked =>
+        BeginLoginWait(account);
+        AccountResult? result;
+        try
         {
-            _providerSnapshots.Invalidate(linked);
-            UpdateWorkspaceOverview();
-        });
-        IsLoginWaiting = false;
+            result = await _actions.ConnectMetadataAsync(request, account, linked =>
+            {
+                _providerSnapshots.Invalidate(linked);
+                UpdateWorkspaceOverview();
+            });
+        }
+        finally { IsLoginWaiting = false; }
         if (_refresh.Stopping || result == null) return;
         _providerSnapshots.Invalidate(account);
         RenderWorkspaceOverview();
