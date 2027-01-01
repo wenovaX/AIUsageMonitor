@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../Services/AiProvider.cs" />
     <Compile Include="../../Services/ThemeCatalog.cs" />
+    <Compile Include="../../Platforms/Windows/WindowPlacement.cs" />
     <EmbeddedResource Include="../../Resources/Themes/*.json" LogicalName="AIUsageMonitor.Resources.Themes.%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>
 </Project>

@@ -35,16 +35,13 @@ public partial class MainPage
         _refreshShortcutObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             new NSString("AIUsage.RefreshShortcut"), note =>
             {
-                if (!_macShutdown.Started && !IsBusy && !AccountMenuOverlay.IsVisible && Navigation.ModalStack.Count == 0 &&
-                    RefreshShortcutTarget is { AllowsRefreshShortcut: true } target)
-                    _ = MacCallback.RunAsync(target.RefreshAllAsync);
+                if (!_macShutdown.Started) MacCallback.Invoke(() => TryWorkspaceShortcut(WorkspaceShortcut.Refresh));
             });
 #if MAC_PERSONAL
         _terminalShortcutObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             new NSString("AIUsage.TerminalShortcut"), note =>
             {
-                if (!_macShutdown.Started && RefreshShortcutTarget is { } target)
-                    _ = MacCallback.RunAsync(target.OpenSelectedTerminalAsync);
+                if (!_macShutdown.Started) MacCallback.Invoke(() => TryWorkspaceShortcut(WorkspaceShortcut.Terminal));
             });
 #endif
         _dismissObserver = NSNotificationCenter.DefaultCenter.AddObserver(

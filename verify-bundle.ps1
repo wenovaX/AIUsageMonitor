@@ -1,6 +1,9 @@
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = 'Stop'
 
+# WinUI locates the resource index by the portable host's filename.
+if ([IO.Path]::GetFileName($Exe) -ine 'AIDeck.exe') { throw 'Expected AIDeck.exe.' }
+
 # .NET single-file manifest v6. Reject unexpected formats before creating a release ZIP.
 $bytes = [IO.File]::ReadAllBytes($Exe)
 $latin = [Text.Encoding]::GetEncoding(28591)
@@ -17,7 +20,7 @@ try {
     $null = $reader.ReadString()
     $reader.BaseStream.Position += 40
     $found = $false
-    $tray = $false
+    $requiredAssets = @('AIDeck.pri','weave-dark.ico','weave-light.ico')
     for ($i = 0; $i -lt $count; $i++) {
         $offset = $reader.ReadInt64()
         $length = $reader.ReadInt64()
@@ -26,12 +29,14 @@ try {
         $name = $reader.ReadString().Replace('\','/')
         if ($name -match '(^|/)(userdata|build|\.git|tests|diagnostics|codex-profiles|agy-profiles)/' -or
             ($name -notmatch '\.(dll|winmd|pri|mui|ttf|ico|png)$' -and
-             $name -notmatch '^(AIUsageMonitor\.(runtimeconfig|deps)|workloads(\.\w+)?)\.json$' -and
+             $name -notmatch '^(AIDeck\.(runtimeconfig|deps)|workloads(\.\w+)?)\.json$' -and
              $name -notin @('RestartAgent.exe','Microsoft.UI.Xaml/Assets/map.html','AboutAssets.txt'))) {
             throw "Unexpected bundle entry at index $i. Check publish inputs."
         }
-        if ($name -eq 'trayicon.ico') { $tray = $true }
-        if ($name -ne 'AIUsageMonitor.dll') { continue }
+        if ($name -in $requiredAssets) {
+            $requiredAssets = @($requiredAssets | Where-Object { $_ -ne $name })
+        }
+        if ($name -ne 'AIDeck.dll') { continue }
         $found = $true
         if ($compressed) {
             $stream = [IO.MemoryStream]::new($bytes,$offset,$compressed)
@@ -54,6 +59,7 @@ try {
             }
         }
     }
-    if (!$found -or !$tray) { throw 'Missing application assembly or tray icon.' }
+    if (!$found) { throw 'Missing application assembly.' }
+    if ($requiredAssets.Count) { throw "Missing bundle assets: $($requiredAssets -join ', ')" }
     Write-Output "PASS device bundle ($count entries)"
 } finally { $reader.Dispose() }

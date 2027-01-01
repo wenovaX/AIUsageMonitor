@@ -16,26 +16,80 @@ namespace AIUsageMonitor.Services;
 internal sealed class ApiProjectUsageService
 {
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-    private readonly string _path = Path.Combine(AppDataPaths.DataDirectory, "api-projects.json");
+    internal const string FileName = "api-projects.json";
+    private readonly string _path = Path.Combine(AppDataPaths.DataDirectory, FileName);
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private string? _revision;
+    private bool _readFailed;
     internal List<ApiProjectAccount> Accounts { get; } = [];
 
     internal async Task LoadAsync()
     {
-        if (!File.Exists(_path))
-            return;
-        var accounts = await JsonFileUtility.ReadAsync<List<ApiProjectAccount>>(_path);
-        if (accounts is not null)
-            Accounts.AddRange(accounts.Where(account => account.Provider is AiProvider.OpenAiApi or AiProvider.GeminiApi)
-                .DistinctBy(account => (account.Provider, account.GeminiKeyFingerprint, account.ProjectId)));
+        _readFailed = true;
+        var json = await ReadSourceAsync(_path);
+        var rows = json == null ? [] : ParseChecked(json);
+        Accounts.Clear();
+        Accounts.AddRange(rows);
+        _revision = Revision(json);
+        _readFailed = false;
+    }
+
+    private static async Task<string?> ReadSourceAsync(string path)
+    {
+        if (new FileInfo(path).LinkTarget != null) throw new InvalidDataException();
+        try { return await AccountFileReader.ReadTextAsync(path).ConfigureAwait(false); }
+        catch (FileNotFoundException) { return null; }
+    }
+
+    // Cleanup runs before startup load. Both must agree on who owns each CLI home.
+    internal static async Task<ApiProjectAccount[]> ReadCheckedAsync(string path) =>
+        ParseChecked(await ReadSourceAsync(path).ConfigureAwait(false) ?? throw new InvalidDataException());
+
+    private static ApiProjectAccount[] ParseChecked(string json)
+    {
+        var rows = JsonFileUtility.Deserialize<ApiProjectAccount[]>(json) ?? throw new InvalidDataException();
+        ValidateOwners(rows);
+        return rows;
+    }
+
+    private static void ValidateOwners(ApiProjectAccount[] rows)
+    {
+        var seen = new HashSet<(AiProvider, Guid)>();
+        foreach (var row in rows)
+            if (row == null || row.Provider is not (AiProvider.GeminiApi or AiProvider.OpenAiApi) ||
+                !Guid.TryParseExact(row.id, "N", out var id) || id == Guid.Empty || !seen.Add((row.Provider, id)))
+                throw new InvalidDataException();
+    }
+
+    private static string? Revision(string? json) =>
+        json == null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+
+    private async Task WriteCheckedAsync(ApiProjectAccount[] rows)
+    {
+        // Do not replace a damaged, removed or externally updated list with stale credentials.
+        if (_readFailed || Revision(await ReadSourceAsync(_path)) != _revision)
+            throw new InvalidDataException();
+        ValidateOwners(rows);
+        string? next = null;
+        await JsonFileUtility.WriteAsync(_path, rows, verify: (_, json) => next = Revision(json));
+        _revision = next;
     }
 
     internal async Task SaveAsync()
     {
         await _writeLock.WaitAsync();
-        try { await JsonFileUtility.WriteAsync(_path, Accounts.ToArray()); }
+        try { await WriteCheckedAsync(Accounts.ToArray()); }
         finally { _writeLock.Release(); }
     }
+
+#if WINDOWS_PROJECTS
+    internal static Task RequireIdleAsync(ProjectOwner owner) => Task.Run(() =>
+    {
+        if (owner.Provider == AiProvider.OpenAiApi) OpenAiTerminal.RequireIdle(owner.AccountId);
+        else if (owner.Provider == AiProvider.GeminiApi) GeminiTerminal.RequireIdle(owner.AccountId);
+        else throw new InvalidDataException();
+    });
+#endif
 
     // Stage the new list under the same lock as refresh saves. Failed writes
     // leave the live order, references and credentials untouched.
@@ -45,6 +99,10 @@ internal sealed class ApiProjectUsageService
         try
         {
             int index = Accounts.IndexOf(account);
+#if WINDOWS_PROJECTS
+            if (index >= 0 && account.TerminalOwner is { } owner)
+                await RequireIdleAsync(owner);
+#endif
             var rows = Accounts.ToList();
             if (credential == null) rows.RemoveAt(index);
             else
@@ -52,13 +110,14 @@ internal sealed class ApiProjectUsageService
                 var staged = new ApiProjectAccount
                 {
                     id = account.id, Provider = account.Provider, ProjectId = account.ProjectId,
-                    GeminiKeyFingerprint = account.GeminiKeyFingerprint, ProtectedCredential = credential,
+                    GeminiKeyFingerprint = account.GeminiKeyFingerprint, OpenAiKeyFingerprint = account.OpenAiKeyFingerprint,
+                    ProtectedCredential = credential,
                     Snapshot = account.Snapshot, last_updated = account.last_updated
                 };
                 if (index < 0) rows.Add(staged);
                 else rows[index] = staged;
             }
-            await JsonFileUtility.WriteAsync(_path, rows.ToArray());
+            await WriteCheckedAsync(rows.ToArray());
             if (credential == null) Accounts.RemoveAt(index);
             else
             {
@@ -71,13 +130,23 @@ internal sealed class ApiProjectUsageService
 
     internal async Task RefreshAsync(ApiProjectAccount account, CancellationToken token)
     {
-        var credential = await UnprotectCredentialAsync(account.ProtectedCredential);
+        // Never fall back to organization endpoints for a key-only account, even
+        // when metadata is missing or a credential does not match its fingerprint.
+        bool serviceAccount = account is { Provider: AiProvider.GeminiApi, GeminiKeyFingerprint: null,
+            OpenAiKeyFingerprint: null };
+        // Old Google service accounts contain JSON. Only the dedicated parser
+        // below may use it. It can never become a clipboard or terminal key.
+        var credential = serviceAccount ? await UnprotectCredentialAsync(account.ProtectedCredential)
+            : await ReadKeyAsync(account);
         var now = DateTimeOffset.UtcNow;
         var snapshot = account.Provider switch
         {
-            AiProvider.OpenAiApi => await ReadOpenAiAsync(account.ProjectId, credential, now, token),
+            AiProvider.OpenAiApi when account.IsOpenAiKey => await ReadOpenAiModelsAsync(credential, token),
+            AiProvider.OpenAiApi when account.GeminiKeyFingerprint == null && IsValidOpenAiProjectId(account.ProjectId)
+                => await ReadOpenAiAsync(account.ProjectId, credential, now, token),
             AiProvider.GeminiApi when account.GeminiKeyFingerprint is not null => await ReadGeminiModelsAsync(credential, token),
-            _ => await ReadGeminiAsync(account.ProjectId, credential, now, token)
+            AiProvider.GeminiApi when serviceAccount => await ReadGeminiAsync(account.ProjectId, credential, now, token),
+            _ => throw new InvalidDataException()
         };
         token.ThrowIfCancellationRequested();
         account.Snapshot = snapshot;
@@ -117,6 +186,74 @@ internal sealed class ApiProjectUsageService
 
     internal static string FingerprintGeminiKey(string credential) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(credential)));
+
+    internal static string FingerprintOpenAiKey(string credential) => FingerprintGeminiKey(credential);
+
+    internal static bool IsValidOpenAiProjectId(string? projectId) =>
+        projectId is not null && System.Text.RegularExpressions.Regex.IsMatch(projectId, @"\Aproj_[A-Za-z0-9_-]+\z");
+
+    internal static bool IsValidOpenAiKey(string? key) => ApiProjectAccount.IsRegularOpenAiKey(key);
+
+    internal static bool MatchesOpenAiKey(ApiProjectAccount account, string key) =>
+        account.IsOpenAiKey && account.ProjectId == "" && account.GeminiKeyFingerprint == null &&
+        IsValidOpenAiKey(key) && string.Equals(account.OpenAiKeyFingerprint, FingerprintOpenAiKey(key), StringComparison.Ordinal);
+
+    internal static bool MatchesKey(ApiProjectAccount account, string key) => account.Provider switch
+    {
+        AiProvider.OpenAiApi when account.IsOpenAiKey => MatchesOpenAiKey(account, key),
+        AiProvider.OpenAiApi => account.GeminiKeyFingerprint == null && IsValidOpenAiProjectId(account.ProjectId)
+            && ApiProjectAccount.IsAdminKey(key),
+        AiProvider.GeminiApi => account.OpenAiKeyFingerprint == null && account.GeminiKeyFingerprint != null
+            && ApiProjectAccount.IsGeminiKey(key) && account.GeminiKeyFingerprint == FingerprintGeminiKey(key),
+        _ => false
+    };
+
+    internal static async Task<string> ReadKeyAsync(ApiProjectAccount account)
+    {
+        var key = await UnprotectCredentialAsync(account.ProtectedCredential);
+        if (!MatchesKey(account, key))
+            throw new UnauthorizedAccessException(LocalizationManager.Text("api_projects.key_mismatch"));
+        return key;
+    }
+
+    internal static async Task VerifyAdminAsync(string project, string key, CancellationToken token)
+    {
+        if (!IsValidOpenAiProjectId(project) || !ApiProjectAccount.IsAdminKey(key)) throw new InvalidDataException();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        await ReadOpenAiAsync(project, key, DateTimeOffset.UtcNow, timeout.Token);
+    }
+
+    private static UnauthorizedAccessException OpenAiKeyError() =>
+        new(LocalizationManager.Text("api_projects.openai_key_error"));
+
+    private static async Task<ApiUsageSnapshot> ReadOpenAiModelsAsync(string key, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.openai.com/v1/models");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw OpenAiKeyError();
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024, token);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token), cancellationToken: token);
+        return ParseOpenAiModels(json.RootElement);
+    }
+
+    internal static ApiUsageSnapshot ParseOpenAiModels(JsonElement root)
+    {
+        var rows = Property(root, "data");
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > 4096)
+            throw new InvalidDataException();
+        var models = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (String(row, "id") is not { Length: > 0 and <= 256 } id || id.Any(char.IsControl))
+                throw new InvalidDataException();
+            models.Add(id);
+        }
+        return new(null, null, null, OpenAiModels: [.. models]);
+    }
 
     private static async Task<ApiUsageSnapshot> ReadGeminiModelsAsync(string key, CancellationToken token)
     {
@@ -186,14 +323,30 @@ internal sealed class ApiProjectUsageService
             if (document is null)
                 return null;
             var root = document.RootElement;
-            foreach (var bucket in Items(root, "data"))
-                rows.AddRange(Items(bucket, "results").Select(row => row.Clone()));
+            rows.AddRange(ParseOpenAiBuckets(root));
             page = Property(root, "has_more").ValueKind == JsonValueKind.True
                 ? String(root, "next_page") ?? throw new InvalidDataException() : null;
             if (page is not null && !pages.Add(page))
                 throw new InvalidDataException();
         } while (page is not null);
         return rows;
+    }
+
+    // An empty usage period is valid. An invalid envelope cannot authorize key replacement.
+    internal static IEnumerable<JsonElement> ParseOpenAiBuckets(JsonElement root)
+    {
+        if (Property(root, "data") is not { ValueKind: JsonValueKind.Array } buckets)
+            throw new InvalidDataException();
+        foreach (var bucket in buckets.EnumerateArray())
+        {
+            if (Property(bucket, "results") is not { ValueKind: JsonValueKind.Array } results)
+                throw new InvalidDataException();
+            foreach (var row in results.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+                yield return row.Clone();
+            }
+        }
     }
 
     private static async Task<ApiUsageSnapshot> ReadGeminiAsync(string projectId, string credential, DateTimeOffset now, CancellationToken token)

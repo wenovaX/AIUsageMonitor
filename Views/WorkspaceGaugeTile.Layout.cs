@@ -96,14 +96,13 @@ internal sealed partial class WorkspaceGaugeTile
 
     private Button? _resetAction;
     private int _dueRows;
+    private int _expiredRows;
 
-    private int DueRows(DateTimeOffset now)
+    private int ExpiredRows(DateTimeOffset now)
     {
-        if (_account is not { CanRefresh: true, RequiresSubscription: false }) return 0;
         int rows = 0;
         for (int i = 0; i < Math.Min(CardMetrics.Rows, _quotas.Count); i++)
-            if (!_quotas[i].Disabled && _quotas[i].Limit > 0 &&
-                (_quotas[i].ResetsAt <= now || _quotas[i].CachedUntil <= now))
+            if (QuotaDisplay.IsResetDue(_quotas[i], now))
                 rows |= 1 << i;
         return rows;
     }
@@ -126,7 +125,7 @@ internal sealed partial class WorkspaceGaugeTile
             _resetAction.Clicked += async (_, _) =>
             {
                 if (BindingContext is MainPage page && _account is { } account)
-                    await page.RefreshWorkspaceAccountAsync(account.Provider, account.Id);
+                    await page.RefreshWorkspaceAccountAsync(account.Provider, account.Id, RefreshSource.ResetDue);
             };
             TilePlatform.ConfigureResetButton(_resetAction);
             Children.Add(_resetAction);
@@ -162,7 +161,9 @@ internal sealed partial class WorkspaceGaugeTile
 
     private void UpdateCard(DateTimeOffset now)
     {
-        _dueRows = DueRows(now);
+        // Observed accounts cannot refresh manually, but their old readings still expire.
+        _expiredRows = ExpiredRows(now);
+        _dueRows = _account is { CanRefresh: true, RequiresSubscription: false } ? _expiredRows : 0;
         var previous = _frame.Meters;
         _frame.Meters = new WorkspaceGaugeDrawable.Meter[Math.Min(CardMetrics.Rows, _quotas.Count)];
         for (int i = 0; i < CardMetrics.Rows; i++)
@@ -174,8 +175,8 @@ internal sealed partial class WorkspaceGaugeTile
             int offset = WorkspaceGaugeDrawable.Inset + (_frame.Meters.Length - 1 - i) * WorkspaceGaugeDrawable.Gap - CardMetrics.RowHeight / 2;
             _quotaRows[i].Margin = new Thickness(CardMetrics.RowInset, 0, 0, offset);
             var quota = _quotas[i];
-            bool due = (_dueRows & (1 << i)) != 0;
-            _resets[i].IsVisible = _percentages[i].IsVisible = !due;
+            bool due = (_expiredRows & (1 << i)) != 0;
+            _resets[i].IsVisible = _percentages[i].IsVisible = (_dueRows & (1 << i)) == 0;
             bool unavailable = due || _error || quota.Limit <= 0;
             float fraction = unavailable ? 0 : (float)Math.Clamp(1 - quota.Used / quota.Limit, 0, 1);
             var ink = due ? AppPalette.Get("CodexAccent") : unavailable ? AppPalette.Get("TextMuted") :
@@ -186,7 +187,7 @@ internal sealed partial class WorkspaceGaugeTile
             var fill = unavailable ? ink : GaugeFill(i);
             _frame.Meters[i] = new(fraction, fill, track);
             _periods[i].Text = QuotaDisplay.Period(quota);
-            _percentages[i].Text = RemainingLabel(quota, _error, _quotas);
+            _percentages[i].Text = RemainingLabel(quota, now, _error, _quotas);
             _periods[i].TextColor = _percentages[i].TextColor = ink;
             _resets[i].TextColor = !unavailable && QuotaPolicy.IsQuotaExhausted(quota) ? ink : AppPalette.Get("TextSecondary");
         }
@@ -199,7 +200,7 @@ internal sealed partial class WorkspaceGaugeTile
 
     private bool UpdateCountdowns(DateTimeOffset now)
     {
-        bool changed = _dueRows != DueRows(now);
+        bool changed = _expiredRows != ExpiredRows(now);
         if (changed)
         {
             UpdateCard(now);
@@ -209,7 +210,7 @@ internal sealed partial class WorkspaceGaugeTile
         for (int i = 0; i < _frame.Meters.Length; i++)
         {
             var quota = _quotas[i];
-            string text = QuotaDisplay.Countdown(_account!, _quotas, quota, now);
+            string text = QuotaDisplay.Countdown(_account!, _quotas, quota, now, compact: true);
             if (_resets[i].Text == text) continue;
             _resets[i].Text = text;
             changed = true;

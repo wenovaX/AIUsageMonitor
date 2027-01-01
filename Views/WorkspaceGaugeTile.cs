@@ -78,7 +78,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
             ApplyStatusColor(account);
             if (_refreshPhase != RefreshPhase.Idle && IsLoaded)
                 TilePlatform.RedrawRefresh();
-            UpdateSubscription(DateTimeOffset.Now);
+            if (UpdateSubscription(DateTimeOffset.Now)) UpdateDescription();
         }
     }
 
@@ -129,7 +129,9 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
 
     public void Update(ProviderAccount account, string name, IReadOnlyList<ProviderQuota> quotas, bool isSelected, DateTimeOffset now)
     {
-        bool quotaChanged = _provider != account.Provider || _error != account.HasError || !_quotas.SequenceEqual(quotas);
+        bool quotaChanged = _provider != account.Provider || _error != account.HasError ||
+            _account?.RequiresSubscription != account.RequiresSubscription || _account?.CanRefresh != account.CanRefresh ||
+            !_quotas.SequenceEqual(quotas);
         string planDisplay = ProviderPlans.Badge(account.Provider, account.PlanDisplay);
         bool planChanged = _planText.Text != planDisplay || _account?.Tier != account.Tier;
         bool apiChanged = _account?.ApiMetrics != account.ApiMetrics;
@@ -157,9 +159,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         }
         SetSelected(isSelected);
         UpdateRefreshState(account.IsRefreshing, account.IsRefreshQueued, account.HasError);
-        var descriptions = quotas.Select(quota => $"{ScopeLabel(quota)} {WindowLabel(quota)} {RemainingLabel(quota, account.HasError, quotas)}");
-        _description = string.Join(", ", new[] { account.Descriptor.Label, name }
-            .Concat(descriptions).Append(account.PlanDisplay ?? "")
+        _description = string.Join(", ", new[] { account.Descriptor.Label, name, account.PlanDisplay ?? "" }
             .Append(account.ApiMetrics is { } metrics ? $"{metrics.Label} {metrics.Value}" : "")
             .Where(part => part.Length > 0));
         if (!UpdateResetCue(now))
@@ -213,7 +213,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         var refreshMessage = _refreshMessage;
         if (refreshMessage != null) description += $", {LocalizationManager.Text(refreshMessage)}";
         for (int i = 0; i < _frame.Meters.Length; i++)
-            description += $", {_periods[i].Text} {_resets[i].Text}";
+            description += ", " + DescribeWindow(_quotas[i], _percentages[i].Text ?? "", _resets[i].Text ?? "");
         if (_subscriptionDetail != null) description += $", {_subscriptionDetail}";
         SemanticProperties.SetDescription(_hitArea, description);
         // Update accessibility immediately, but defer expensive UIKit tooltip changes until hover.
@@ -239,7 +239,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         if (_hover && !_error && _account?.RequiresSubscription == false)
         {
             for (int i = 0; i < _frame.Meters.Length; i++)
-                if (_quotas[i].Limit > 0 && (limiting < 0 ||
+                if ((_expiredRows & (1 << i)) == 0 && _quotas[i].Limit > 0 && (limiting < 0 ||
                     _frame.Meters[i].Remaining < _frame.Meters[limiting].Remaining))
                     limiting = i;
         }
@@ -293,7 +293,8 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         if (quotas.Count == 0)
             return LocalizationManager.Text("workspace.quota_pending");
 
-        var usable = quotas.Where(quota => quota.Limit > 0).ToArray();
+        var asOf = now ?? DateTimeOffset.Now;
+        var usable = quotas.Where(quota => quota.Limit > 0 && !IsResetDue(quota, asOf)).ToArray();
         var exhausted = usable.Where(IsQuotaExhausted).ToArray();
         if (account.Provider == AiProvider.Antigravity && usable.Any(q => IsWeeklyQuota(q) && IsQuotaExhausted(q)))
             return LocalizationManager.Format("workspace.quota_windows_exhausted", string.Join(" · ", exhausted.Select(StatusScopeLabel)));
@@ -302,7 +303,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         if (usable.Length > 0 && exhausted.Length == usable.Length)
         {
             var soonRefill = exhausted
-                .Select(quota => (Quota: quota, Remaining: ProviderQuotaSummary.TimeUntilRefillReset(quota, now ?? DateTimeOffset.Now)))
+                .Select(quota => (Quota: quota, Remaining: ProviderQuotaSummary.TimeUntilRefillReset(quota, asOf)))
                 .Where(item => item.Remaining.HasValue)
                 .OrderBy(item => item.Remaining)
                 .FirstOrDefault();
@@ -316,9 +317,8 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         if (exhausted.Length > 0)
         {
             var remaining = usable.First(quota => !IsQuotaExhausted(quota));
-            var time = now ?? DateTimeOffset.Now;
             var soonRefill = exhausted
-                .Select(quota => (Quota: quota, Remaining: ProviderQuotaSummary.TimeUntilRefillReset(quota, time)))
+                .Select(quota => (Quota: quota, Remaining: ProviderQuotaSummary.TimeUntilRefillReset(quota, asOf)))
                 .Where(item => item.Remaining.HasValue)
                 .OrderBy(item => item.Remaining)
                 .FirstOrDefault();
@@ -332,7 +332,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
                 StatusScopeLabel(exhausted[0]), StatusScopeLabel(remaining));
         }
 
-        if (HasLowQuota(quotas))
+        if (HasLowQuota(usable))
             return LocalizationManager.Text("workspace.quota_low");
 
         return "";
@@ -385,7 +385,7 @@ internal sealed partial class WorkspaceGaugeTile : Grid, IWorkspaceTilePlatform
         foreach (var label in _percentages) label.Text = "";
         _statusText.Text = _planText.Text = "";
         _statusText.IsVisible = false;
-        _dueRows = 0;
+        _dueRows = _expiredRows = 0;
         if (_resetAction != null) _resetAction.IsVisible = false;
         ToolTipProperties.SetText(_hitArea, "");
         SemanticProperties.SetDescription(_hitArea, "");

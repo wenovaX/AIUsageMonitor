@@ -5,7 +5,8 @@ namespace AIUsageMonitor.Services;
 
 internal enum SessionEvent
 {
-    Started, WindowReady, RefreshManual, RefreshScheduled, RefreshFinished,
+    Started, WindowReady, RefreshManual, RefreshFrame, RefreshFrameFallback, RefreshSingle, RefreshItem,
+    RefreshScheduled, RefreshFinished,
     NetworkWatcherUnavailable, NetworkOffline, NetworkRestored, RefreshPartial, RefreshDeferred, RefreshFailed,
     RefreshAuthFailed, RefreshTimeout, RefreshTransportFailed, AgyQuotaCached, AgyTiming, RefreshSlow,
     TrayExit, WindowExit, SystemSessionEnding, WindowDestroyed, ProcessExit,
@@ -80,17 +81,24 @@ internal static class SessionLog
 
     // The original selection includes skipped accounts. Busy terminals are
     // a subset of those skips, while a failed attempt still has a result.
-    internal static void RecordRefreshBatch(int total, ReadOnlySpan<bool> results, int busy)
+    internal static void RecordRefreshBatch(int total, ReadOnlySpan<RefreshOutcome> results, int busy,
+        RefreshTrace trace = default)
     {
-        int completed = results.Count(true);
+        int completed = 0, skipped = total - results.Length;
+        foreach (var result in results)
+            if (result == RefreshOutcome.Success) completed++;
+            else if (result == RefreshOutcome.Busy) { busy++; skipped++; }
         Record(completed == total ? SessionEvent.RefreshFinished : SessionEvent.RefreshPartial,
-            total: total, completed: completed, skipped: total - results.Length, busy: busy);
+            total: total, completed: completed, skipped: skipped, busy: busy, trace: trace);
     }
 
     internal static void Record(SessionEvent kind, Exception? error = null,
-        AiProvider? provider = null, long elapsedMs = 0, int total = 0, int completed = 0,
-        UiOperation? operation = null, AntigravityTiming? timing = null, int skipped = 0, int busy = 0)
+        AiProvider? provider = null, double elapsedMs = 0, int total = 0, int completed = 0,
+        UiOperation? operation = null, AntigravityTiming? timing = null, int skipped = 0, int busy = 0,
+        RefreshTrace trace = default, RefreshOutcome? outcome = null)
     {
+        // Capture before waiting for the writer. No account data belongs in the trace.
+        if (trace.Id != 0) elapsedMs = trace.ElapsedMs;
         lock (Gate)
         {
             try
@@ -108,7 +116,12 @@ internal static class SessionLog
                     SessionEvent.ProcessExit => $" code={Environment.ExitCode}",
                     _ => ""
                 };
-                if (provider.HasValue) extra += $" provider={provider} ms={elapsedMs}";
+                if (provider.HasValue) extra += $" provider={provider}";
+                if (trace.Id != 0)
+                    extra += FormattableString.Invariant($" ms={elapsedMs:F3} source={trace.Source} request={trace.Id}");
+                else if (provider.HasValue || kind is SessionEvent.RefreshFrame or SessionEvent.RefreshFrameFallback)
+                    extra += FormattableString.Invariant($" ms={elapsedMs:0.###}");
+                if (outcome.HasValue) extra += $" result={outcome}";
                 if (operation.HasValue) extra += $" operation={operation}";
                 if (total > 0) extra += $" completed={completed}/{total} skipped={skipped} busy={busy}";
                 if (kind == SessionEvent.AgyTiming && timing != null)

@@ -24,6 +24,12 @@ public partial class MainPage
         // is opaque here and is checked against the UI directory before launch.
         internal TerminalTarget? Resolve()
         {
+#if WINDOWS_PROJECTS
+            if (Provider == AiProvider.GeminiApi)
+                return new(Owner, Account, Email, GeminiTerminal.Home(Owner.AccountId), null);
+            if (Provider == AiProvider.OpenAiApi)
+                return new(Owner, Account, Email, OpenAiTerminal.Home(Owner.AccountId), null);
+#endif
             var home = CodexProfile is Guid profile ? LocalAppData.CheckedProfileDirectory(profile)
                 : AntigravityProfiles.Current.CurrentHome(Id);
             return home == null ? null : new(Owner, Account, Email, home, CodexProfile);
@@ -40,6 +46,14 @@ public partial class MainPage
                 new(owner, id, row, row.email, profile),
             CloudAccount { HasCredentialConflict: false } row when provider == AiProvider.Antigravity && !string.IsNullOrWhiteSpace(row.email) =>
                 new(owner, id, row, row.email, null),
+#if WINDOWS_PROJECTS
+            ApiProjectAccount { Provider: AiProvider.GeminiApi, GeminiKeyFingerprint.Length: 64,
+                ProtectedCredential.Length: > 0 } row when provider == AiProvider.GeminiApi =>
+                new(owner, id, row, "", null),
+            ApiProjectAccount { IsOpenAiKey: true, OpenAiKeyFingerprint.Length: 64, ProjectId: "",
+                GeminiKeyFingerprint: null, ProtectedCredential.Length: > 0 } row when provider == AiProvider.OpenAiApi =>
+                new(owner, id, row, "", null),
+#endif
             _ => null
         };
     }
@@ -52,7 +66,7 @@ public partial class MainPage
         return !_refresh.Stopping && CaptureTerminalProfile(provider, id) == profile ? target : null;
     }
 
-    private async Task LaunchTerminalAsync(TerminalTarget target, ProjectLaunch launch)
+    private async Task LaunchTerminalAsync(TerminalTarget target, ProjectLaunch launch, TerminalLaunchOptions? options = null)
     {
         using var request = _refresh.Operations.TryBegin();
         if (request == null) return;
@@ -86,10 +100,6 @@ public partial class MainPage
                 {
                     await CheckAsync();
                     if (TerminalSessions.IsHomeBusy(home)) throw new TerminalBusyException();
-                    var executable = profile is Guid codex
-                        ? await _codexCli.VerifyTerminalAsync(codex, email, token)
-                        : await AntigravityProfiles.Current.VerifyTerminalAsync(id, home, email, token);
-                    await CheckAsync();
                     var folders = launch.Folders;
                     bool managed = folders.Length == 0;
                     if (managed)
@@ -99,7 +109,46 @@ public partial class MainPage
                         folders = [path];
                     }
                     TerminalProjects.Resolve(folders, path => DesktopTerminal.Project(path, managed));
-                    terminal = await DesktopTerminal.StartAsync(provider, executable, home, folders, managed, CheckAsync, token);
+#if WINDOWS_PROJECTS
+                    if (provider == AiProvider.OpenAiApi && account is ApiProjectAccount openAi)
+                    {
+                        if (options?.Conversation is Guid selectedThread &&
+                            !(await _codexCli.ListApiConversationsAsync(home, folders[0], token))
+                                .Any(item => item.Id == selectedThread))
+                            throw new CodexCliException("errors.terminal_changed");
+                        terminal = await OpenAiTerminal.StartAsync(home, folders, managed, CheckAsync,
+                            () => ApiProjectUsageService.ReadKeyAsync(openAi), options, token);
+                        return;
+                    }
+                    if (provider == AiProvider.GeminiApi && account is ApiProjectAccount api)
+                    {
+                        async Task<string> ReadKeyAsync()
+                        {
+                            await CheckAsync();
+                            return await ApiProjectUsageService.ReadKeyAsync(api);
+                        }
+                        if (options?.Conversation is Guid apiThread &&
+                            !(await AgyConversations.ListAsync(home, null, folders[0], token)).Any(item => item.Id == apiThread))
+                            throw new CodexCliException("errors.terminal_changed");
+                        terminal = await GeminiTerminal.StartAsync(home, folders, managed, CheckAsync, ReadKeyAsync, options, token);
+                        return;
+                    }
+#endif
+                    var executable = profile is Guid codex
+                        ? await _codexCli.VerifyTerminalAsync(codex, email, token)
+                        : await AntigravityProfiles.Current.VerifyTerminalAsync(id, home, email, token);
+#if WINDOWS_PROJECTS
+                    if (options?.Conversation is Guid thread)
+                    {
+                        var available = profile is Guid selected
+                            ? await _codexCli.ListTerminalConversationsAsync(selected, email, folders[0], token)
+                            : await AgyConversations.ListAsync(home, executable, folders[0], token);
+                        if (!available.Any(item => item.Id == thread))
+                            throw new CodexCliException("errors.terminal_changed");
+                    }
+#endif
+                    await CheckAsync();
+                    terminal = await DesktopTerminal.StartAsync(provider, executable, home, folders, managed, CheckAsync, token, options);
                 }, token));
 #if WINDOWS_PROJECTS
                 if (account is CloudAccount cloud) SetAgyRepair(cloud, false);
@@ -138,6 +187,10 @@ public partial class MainPage
     {
         foreach (var account in CodexAccounts) _ = ResumeAsync(AiProvider.Codex, account);
         foreach (var account in Accounts) _ = ResumeAsync(AiProvider.Antigravity, account);
+#if WINDOWS_PROJECTS
+        foreach (var item in _directory.RefreshableAccounts())
+            if (item.Provider is AiProvider.GeminiApi or AiProvider.OpenAiApi) _ = ResumeAsync(item.Provider, item.Account);
+#endif
 
         async Task ResumeAsync(AiProvider provider, IRefreshableAccount account)
         {
@@ -162,9 +215,13 @@ public partial class MainPage
             bool failed = run != null && await run.Failed;
             while (!_refresh.Stopping && await Task.Run(() => TerminalSessions.IsHomeBusy(target.Home))) await Task.Delay(1000);
             if (quick != null && !_refresh.Stopping) await Task.Run(() => AgentWorkspace.DropEmptyQuickFolder(quick));
-            if (_refresh.Stopping || await TerminalForAsync(target.Provider, target.Account.id) != target) return;
-            if (!_refresh.IsOffline) await _refresh.RefreshAsync(target.Provider, target.Account, RefreshPriority.Manual);
-            if (failed && !_refresh.Stopping) await ShowProjectErrorAsync("errors.terminal_exit");
+            if (_refresh.Stopping) return;
+            async Task<bool> Current() => await TerminalForAsync(target.Provider, target.Account.id) == target;
+            // An offline quota read may wait for a connection. Report a failed exit immediately.
+            var refresh = _refresh.RefreshAfterTerminalAsync(target.Provider, target.Account, Current);
+            if (failed && await Current())
+                await Task.WhenAll(refresh, ShowProjectErrorAsync("errors.terminal_exit"));
+            else await refresh;
         }
         catch (Exception ex) { Log.Error($"Terminal observation failed ({ex.GetType().Name})"); }
     }

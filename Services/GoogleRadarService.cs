@@ -115,16 +115,21 @@ public class GoogleRadarService
     {
         var (id, email) = (account.id, account.email);
         TokenResponse? tokens = null;
-        if (!string.IsNullOrEmpty(account.refresh_token))
+        if (!string.IsNullOrWhiteSpace(account.refresh_token))
         {
             using var auth = timing.Measure(AgyStage.Auth);
-            tokens = await _googleApi.RefreshTokenAsync(account.refresh_token, cancellationToken);
+            try { tokens = await _googleApi.RefreshTokenAsync(account.refresh_token, cancellationToken); }
+            catch (GoogleSignInRequiredException)
+            {
+                timing.Auth = AgyOutcome.AuthRequired;
+                throw;
+            }
         }
         string accessToken = tokens?.access_token ?? account.access_token;
-        if (string.IsNullOrEmpty(accessToken))
+        if (string.IsNullOrWhiteSpace(accessToken))
         {
             timing.Auth = AgyOutcome.AuthRequired;
-            throw new InvalidOperationException("Antigravity sign-in is required.");
+            throw new GoogleSignInRequiredException();
         }
         timing.Auth = tokens == null ? AgyOutcome.Skipped : AgyOutcome.Ok;
         // The Google token and CLI profile have independent authentication.
@@ -167,7 +172,7 @@ public class GoogleRadarService
             cancellationToken.ThrowIfCancellationRequested();
             if (id != account.id || !string.Equals(email, account.email, StringComparison.OrdinalIgnoreCase))
                 throw new OperationCanceledException("Account changed during refresh.", cancellationToken);
-            account.AgyLinked = linked;
+            if (linked.HasValue) account.AgyLinked = linked.Value;
             if (needsRelink.HasValue) account.AgyNeedsRelink = needsRelink.Value;
             var usedCache = AntigravityQuotaRules.ApplyQuotas(account, aiModels, cliQuotas, quota.PlanType, now);
             account.access_token = accessToken;
@@ -189,7 +194,7 @@ public class GoogleRadarService
         }
     }
 
-    internal static async Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits, bool Linked)> ReadWindowsUsageOnWorkerAsync(
+    internal static async Task<(IReadOnlyList<ModelQuotaInfo> Quotas, bool? NeedsRelink, double? Credits, bool? Linked)> ReadWindowsUsageOnWorkerAsync(
         string id, string email, CancellationToken token, Lazy<Task<string?>>? batchLogin,
         AntigravityProfiles? profiles = null, AntigravityTiming? timing = null, Func<Task<bool>>? requestCredits = null)
     {
@@ -212,6 +217,15 @@ public class GoogleRadarService
                 token.ThrowIfCancellationRequested();
                 return (usage.Quotas, false, usage.Credits, true);
             }
+#if WINDOWS_PROJECTS
+            catch (TerminalBusyException) when (!token.IsCancellationRequested)
+            {
+                // The terminal owns this profile. Use only the independent Google
+                // response, preserving link status and the normal quota cache deadline.
+                timing?.Cli = AgyOutcome.Skipped;
+                return ([], null, null, null);
+            }
+#endif
             catch (AgyAuthenticationException) when (!token.IsCancellationRequested)
             {
                 timing?.Cli = AgyOutcome.AuthRequired;

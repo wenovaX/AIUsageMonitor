@@ -17,18 +17,10 @@
         <Border BackgroundColor="{DynamicResource WorkspaceRail}" StrokeThickness="0">
             <Grid RowDefinitions="Auto,*,Auto" Padding="12,18,12,14" RowSpacing="14">
                 <VerticalStackLayout Spacing="7" Padding="0,1,0,7">
-                    <Image Source="workspace_brand_mark.png" WidthRequest="46" HeightRequest="46"
-                           HorizontalOptions="Center" AutomationProperties.IsInAccessibleTree="False" />
-                    <Label FontSize="{OnPlatform Default=14, MacCatalyst=15}" FontAttributes="Bold" HorizontalTextAlignment="Center"
-                           SemanticProperties.HeadingLevel="Level1">
-                        <Label.FormattedText>
-                            <FormattedString>
-                                <Span Text="AI" TextColor="{DynamicResource TextPrimary}" />
-                                <Span Text="Usage" TextColor="{DynamicResource Accent}" />
-                                <Span Text="Monitor" TextColor="{DynamicResource TextPrimary}" />
-                            </FormattedString>
-                        </Label.FormattedText>
-                    </Label>
+                    <views:WeaveMark WidthRequest="46" HeightRequest="46" HorizontalOptions="Center" />
+                    <Label Text="{x:Static services:AppBrand.Name}" TextColor="{DynamicResource TextPrimary}"
+                           FontSize="{OnPlatform Default=14, MacCatalyst=15}" FontAttributes="Bold"
+                           HorizontalTextAlignment="Center" SemanticProperties.HeadingLevel="Level1" />
                 </VerticalStackLayout>
                 <VerticalStackLayout x:Name="PrimaryNavigation" Grid.Row="1" Spacing="4">
                     <views:WorkspaceNavButton Text="{loc:Loc Key=workspace.nav}" CommandParameter="Workspace" Clicked="OnWorkspaceNavigationClicked" Style="{StaticResource WorkspaceNavButtonStyle}" HeightRequest="42" FontSize="15" />
@@ -111,7 +103,7 @@
                         <Label x:Name="LoginNoticeHint" IsVisible="False" Text="{loc:Loc Key=login.agy_verified_hint}"
                                FontSize="12" TextColor="{DynamicResource TextSecondary}" />
                     </VerticalStackLayout>
-                    <Path Grid.Column="2" Margin="0,0,17,0" VerticalOptions="Center" WidthRequest="20" HeightRequest="20"
+                    <Path x:Name="LoginNoticeCheck" Grid.Column="2" Margin="0,0,17,0" VerticalOptions="Center" WidthRequest="20" HeightRequest="20"
                           Data="M 2,10 L 8,16 L 18,4" Stroke="{DynamicResource Success}" StrokeThickness="2.6"
                           StrokeLineCap="Round" StrokeLineJoin="Round" />
                 </Grid>

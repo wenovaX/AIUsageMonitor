@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 using H.NotifyIcon;
 using H.NotifyIcon.Core;
 using Microsoft.UI.Dispatching;
@@ -10,7 +11,7 @@ namespace AIUsageMonitor.PlatformImplementations;
 // message window so a menu opens with current data even while the app is hidden.
 internal sealed class WindowsTrayMenu(Action<ICollection<PopupItem>> populate)
 {
-    internal TaskbarIcon Icon { get; } = new() { ToolTipText = "AIUsageMonitor", NoLeftClickDelay = true };
+    internal TaskbarIcon Icon { get; } = new() { ToolTipText = AppBrand.Name, NoLeftClickDelay = true };
     private DispatcherQueue? _dispatcher;
     private ICommand? _show, _exit;
     private int _pending;

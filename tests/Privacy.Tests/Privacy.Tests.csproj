@@ -7,6 +7,11 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Services/AppBrand.cs" Link="AppBrand.cs" />
+    <Compile Include="../../Models/AccountDigestEntry.cs" />
+    <EmbeddedResource Include="../../Resources/Strings/*.json"
+                      LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)"
+                      WithCulture="false" />
     <Compile Include="../../Services/StorageLocation.cs" />
     <Compile Include="../../Services/OAuthProof.cs;../../Services/ProtectedSecret.cs;../../Services/NotificationService.cs;../../Models/NotificationModels.cs;../../Services/JsonFileUtility.cs;../../Services/LogService.cs;../../Localization/LocalizationManager.cs" />
   </ItemGroup>

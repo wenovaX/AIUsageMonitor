@@ -30,7 +30,7 @@ internal static class WindowsCliTerminal
         return marker.FullName;
     }
 
-    private static SafeFileHandle Reserve(string home)
+    internal static SafeFileHandle Reserve(string home)
     {
         try { return File.OpenHandle(Marker(home), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
         catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) { throw new TerminalBusyException(); }
@@ -38,7 +38,7 @@ internal static class WindowsCliTerminal
 
     // The final path expands short names and follows junctions. Reject aliases
     // rather than granting access to a different directory than the user chose.
-    private static bool IsDirectDirectory(string path)
+    internal static bool IsDirectDirectory(string path)
     {
         if (!Path.IsPathFullyQualified(path) || !Directory.Exists(path)) return false;
         using var directory = CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete, 0, FileMode.Open,
@@ -88,7 +88,7 @@ internal static class WindowsCliTerminal
     }
 
     internal static async Task<TerminalRun> StartAsync(AiProvider provider, string executable, string home,
-        string[] project, bool managed, Func<Task> check, CancellationToken token)
+        string[] project, bool managed, Func<Task> check, CancellationToken token, TerminalLaunchOptions? options = null)
     {
         token.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(executable) || !Path.GetExtension(executable).Equals(".exe", StringComparison.OrdinalIgnoreCase)
@@ -99,7 +99,7 @@ internal static class WindowsCliTerminal
         token.ThrowIfCancellationRequested();
         if (stamp != Login(provider, home)) throw new CodexCliException("errors.terminal_changed");
         TerminalProjects.Resolve(project, folder => Project(folder, managed));
-        var start = CliProcess.Terminal(provider, executable, home, project);
+        var start = CliProcess.Terminal(provider, executable, home, project, options);
         token.ThrowIfCancellationRequested();
         return new TerminalRun(WindowsConsole.Start(start, lease));
     }

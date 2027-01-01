@@ -36,9 +36,24 @@ internal sealed class AccountFileSnapshot(string? json, AccountIdentityIndex own
 
 internal static class AccountFileReader
 {
-    // Never manufacture a different credential ID by replacing undecodable bytes.
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    internal static Task<string> ReadTextAsync(string path) => File.ReadAllTextAsync(path, StrictUtf8);
+    // StreamReader's BOM detection can silently replace a strict decoder with
+    // a permissive one. Keep legacy BOM formats, checking UTF-32 before UTF-16.
+    private static readonly UTF8Encoding StrictUtf8 = new(true, true);
+    private static readonly Encoding[] BomEncodings =
+    [
+        StrictUtf8,
+        new UTF32Encoding(false, true, true), new UTF32Encoding(true, true, true),
+        new UnicodeEncoding(false, true, true), new UnicodeEncoding(true, true, true)
+    ];
+
+    internal static async Task<string> ReadTextAsync(string path)
+    {
+        var bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+        foreach (var encoding in BomEncodings)
+            if (bytes.AsSpan().StartsWith(encoding.Preamble))
+                return encoding.GetString(bytes.AsSpan(encoding.Preamble.Length));
+        return StrictUtf8.GetString(bytes);
+    }
 
     internal static async Task<AccountFileSnapshot> ReadAsync(bool codex)
     {

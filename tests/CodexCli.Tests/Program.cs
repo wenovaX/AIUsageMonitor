@@ -67,6 +67,10 @@ if (args.Length > 0)
         object result = request.GetProperty("method").GetString() switch
         {
             "initialize" => new { },
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+            "model/list" => CodexModelTests.Reply(request.GetProperty("params")),
+            "thread/list" or "thread/read" or "thread/archive" => CodexConversationTests.Reply(request),
+#endif
             "account/read" when state == "login" => new { account = new { type = "chatgpt", email = File.ReadAllText("identity"), planType = "plus" } },
             "account/read" => new { account = (object?)null },
             "account/rateLimits/read" => new { rateLimits = new {
@@ -86,6 +90,7 @@ var original = inherited.Concat(["TEST_CODEX_PROFILES", "TEST_CODEX_EMAIL"]).ToD
 try
 {
     CliPlatformTests.Run(root);
+    RefreshPreviewTests.Run();
     await ProjectCatalogTests.RunAsync();
 #if MAC_PERSONAL
     await ProjectMigrationTests.RunAsync();
@@ -113,6 +118,10 @@ try
     File.Delete(failure);
     string authPath = Path.Combine(LocalAppData.ProfileDirectory(first), "auth.json");
     File.WriteAllText(authPath, "original");
+#if MAC_PERSONAL || WINDOWS_PROJECTS
+    await CodexModelTests.RunAsync(cli, first, identity.Email);
+    await CodexConversationTests.RunAsync(cli, first, identity.Email);
+#endif
     if (!OperatingSystem.IsWindows())
     {
         var redirected = Guid.NewGuid();
@@ -173,14 +182,14 @@ try
     await cli.DeleteLocalProfileAsync(adopted);
     Console.WriteLine("PASS staged login, wrong identity, cancellation, failed save and adoption");
     var future = DateTimeOffset.UtcNow.AddDays(6);
-    void SaveClaims(DateTimeOffset? until, string accountId = "one")
+    void SaveClaims(DateTimeOffset? until, string accountId = "one", string plan = "plus")
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
         {
             ["email"] = identity.Email,
             ["https://api.openai.com/auth"] = new
             {
-                chatgpt_account_id = accountId, chatgpt_plan_type = "plus",
+                chatgpt_account_id = accountId, chatgpt_plan_type = plan,
                 chatgpt_subscription_active_until = until
             }
         });
@@ -199,6 +208,13 @@ try
     if (await ReadDate() != null) throw new Exception("Past date");
     SaveClaims(future, "other");
     if (await ReadDate() != null) throw new Exception("Wrong workspace");
+    SaveClaims(future, plan: "pro_lite");
+    foreach (var alias in new[] { "prolite", "Pro Lite", "pro-lite" })
+        if (await CodexCliService.ReadSubscriptionUntilAsync(first, identity.Email, alias) != future)
+            throw new Exception("Equivalent plan spelling lost the subscription date");
+    foreach (var mismatch in new[] { "pro", "pro_max", "pro100", "free" })
+        if (await CodexCliService.ReadSubscriptionUntilAsync(first, identity.Email, mismatch) != null)
+            throw new Exception("A different plan inherited the subscription date");
     SaveClaims(future);
     if (await CodexCliService.ReadSubscriptionUntilAsync(first, "other@example.invalid", "plus") != null ||
         await CodexCliService.ReadSubscriptionUntilAsync(first, identity.Email, "pro") != null)

@@ -48,7 +48,7 @@ if ($Target -in @('Legacy', 'All') -and (Test-Path -LiteralPath $buildRoot)) {
 $inUse = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $inspectable = $true
 if ($env:OS -eq 'Windows_NT') {
-    foreach ($process in @(Get-Process -Name AIUsageMonitor -ErrorAction SilentlyContinue)) {
+    foreach ($process in @(Get-Process -Name AIDeck,AIUsageMonitor -ErrorAction SilentlyContinue)) {
         try {
             if (-not $process.Path -or -not $process.Modules.Count) { throw 'Process information unavailable.' }
             foreach ($module in $process.Modules) {
@@ -128,12 +128,14 @@ if ($env:OS -eq 'Windows_NT' -and $inspectable -and $Target -in @('Runtime', 'Ca
         Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') } | Sort-Object -Unique
     foreach ($base in $tempRoots) {
         if ($base -eq (Join-Path $env:SystemRoot 'Temp')) { continue }
-        $cache = Join-Path $base '.net/AIUsageMonitor'
-        if (-not (Test-Path -LiteralPath $cache -PathType Container)) { continue }
-        $cache = (Resolve-Path -LiteralPath $cache).ProviderPath
-        foreach ($bundle in Get-ChildItem -LiteralPath $cache -Directory -Force) {
-            if ($bundle.Name -cmatch '^[a-zA-Z0-9_-]{12}$') {
-                Clear-GeneratedDirectory $bundle.FullName $cache
+        foreach ($hostName in 'AIDeck', 'AIUsageMonitor') {
+            $cache = Join-Path $base ".net/$hostName"
+            if (-not (Test-Path -LiteralPath $cache -PathType Container)) { continue }
+            $cache = (Resolve-Path -LiteralPath $cache).ProviderPath
+            foreach ($bundle in Get-ChildItem -LiteralPath $cache -Directory -Force) {
+                if ($bundle.Name -cmatch '^[a-zA-Z0-9_-]{12}$') {
+                    Clear-GeneratedDirectory $bundle.FullName $cache
+                }
             }
         }
     }

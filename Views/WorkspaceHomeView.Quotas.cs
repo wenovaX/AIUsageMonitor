@@ -18,6 +18,7 @@ public partial class WorkspaceHomeView
 
     private void RenderAntigravityDetails(IReadOnlyList<ProviderQuota> quotas)
     {
+        var now = DateTimeOffset.Now;
         var identity = WorkspaceProviderIdentity.For(_viewModel.Registry[AiProvider.Antigravity]);
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
         if (quotas.Count == 0 || !AntigravityDetailsScroll.IsVisible)
@@ -39,10 +40,12 @@ public partial class WorkspaceHomeView
                 var reset = (Label)row.Children[1];
                 caption.FontSize = _detailPlatform.Layout.TimeSize;
                 reset.FontSize = _detailPlatform.Layout.DateSize;
-                caption.Text = $"{QuotaDisplay.WindowLabel(quota)} {QuotaDisplay.RemainingLabel(quota, windows: group)}".Trim();
-                if (quota.CachedUntil.HasValue) caption.Text += " · " + LocalizationManager.Text("workspace.quota_cached");
+                bool due = QuotaDisplay.IsResetDue(quota, now);
+                caption.Text = $"{QuotaDisplay.WindowLabel(quota)} {QuotaDisplay.RemainingLabel(quota, now, windows: group)}".Trim();
+                if (!due && quota.CachedUntil.HasValue) caption.Text += " · " + LocalizationManager.Text("workspace.quota_cached");
                 caption.TextColor = accent;
-                reset.Text = quota.Disabled ? QuotaDisplay.DisabledWindowLabel(quota, group)
+                reset.Text = due ? LocalizationManager.Text("workspace.reset_due_mac")
+                    : quota.Disabled ? QuotaDisplay.DisabledWindowLabel(quota, group, now)
                     : quota.Limit <= 0 ? LocalizationManager.Text("workspace.missing_window_mac")
                     : quota.ResetsAt?.ToLocalTime().ToString("g", culture) ?? "—";
                 reset.TextColor = AppPalette.Get("TextSecondary");

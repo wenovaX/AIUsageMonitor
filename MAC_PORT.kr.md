@@ -1,9 +1,13 @@
-# Mac Catalyst 개발 가이드
+# AI Deck Mac Catalyst 개발 가이드
 
 [사용 가이드](USAGE_GUIDE.md#한국어) · [공통 개발 문서](DEVELOPMENT.kr.md)
 
-v1.5.0의 Mac 개인용 빌드와 Windows 데스크톱 빌드는 [프로젝트와 CLI 실행](DEVELOPMENT.kr.md#프로젝트와-cli-실행)을 공유합니다.<br>
+Mac 개인용 빌드와 Windows 데스크톱 빌드는 [프로젝트와 CLI 실행](DEVELOPMENT.kr.md#프로젝트와-cli-실행)을 공유합니다.<br>
 Mac은 Antigravity와 Codex를 지원합니다. API 카드와 계정 파일 가져오기는 Windows에서 사용할 수 있습니다.
+
+앱 이름은 `AI Deck.app`이고 내부 실행 파일은 `Contents/MacOS/AIUsageMonitor`입니다.<br>
+기존 로그인과 설정을 유지하기 위해 앱 ID, 키체인과 [저장 경로](#저장-및-이전)는 그대로 씁니다.<br>
+같은 배포 방식으로 업데이트할 때는 데이터 폴더 이름을 바꾸지 마세요.
 
 ## Apple Silicon 빌드
 
@@ -49,7 +53,7 @@ Release는 NativeAOT를 사용합니다. Mono로 비교하려면 `-p:PublishAot=
 - 계정에서 여는 실행 창은 최근 8개를 먼저 보여준 뒤 저장한 프로젝트도 표시합니다. 최근 목록에서 빼도 직접 만든 프로젝트와 작업 파일은 남습니다. 실제 실행에 성공해야 실행 이력을 기록합니다.
 - 실행 전 선택한 프로필로 CLI 계정을 확인합니다. Terminal에는 일회용 실행 파일을 전달하고, 앱의 전용 실행 도우미와 로컬 소켓으로 작업 경로를 주고받습니다. 로그인 정보는 셸 명령에 넣지 않습니다.
 - Codex는 계정별 `CODEX_HOME`과 SQLite 경로를 사용합니다. agy는 계정별 홈, XDG 경로, 임시 폴더와 파일 로그인을 사용하며 `--no-server`로 다른 계정의 서버 연결을 피합니다. 다른 계정은 동시에 사용할 수 있습니다. 사용 중인 계정의 중복 실행, 재연결, 삭제, 전체 데이터 초기화와 이전은 제한됩니다.
-- 모니터를 종료해도 CLI는 계속 실행됩니다. 다시 시작하면 파일 잠금으로 사용 중인 계정을 확인합니다. 사용량 갱신은 해당 계정만 보류하고, CLI 종료 후 온라인 상태라면 다시 조회합니다.
+- AI Deck을 종료해도 CLI는 계속 실행됩니다. 다시 시작하면 파일 잠금으로 사용 중인 계정을 확인합니다. 사용량 갱신은 해당 계정만 보류하고, CLI 종료 후 온라인 상태라면 다시 조회합니다.
 - 같은 계정으로 재인증하면 작업 이력을 유지합니다. 계정을 삭제하거나 전체 데이터를 초기화하면 앱에서 실행한 해당 프로필의 로컬 이력도 삭제됩니다. 작업 폴더는 삭제하지 않습니다.
 
 ### 프로젝트 이력 이전과 저장
@@ -95,7 +99,7 @@ python3 -B tests/test_mac_terminal.py
 
 삭제할 범위만 먼저 보려면 `./clean-build-mac.py --dry-run`을 실행하세요.
 
-- **유지** — `build/development/AIUsageMonitor/bin/Release/` 아래의 실행용 `AIUsageMonitor.app`과 Portable `userdata/`는 그대로 둡니다. 기본 앱을 열어 둔 채 정리해도 됩니다.
+- **유지** — `build/development/AIUsageMonitor/bin/Release/` 아래의 `AI Deck.app`, 이전 `AIUsageMonitor.app`, 포터블 `userdata/`는 그대로 둡니다. 기본 앱을 열어 둔 채 정리해도 됩니다.
 - **삭제** — Mac Catalyst Release 앱 옆의 SDK 라이브러리, 번역 리소스, 링크 캐시, 디버그 심볼(`.dSYM`)과 `publish/` 안의 해당 부산물을 지웁니다. 배포 패키지나 별도 파일은 유지합니다.
 - **임시 폴더** — `build/temp/` 전체를 지웁니다. Debug·테스트·성능 비교 빌드, 중간 파일, `jobs/`와 `work/`의 임시 자료도 포함됩니다. 보관할 심볼과 측정 결과는 먼저 다른 곳으로 옮기세요.
 

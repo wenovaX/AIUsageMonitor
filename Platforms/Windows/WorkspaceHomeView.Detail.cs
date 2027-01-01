@@ -43,9 +43,13 @@ public partial class WorkspaceHomeView
 #if WINDOWS_PROJECTS
         public void UpdateMenu(ProviderAccount account) => view.UpdateAgyMenu(account);
 #endif
-        public string TerminalHint(ProviderAccount account) =>
-            account.Provider != AiProvider.Antigravity ? "workspace.codex_terminal_windows" :
-            account.AgyLinked ? "workspace.agy_terminal_windows" : "workspace.agy_link_windows";
+        public string TerminalHint(ProviderAccount account) => account.Provider switch
+        {
+            AiProvider.GeminiApi => "launch_options.gemini_hint",
+            AiProvider.OpenAiApi => "launch_options.openai_hint",
+            AiProvider.Antigravity => account.AgyLinked ? "workspace.agy_terminal_windows" : "workspace.agy_link_windows",
+            _ => "workspace.codex_terminal_windows"
+        };
 
         public void UpdateApiDetails(ProviderAccount account)
         {

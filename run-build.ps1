@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $buildRoot = Join-Path $PSScriptRoot 'build'
 $lane = if ($Target -eq 'Preview') { 'temp/preview' } else { $Target.ToLowerInvariant() }
 $directory = Join-Path $buildRoot $lane
-$exe = Join-Path $directory 'AIUsageMonitor.exe'
+$exe = Join-Path $directory 'AIDeck.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Build $Target first." }
 
 # The native host chooses its extraction path before managed Main runs.

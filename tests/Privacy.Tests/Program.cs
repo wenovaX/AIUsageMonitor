@@ -52,6 +52,7 @@ try
     Check(await notifications.FlushAsync() && new NotificationService().Settings.RefreshIntervalMinutes == 33);
     Check(!File.ReadAllText(path).Contains(secret));
     Console.WriteLine("PASS failed flush, retry, latest edit wins, warning deduplication");
+    await ResetReminderTests.Run();
     const string damaged = """{"SlackBotToken":"os2:?"}""";
     File.WriteAllText(path, damaged);
     var broken = new NotificationService();

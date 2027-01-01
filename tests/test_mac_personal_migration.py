@@ -18,6 +18,22 @@ migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
 
 
+class MacIdentity(unittest.TestCase):
+    def test_display_name_does_not_change_storage(self):
+        home = Path("/Users/fixture")
+        sandbox, personal = migration.locations(home)
+        folder = Path("Library/Application Support/AIUsageMonitor")
+        self.assertEqual(sandbox, home / "Library/Containers/com.wenovax.aiusagemonitor/Data" / folder)
+        self.assertEqual(personal, home / folder)
+
+    def test_running_app_still_blocks_migration(self):
+        with patch.object(migration.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            with self.assertRaisesRegex(migration.Refused, "AI Deck"):
+                migration.require_stopped()
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/pgrep", "-x", "AIUsageMonitor"])
+
+
 @unittest.skipUnless(sys.platform == "darwin", "macOS exclusive rename")
 class PersonalMigration(unittest.TestCase):
     def setUp(self):

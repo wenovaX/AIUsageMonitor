@@ -14,6 +14,10 @@ internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api
     {
         var profile = account.CliProfileId;
         var email = account.email;
+        var workspace = account.account_id;
+#if WINDOWS_PROJECTS
+        var binding = account.CliWorkspace;
+#endif
         EnsureCurrent(account, profile, email, token);
         if (OperatingSystem.IsMacCatalyst() && profile is null)
             throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
@@ -21,15 +25,26 @@ internal sealed class CodexUsageService(CodexCliService cli, CodexApiService api
         var usage = profile is { } id
             ? await Task.Run(() =>
             {
-#if MAC_PERSONAL || WINDOWS_PROJECTS
+#if WINDOWS_PROJECTS
+                if (TerminalSessions.IsBusy(id))
+                {
+                    if (binding is { } bound && (bound.Profile != id || bound.VaultKey != workspace))
+                        throw new TerminalBusyException();
+                    return CodexCliService.ReadActiveUsageAsync(api, id, email, binding?.Id ?? workspace, token);
+                }
+#elif MAC_PERSONAL
                 TerminalProtection.RequireIdle(id);
 #endif
                 return cli.ReadUsageAsync(id, email, token, reuseServer);
             }, token)
             : await api.FetchUsageAsync(account.access_token,
-                string.IsNullOrEmpty(account.account_id) ? null : account.account_id, token);
+                string.IsNullOrEmpty(workspace) ? null : workspace, token);
 
         EnsureCurrent(account, profile, email, token);
+#if WINDOWS_PROJECTS
+        if (account.CliWorkspace != binding) throw new OperationCanceledException(token);
+#endif
+        if (account.account_id != workspace) throw new OperationCanceledException(token);
         if (usage is not null) ApplyUsage(account, usage);
     }
 

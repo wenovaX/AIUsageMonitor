@@ -31,7 +31,7 @@ public partial class MainPage
         int visit = TabContentHost.Visit;
         bool anonymous = IsAnonymousMode;
         bool IsCurrent() => !_refresh.Stopping && anonymous == IsAnonymousMode && TabContentHost.Visit == visit && TabContentHost.Content == source && !IsLoginWaiting && (!AccountMenuOverlay.IsVisible || AccountMenuOverlay.InputTransparent) &&
-            (source is ProjectsTabView || source is WorkspaceHomeView home && RefreshShortcutTarget == home &&
+            (source is ProjectsTabView || source is WorkspaceHomeView home && ActiveWorkspace == home &&
                 (fromMenu || home.SelectedTerminal == key));
         try
         {
@@ -153,7 +153,14 @@ public partial class MainPage
                     if (saved.ErrorKey is { } error) { await ShowProjectErrorAsync(error); return; }
                 }
             }
-            if (launch != null && IsCurrent()) await WithFeedbackAsync(LaunchTerminalAsync(target, launch), "progress.terminal");
+            if (launch == null || !IsCurrent()) return;
+#if WINDOWS_PROJECTS
+            var options = await ChooseTerminalOptionsAsync(profile, target, launch, IsCurrent);
+            if (options == null || !IsCurrent()) return;
+#else
+            TerminalLaunchOptions? options = null;
+#endif
+            await WithFeedbackAsync(LaunchTerminalAsync(target, launch, options), "progress.terminal");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

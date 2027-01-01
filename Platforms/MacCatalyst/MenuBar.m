@@ -34,11 +34,20 @@ static BOOL IsRefreshShortcut(NSEvent *event) {
 - (instancetype)init {
     if ((self = [super init])) {
         _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-        _item.button.image = [NSImage imageWithSystemSymbolName:@"gauge.with.dots.needle.67percent"
-                                     accessibilityDescription:@"AIUsageMonitor"];
-        if (!_item.button.image) _item.button.title = @"AI";
-        _item.button.toolTip = @"AIUsageMonitor";
-        _item.menu = [[NSMenu alloc] initWithTitle:@"AIUsageMonitor"];
+        NSBundle *bundle = NSBundle.mainBundle;
+        NSString *name = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"AI Deck";
+        NSURL *url = [bundle URLForResource:@"weave_menu" withExtension:@"png"];
+        NSImage *icon = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+        if (icon.isValid) {
+            icon.size = NSMakeSize(18, 18);
+            icon.template = YES;
+            _item.button.image = icon;
+        } else {
+            _item.button.title = @"D";
+        }
+        _item.button.accessibilityLabel = name;
+        _item.button.toolTip = name;
+        _item.menu = [[NSMenu alloc] initWithTitle:name];
         _item.menu.autoenablesItems = NO;
         _item.menu.delegate = self;
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;

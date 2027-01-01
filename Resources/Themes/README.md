@@ -1,4 +1,4 @@
-# 색상 테마
+# AI Deck 색상 테마
 
 [개발 가이드](../../DEVELOPMENT.kr.md) · [기본 색상](base.json) · [Mac 색상](mac.json)
 

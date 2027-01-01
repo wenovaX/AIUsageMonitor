@@ -32,7 +32,8 @@ public partial class MainPage
         bool anonymous = IsAnonymousMode;
         var title = target == null ? LocalizationManager.Text(edit == null ? "agent.add" : "projects.edit")
             : LocalizationManager.Format("agent.title", target.Provider.Label());
-        var subtitle = target == null || anonymous || display == target.Email ? display : $"{display}   ·   {target.Email}";
+        var subtitle = anonymous || target == null || string.IsNullOrWhiteSpace(target.Email) || display == target.Email
+            ? display : $"{display}   ·   {target.Email}";
         var sheet = new WindowsProjectSheet(root, anonymous, title, subtitle, target?.Provider);
         var answer = await sheet.ChooseAsync(window.AppWindow.Id, target?.Provider, recent, mode, edit, recentCount);
         return IsAnonymousMode == anonymous ? answer : null;
@@ -45,6 +46,7 @@ public partial class MainPage
         private readonly U.Grid _body;
         private readonly bool _anonymous;
         private static string T(string key) => LocalizationManager.Text(key);
+        private static bool UsesAgy(AiProvider? provider) => provider is AiProvider.Antigravity or AiProvider.GeminiApi;
 
         private readonly WindowsAgentArt _art;
         private readonly U.TextBlock _count;
@@ -63,7 +65,7 @@ public partial class MainPage
             AiProvider? provider = null, int? accountCount = null)
         {
             _anonymous = anonymous;
-            _art = new(provider != AiProvider.Antigravity);
+            _art = new(!UsesAgy(provider));
             bool accounts = accountCount.HasValue;
             double width = Math.Clamp(root.Size.Width - 112, 240, accounts ? 602 : 456);
             int columns = width >= 510 ? 2 : 1;
@@ -88,10 +90,10 @@ public partial class MainPage
             header.Background = WindowsAgentArt.Glow(_art.Accent, .1f, .19, .48, .24, .53);
             _dialog = new U.ContentDialog
             {
-                XamlRoot = root, Title = header, Content = _body, MaxWidth = width + 56,
-                Background = Brush("Canvas"), Foreground = Brush("TextPrimary"),
-                RequestedTheme = AppPalette.IsLight ? WinXaml.ElementTheme.Light : WinXaml.ElementTheme.Dark
+                XamlRoot = root, Title = header, Content = _body,
+                Background = Brush("Canvas"), Foreground = Brush("TextPrimary")
             };
+            // The outer host spans the window to center the sheet. Limit only the inner surface.
             _dialog.Resources["ContentDialogMaxWidth"] = width + 56;
             AutomationProperties.SetName(_dialog, title);
             if (accounts) return;
@@ -420,7 +422,7 @@ public partial class MainPage
                 {
                     "edit" => "projects.save",
                     "create" => "projects.create",
-                    _ => provider == AiProvider.Antigravity ? "workspace.launch_agy" : "workspace.launch_codex"
+                    _ => UsesAgy(provider) ? "workspace.launch_agy" : "workspace.launch_codex"
                 });
                 _dialog.SecondaryButtonText = browse ? "‹  " + T("projects.back") : "";
                 if (form)

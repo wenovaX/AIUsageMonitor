@@ -59,6 +59,8 @@ if (errors.Count == 0)
         {
             string html = OAuthResultPage.Render("Google", success, "preview");
             if (!html.Contains($"lang=\"{language}\"") || !html.Contains("class=\"plane\"") ||
+                !html.Contains("<div>AI Deck</div>") || !html.Contains("viewBox=\"0 0 96 96\"") ||
+                html.Contains("AIUsageMonitor") ||
                 !html.Contains(LocalizationManager.Text(success ? "oauth.return" : "oauth.retry")) ||
                 html.Contains("https://") || OAuthResultPage.Render("<test>", success, "preview").Contains("<test>"))
                 errors.Add($"Invalid OAuth callback page ({language}, {success})");
@@ -241,9 +243,21 @@ static void CheckSourceReferences(
     var markupKeyPattern = new Regex(@"\{loc:Loc\s+Key=([^}\s]+)", RegexOptions.Compiled);
     var codeKeyPattern = new Regex(@"LocalizationManager\.(?:Text|Format)\s*\(\s*""([^""]+)""", RegexOptions.Compiled);
 
-    foreach (string file in Directory.EnumerateFiles(root, "*.xaml", SearchOption.AllDirectories)
-                 .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
-                     && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")))
+    // Device builds stage copies of older source trees under build/temp/work.
+    static IEnumerable<string> SourceFiles(DirectoryInfo folder, string pattern)
+    {
+        foreach (var file in folder.EnumerateFiles(pattern))
+            yield return file.FullName;
+        foreach (var child in folder.EnumerateDirectories())
+        {
+            if (child.Name is "build" or "bin" or "obj" or ".git" or "userdata" ||
+                child.LinkTarget != null || (child.Name == "tests" && pattern == "*.cs")) continue;
+            foreach (var file in SourceFiles(child, pattern))
+                yield return file;
+        }
+    }
+
+    foreach (string file in SourceFiles(new DirectoryInfo(root), "*.xaml"))
     {
         string source = File.ReadAllText(file);
         foreach (Match match in malformedMarkupPattern.Matches(source))
@@ -256,10 +270,7 @@ static void CheckSourceReferences(
         }
     }
 
-    foreach (string file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-                 .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
-                     && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")
-                     && !path.Contains($"{Path.DirectorySeparatorChar}tests{Path.DirectorySeparatorChar}")))
+    foreach (string file in SourceFiles(new DirectoryInfo(root), "*.cs"))
     {
         string source = File.ReadAllText(file);
         foreach (Match match in codeKeyPattern.Matches(source))

@@ -24,7 +24,7 @@ internal static class AntigravityQuotaRules
         var windows = UsableWindows(cli);
         if (windows.Count == 0 && account.quotas.Count > 0 &&
             !api.Any(row => row.RemainingPercent > 0 || row.ResetAt > now))
-            throw new InvalidOperationException("No current quota data. Saved quotas were not replaced.");
+            throw new QuotaUnavailableException("No current quota data. Saved quotas were not replaced.");
         var merged = api.Where(row => !windows.Any(window => SameWindow(row, window))).ToList();
         foreach (var window in windows)
         {
@@ -33,7 +33,7 @@ internal static class AntigravityQuotaRules
             else if (matching.Length > 0 && matching.All(q => q.RequiresCredits == false)) window.RequiresCredits = false;
             merged.Add(window);
         }
-        if (merged.Count == 0) throw new InvalidOperationException("No usable quota data.");
+        if (merged.Count == 0) throw new QuotaUnavailableException("No usable quota data.");
 
         bool cached = false;
         if (!windows.Any(q => q.ModelId == "agy-gemini") && !ChangedPlan(account.plan_type, plan))

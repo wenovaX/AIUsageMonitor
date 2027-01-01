@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using AIUsageMonitor.Models;
 using AIUsageMonitor.PlatformImplementations;
 
@@ -65,25 +66,23 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
             CloudAccount cloud => new(key, token => google.UpdateAccountDataAsync(cloud, token,
                     batchLogin?.Current, ++attempt),
                 3, TimeSpan.FromSeconds(15), update,
-#if MAC_PERSONAL || WINDOWS_PROJECTS
-                ShouldRetry: static error => error is not TerminalBusyException,
-#endif
+                ShouldRetry: ShouldRetrySubscription,
                 IsolatedAntigravity: !CliPlatform.Current.AllowsSharedAgyLogin),
             CodexAccount row => new(key, token => codex.RefreshAsync(row, token, reuseServer),
                 3, TimeSpan.FromSeconds(15), update, (error, token) => codex.RecoverAsync(row, error, token),
-                ShouldRetryCodex),
+                ShouldRetrySubscription),
             ApiProjectAccount project => new(key, token => projects.RefreshAsync(project, token),
                 2, TimeSpan.FromSeconds(30), update),
             _ => throw new ArgumentException("Unknown account provider.", nameof(account))
         };
     }
 
-    private static bool ShouldRetryCodex(Exception error)
+    private static bool ShouldRetrySubscription(Exception error)
     {
 #if MAC_PERSONAL || WINDOWS_PROJECTS
         if (error is TerminalBusyException) return false;
 #endif
-        return error is not CodexCliAuthenticationException;
+        return error is not (CodexCliAuthenticationException or GoogleSignInRequiredException);
     }
 
 #if WINDOWS
@@ -92,10 +91,10 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
         long started = 0;
         return (phase, error) =>
         {
-            if (phase == RefreshPhase.Running) started = Environment.TickCount64;
+            if (phase == RefreshPhase.Running) started = Stopwatch.GetTimestamp();
             else if (started != 0)
             {
-                long elapsed = Environment.TickCount64 - started;
+                double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 started = 0;
                 SessionEvent? outcome = error switch
                 {
@@ -103,8 +102,10 @@ internal sealed class RefreshProviders(AccountManagerService googleAccounts,
                     null when phase != RefreshPhase.Idle => SessionEvent.RefreshDeferred,
                     null when elapsed >= 5000 => SessionEvent.RefreshSlow,
                     null => null,
-                    CodexCliAuthenticationException or UnauthorizedAccessException => SessionEvent.RefreshAuthFailed,
-                    HttpRequestException http when CodexUsageService.IsLegacyAuthError(http) => SessionEvent.RefreshAuthFailed,
+                    CodexCliAuthenticationException or GoogleSignInRequiredException or UnauthorizedAccessException
+                        => SessionEvent.RefreshAuthFailed,
+                    HttpRequestException http when key.Provider == AiProvider.Codex && CodexUsageService.IsLegacyAuthError(http)
+                        => SessionEvent.RefreshAuthFailed,
                     HttpRequestException { StatusCode: null } => SessionEvent.RefreshTransportFailed,
                     TimeoutException => SessionEvent.RefreshTimeout,
                     _ => SessionEvent.RefreshFailed

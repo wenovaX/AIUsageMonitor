@@ -1,5 +1,7 @@
 <Project>
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/RefreshFailure.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Services/RefreshTrace.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../Views/QuotaDisplay.cs;$(MSBuildThisFileDirectory)../Services/QuotaPolicy.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../Services/AiProvider.cs;$(MSBuildThisFileDirectory)../Services/ProviderPlanTier.cs;$(MSBuildThisFileDirectory)../Models/CodexModels.cs;$(MSBuildThisFileDirectory)../Models/TokenModels.cs;$(MSBuildThisFileDirectory)../Models/IRefreshableAccount.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../Services/ObservedProvider.cs;$(MSBuildThisFileDirectory)../Services/AccountDirectory.cs;$(MSBuildThisFileDirectory)../Services/ApiProjectAccount.cs;$(MSBuildThisFileDirectory)../Services/ProviderSnapshots.cs;$(MSBuildThisFileDirectory)../Services/ProviderAccountCatalog.cs" />

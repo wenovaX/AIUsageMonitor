@@ -9,9 +9,14 @@
   <Import Project="../AccountSources.props" />
   <Import Project="../CliSources.props" />
   <ItemGroup>
-    <Compile Include="../../Platforms/Windows/WindowsCliTerminal.cs;../../Services/DesktopTerminal.cs" />
+    <Compile Include="../../Platforms/Windows/AgyConversationIndex.cs" />
+    <Compile Include="../../Platforms/Windows/AgyConversations.cs" />
+    <Compile Include="../../Services/AppBrand.cs" Link="AppBrand.cs" />
+    <Compile Include="../../Platforms/Windows/WindowsCliTerminal.cs;../../Platforms/Windows/GeminiTerminal.cs;../../Platforms/Windows/OpenAiTerminal.cs;../../Platforms/Windows/ApiTerminalProfiles.cs;../../Services/DesktopTerminal.cs" />
     <Compile Include="../../Services/Projects/*.cs;../../Services/Terminal*.cs" />
     <Compile Include="../../Services/LocalAppData.cs;../../Services/JsonFileUtility.cs;../../Services/CodexCliService.cs;../../Services/AppRelease.cs" />
     <Compile Include="../../Services/AntigravityProfiles.cs;../../Services/AntigravityCliStatus.cs" />
+    <Compile Include="../../Services/GoogleApiService.cs;../../Services/GoogleRadarService.cs;../../Services/GoogleAccountMetadata.cs" />
+    <Compile Include="../AntigravityCli.Tests/GoogleRadarTests.cs" Link="GoogleRadarTests.cs" />
   </ItemGroup>
 </Project>

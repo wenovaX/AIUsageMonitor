@@ -45,19 +45,21 @@ public partial class MainPage
                 row.Text.Contains("private") || !row.Text.Contains("88% / 77%")))
             throw new InvalidOperationException("Tray pagination lost an account.");
 
-        if (!IsWorkspaceShortcut(VirtualKey.R, true, false, false, false) ||
-            IsWorkspaceShortcut(VirtualKey.R, true, true, false, false) ||
-            IsWorkspaceShortcut(VirtualKey.R, true, false, false, true) ||
-            IsWorkspaceShortcut(VirtualKey.R, false, false, false, false) ||
-            IsWorkspaceShortcut(VirtualKey.R, true, false, true, false) ||
-            !IsWorkspaceShortcut(VirtualKey.F5, false, false, false, false) ||
-            IsWorkspaceShortcut(VirtualKey.F5, true, false, false, false) ||
-            IsWorkspaceShortcut(VirtualKey.F5, false, true, false, false) ||
-            IsWorkspaceShortcut(VirtualKey.F5, false, false, true, false) ||
-            IsWorkspaceShortcut(VirtualKey.F5, false, false, false, true) ||
-            IsWorkspaceShortcut(VirtualKey.T, true, false, false, false) ||
+        if (MatchWorkspaceShortcut(VirtualKey.R, true, false, false, false) != WorkspaceShortcut.Refresh ||
+            MatchWorkspaceShortcut(VirtualKey.R, true, true, false, false) != null ||
+            MatchWorkspaceShortcut(VirtualKey.R, true, false, false, true) != null ||
+            MatchWorkspaceShortcut(VirtualKey.R, false, false, false, false) != null ||
+            MatchWorkspaceShortcut(VirtualKey.R, true, false, true, false) != null ||
+            MatchWorkspaceShortcut(VirtualKey.F5, false, false, false, false) != WorkspaceShortcut.Refresh ||
+            MatchWorkspaceShortcut(VirtualKey.F5, true, false, false, false) != null ||
+            MatchWorkspaceShortcut(VirtualKey.F5, false, true, false, false) != null ||
+            MatchWorkspaceShortcut(VirtualKey.F5, false, false, true, false) != null ||
+            MatchWorkspaceShortcut(VirtualKey.F5, false, false, false, true) != null ||
+            MatchWorkspaceShortcut(VirtualKey.T, true, false, false, false) != null ||
 #if WINDOWS_PROJECTS
-            !IsWorkspaceShortcut(VirtualKey.T, true, true, false, false) ||
+            MatchWorkspaceShortcut(VirtualKey.T, true, true, false, false) != WorkspaceShortcut.Terminal ||
+#else
+            MatchWorkspaceShortcut(VirtualKey.T, true, true, false, false) != null ||
 #endif
             !IsEditing(new Microsoft.UI.Xaml.Controls.TextBox()))
             throw new InvalidOperationException("Workspace shortcut routing changed.");

@@ -33,15 +33,17 @@ public partial class MainPage
 
     private async Task ShowAccountRecoveryAsync()
     {
-        if (_recoveryShown || !_refresh.Loaded || _refresh.Stopping || IsMenuOnly ||
-            (!_accountManager.IsReadOnly && !_codexAccountManager.IsReadOnly)) return;
+        if (_recoveryShown || !_refresh.Loaded || _refresh.Stopping || IsMenuOnly) return;
+        var blocked = new List<string>();
+        if (_accountManager.LoadFailed) blocked.Add(AiProvider.Antigravity.Label());
+        if (_codexAccountManager.LoadFailed) blocked.Add(AiProvider.Codex.Label());
+        if (blocked.Count == 0 && (_accountManager.IsReadOnly || _codexAccountManager.IsReadOnly))
+            blocked.AddRange([AiProvider.Antigravity.Label(), AiProvider.Codex.Label()]);
+        if ((ProviderAvailability.OpenAiApi || ProviderAvailability.GeminiApi) && !_refresh.ProjectsLoaded)
+            blocked.Add("API");
+        if (blocked.Count == 0) return;
         _recoveryShown = true;
-        var provider = (_accountManager.LoadFailed, _codexAccountManager.LoadFailed) switch
-        {
-            (true, false) => AiProvider.Antigravity.Label(),
-            (false, true) => AiProvider.Codex.Label(),
-            _ => $"{AiProvider.Antigravity.Label()} · {AiProvider.Codex.Label()}"
-        };
+        var provider = string.Join(" · ", blocked);
         try
         {
             await DisplayAlertAsync(provider, LocalizationManager.Text("account.recovery"), LocalizationManager.Text("common.ok"));
@@ -63,7 +65,7 @@ public partial class MainPage
 
     // A network pause must not hold the login dialog or prevent removal.
     private void QueueInitialRefresh(AiProvider provider, IRefreshableAccount account) =>
-        _ = _refresh.RefreshAsync(provider, account, RefreshPriority.Manual);
+        _ = _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, trace: RefreshTrace.Start(RefreshSource.Initial));
 
     private async void OnRefreshSaveFailed(AiProvider provider)
     {

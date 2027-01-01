@@ -8,7 +8,7 @@ namespace AIUsageMonitor.Services;
 // Background commands run in a private directory with redirected I/O.
 // Interactive launches share only the profile environment and authentication policy.
 internal enum CodexCommand { Login, Logout, AppServer }
-internal enum AgyCommand { Version, Login, Status, Usage, Credits }
+internal enum AgyCommand { Version, Login, Status, Usage, Credits, Models, Conversations }
 
 internal static class CliProcess
 {
@@ -78,6 +78,13 @@ internal static class CliProcess
         switch (command)
         {
             case AgyCommand.Version: start.ArgumentList.Add("--version"); break;
+            case AgyCommand.Models:
+            case AgyCommand.Conversations:
+                ArgumentNullException.ThrowIfNull(home);
+                start.ArgumentList.Add(command == AgyCommand.Models ? "models" : "conversations");
+                start.RedirectStandardInput = true;
+                start.Environment["NO_COLOR"] = "1";
+                break;
             case AgyCommand.Login:
                 ArgumentNullException.ThrowIfNull(home);
                 start.ArgumentList.Add("login");
@@ -128,7 +135,8 @@ internal static class CliProcess
 #if WINDOWS_PROJECTS
     // The caller verifies project access, the account identity and the terminal
     // lock. Only absolute paths are accepted here; never interpolate shell input.
-    internal static ProcessStartInfo Terminal(AiProvider provider, string executable, string home, string[] project)
+    internal static ProcessStartInfo Terminal(AiProvider provider, string executable, string home, string[] project,
+        TerminalLaunchOptions? options = null)
     {
         if (!Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(home) ||
             project is not { Length: > 0 and <= TerminalProjects.MaxFolders } ||
@@ -157,6 +165,7 @@ internal static class CliProcess
             start.ArgumentList.Add("--add-dir");
             start.ArgumentList.Add(project[i]);
         }
+        options?.AppendTo(start, provider);
         return start;
     }
 #endif

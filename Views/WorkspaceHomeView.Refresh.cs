@@ -4,6 +4,41 @@ namespace AIUsageMonitor.Views;
 
 public partial class WorkspaceHomeView
 {
+    private async Task ShowRefreshFrameAsync(RefreshTrace trace, AiProvider? provider = null)
+    {
+        if (_windowHidden || !IsVisible || !IsLoaded) return;
+        bool rendered = await InputFeedback.AfterFrameAsync(this);
+#if WINDOWS
+        SessionLog.Record(rendered ? SessionEvent.RefreshFrame : SessionEvent.RefreshFrameFallback,
+            provider: provider, trace: trace);
+#endif
+    }
+
+    // The drawer, card menu, triple click and reset-due button share this path.
+    // A rejected probe gets no queue event, so it must clear its own preview.
+    internal async Task RefreshAccountAsync(AiProvider provider, string id, RefreshSource source,
+        Func<RefreshTrace, Task> refresh)
+    {
+        if (_refreshBusy || _viewModel.BeginRefreshPreview(provider, id) is not { } preview) return;
+        var trace = RefreshTrace.Start(source);
+        try
+        {
+            UpdateRefreshButton();
+            PaintAccountRefresh(preview, failed: false, canceled: true);
+            await ShowRefreshFrameAsync(trace, provider);
+            await refresh(trace);
+        }
+        finally
+        {
+            if (_viewModel.EndRefreshPreview(preview))
+            {
+                UpdateRefreshButton();
+                if (_viewModel.Find(provider, id) is { } current)
+                    PaintAccountRefresh(current, current.HasError, canceled: true);
+            }
+        }
+    }
+
     private readonly DetailRefreshState _detailRefresh = new();
     private readonly Grid _detailMist = new() { InputTransparent = true, IsClippedToBounds = true };
     private WorkspaceGaugeTile.RefreshPaint? _detailPaint;

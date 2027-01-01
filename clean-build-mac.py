@@ -59,7 +59,7 @@ def release_outputs(release):
                 if item.name in SIDECARS or SDK_LIBRARY.fullmatch(item.name):
                     yield item
             elif item.is_dir():
-                if item.name == "AIUsageMonitor.app.dSYM":
+                if item.name in {"AI Deck.app.dSYM", "AIUsageMonitor.app.dSYM"}:
                     yield item
                 elif CULTURE.fullmatch(item.name):
                     for satellite in children(item):

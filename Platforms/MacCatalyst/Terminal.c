@@ -20,7 +20,7 @@ extern char **environ;
 enum { MAX_EXTRA = 7 }; // TerminalProjects.MaxFolders - 1
 
 static int fail(void) {
-    fputs("AIUsageMonitor: CLI could not start. Please reopen it from the account card.\n", stderr);
+    fputs("AI Deck: CLI could not start. Please reopen it from the account card.\n", stderr);
     return 1;
 }
 

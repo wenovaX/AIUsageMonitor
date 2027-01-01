@@ -10,7 +10,7 @@ internal static class AgentWorkspace
     internal static string Prepare(string root, ProjectOwner owner, Guid? project)
     {
         if (!Path.IsPathFullyQualified(root) || owner.AccountId == Guid.Empty || project == Guid.Empty ||
-            owner.Provider is not (AiProvider.Codex or AiProvider.Antigravity)) throw new InvalidDataException();
+            owner.Provider is not (AiProvider.Codex or AiProvider.Antigravity or AiProvider.GeminiApi or AiProvider.OpenAiApi)) throw new InvalidDataException();
         var group = PrivateDirectory(root);
         var account = PrivateDirectory(Path.Combine(group, $"{owner.Provider}-{owner.AccountId:N}"));
         return PrivateDirectory(Path.Combine(account, project?.ToString("N") ?? $"Quick-{Guid.NewGuid():N}"));

@@ -52,8 +52,9 @@ internal static class CliPlatformTests
     private static void CheckAgyDiscovery(string root)
     {
         var app = Directory.CreateDirectory(Path.Combine(root, "portable app")).FullName;
-        var extracted = Path.Combine(root, ".net", "AIUsageMonitor", "extracted");
-        if (WindowsCliPlatform.HostDirectory(Path.Combine(app, "AIUsageMonitor.exe"), extracted) != app ||
+        var extracted = Path.Combine(root, ".net", AppBrand.FileStem, "extracted");
+        if (WindowsCliPlatform.HostDirectory(Path.Combine(app, "AIDeck.exe"), extracted) != app ||
+            WindowsCliPlatform.HostDirectory(Path.Combine(app, "AIUsageMonitor.exe"), extracted) != app ||
             WindowsCliPlatform.HostDirectory(null, extracted) != extracted ||
             WindowsCliPlatform.HostDirectory("relative/app.exe", extracted) != extracted)
             throw new Exception("Windows CLI lookup must use the host, never the extracted DLL or CWD");
@@ -89,7 +90,7 @@ internal static class CliPlatformTests
         if (Environment.GetEnvironmentVariable("TEST_SIGNED_AGY_DIRECTORY") is { Length: > 0 } signed)
         {
             string expected = Path.Combine(signed, "agy.exe");
-            var host = WindowsCliPlatform.HostDirectory(Path.Combine(signed, "AIUsageMonitor.exe"), extracted);
+            var host = WindowsCliPlatform.HostDirectory(Path.Combine(signed, "AIDeck.exe"), extracted);
             if (WindowsCliPlatform.FindAntigravity(host, [], [fallback]) != expected ||
                 WindowsCliPlatform.FindAntigravity(signed, [], []) != expected ||
                 WindowsCliPlatform.FindAntigravity(app, [], []) != null)

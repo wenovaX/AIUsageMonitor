@@ -195,20 +195,3 @@ public class NotificationSettings : INotifyPropertyChanged
     protected void OnPropertyChanged([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
-
-/// <summary>
-/// Slack 다이제스트에 전달할 계정 상태 요약 항목
-/// </summary>
-public record AccountDigestEntry(
-    string Provider,        // "Codex", "Google"
-    string AccountName,     // 이메일 또는 계정 식별자
-    int UsagePercent,       // 현재 사용량 (%)
-    bool IsAvailable,       // 사용 가능 여부
-    long ResetAt            // 리셋 시각 (Unix timestamp)
-)
-{
-    public string ResetTimeFormatted =>
-        ResetAt > 0
-            ? DateTimeOffset.FromUnixTimeSeconds(ResetAt).ToLocalTime().ToString("MM/dd HH:mm")
-            : "N/A";
-}

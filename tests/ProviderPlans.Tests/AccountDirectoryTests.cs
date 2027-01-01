@@ -64,6 +64,14 @@ internal static class AccountDirectoryTests
         var changed = Read();
         Check(changed[1].Quotas.Single().Used == 90 && busy[1].Quotas.Single().Used == 25 &&
             ReferenceEquals(verified[0], changed[0]), "Invalidated wrong row");
+        cli.plan_type = "pro_lite";
+        cli.SubscriptionUntil = DateTimeOffset.UtcNow.AddDays(5);
+        var relinked = Read();
+        Check(relinked[1].SubscriptionUntil == cli.SubscriptionUntil && relinked[1].Tier == ProviderPlanTier.ProLite &&
+            ReferenceEquals(changed[0], relinked[0]) && ReferenceEquals(relinked, Read()),
+            "A login date change without a new usage timestamp did not update its own card");
+        cli.SubscriptionUntil = null;
+        Check(Read()[1].SubscriptionUntil is null, "A cleared subscription stayed in the projection");
         (api[0], api[1]) = (api[1], api[0]);
         Check(Read()[2].Provider == OpenAiApi && Read()[3].Provider == GeminiApi, "Same-size reorder lost");
         codex[0] = new() { id = cli.id, name = "Replacement" };
@@ -85,6 +93,31 @@ internal static class AccountDirectoryTests
             "Removed account still present");
         var empty = new AccountDirectory([], []);
         Check(empty.RefreshBatch(null).Length == 0 && cache.Read(empty, false).Count == 0, "Empty list not cleared");
+        var keys = new List<ApiProjectAccount>();
+        foreach (var provider in new[] { OpenAiApi, GeminiApi })
+            for (int i = 0; i < 2; i++)
+                keys.Add(new ApiProjectAccount { Provider = provider, ProtectedCredential = "secret",
+                    Snapshot = new(null, null, null, GeminiModels: ["custom-model"], OpenAiModels: ["custom-model"]),
+                    OpenAiKeyFingerprint = provider == OpenAiApi ? $"private-openai-{i}" : null,
+                    GeminiKeyFingerprint = provider == GeminiApi ? $"private-google-{i}" : null });
+        var keyDirectory = new AccountDirectory([], [], keys);
+        var keyCache = new ProviderSnapshots();
+        foreach (bool anonymous in new[] { false, true })
+        {
+            var cards = keyCache.Read(keyDirectory, anonymous);
+            Check(cards.All(card => card.ApiMetrics?.Value == "1" &&
+                card.Notice?.Contains("custom-model") == !anonymous), "Model names exposed in anonymous mode");
+            var admin = new ApiProjectAccount { Provider = OpenAiApi, ProjectId = "proj_test",
+                Snapshot = new(null, null, 7, new() { ["custom-model"] = 7 }) };
+            Check(ProviderAccountCatalog.Project(admin, 0, anonymous).Notice?.Contains("custom-model") == !anonymous,
+                "Model request breakdown exposed in anonymous mode");
+            Check(cards.Select(x => x.DisplayName).Distinct().Count() == 4, "Indistinguishable billing keys");
+            for (int i = 0; i < cards.Count; i++)
+                Check(cards[i].Email == null && cards[i].DisplayName == (anonymous
+                    ? LocalizationManager.Format("api_projects.anonymous", i + 1)
+                    : $"{keys[i].Provider.Label()} #{i + 1}"), "Unstable or identifying API key label");
+        }
+        Console.WriteLine("PASS distinct API labels, anonymous numbering and no raw key identifiers");
         Console.WriteLine("PASS directory, provider isolation, shared API indices, snapshots, reconnect, stale filter and privacy");
     }
 }

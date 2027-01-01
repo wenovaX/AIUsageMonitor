@@ -9,7 +9,7 @@ public class NotificationService
 {
     private const string FileName = "notification_settings.json";
     private readonly string _filePath;
-    private readonly HttpClient _httpClient = new(new HttpClientHandler { AllowAutoRedirect = false });
+    private readonly HttpClient _httpClient;
     private bool _loadFailed;
 
     internal static bool IsWebhook(string url) =>
@@ -20,8 +20,11 @@ public class NotificationService
     private string _lastDigestHash = string.Empty;
     public NotificationSettings Settings { get; private set; } = new();
 
-    public NotificationService()
+    public NotificationService() : this(new HttpClientHandler { AllowAutoRedirect = false }) { }
+
+    internal NotificationService(HttpMessageHandler handler)
     {
+        _httpClient = new HttpClient(handler);
         _filePath = AppDataPaths.GetDataFilePath(FileName, FileSystem.AppDataDirectory);
         LoadSettings();
         
@@ -142,7 +145,8 @@ public class NotificationService
         if (!Settings.EnableSlackNotifications || string.IsNullOrWhiteSpace(Settings.SlackWebhookUrl))
             return;
 
-        var available = entries.Where(e => e.IsAvailable).ToList();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var available = entries.Where(e => e.IsAvailable && (e.ResetAt == 0 || e.ResetAt > now)).ToList();
         if (available.Count == 0)
             return;
 
@@ -153,13 +157,14 @@ public class NotificationService
             return;
 
         // 메시지 구성
-        var lines = new List<string> { "*[AIUsageMonitor] Available Accounts*" };
+        var lines = new List<string> { $"*[{AppBrand.Name}] Available Accounts*" };
         foreach (var group in available.GroupBy(e => e.Provider))
         {
             lines.Add($"\n📌 *{group.Key}*");
             foreach (var entry in group)
             {
-                lines.Add($"  • {entry.AccountName} — {entry.UsagePercent}% used (resets {entry.ResetTimeFormatted})");
+                string reset = entry.ResetAt > 0 ? $" (resets {entry.ResetTimeFormatted})" : "";
+                lines.Add($"  • {entry.AccountName} — {entry.UsagePercent}% used{reset}");
             }
         }
 
@@ -188,7 +193,7 @@ public class NotificationService
 
         Settings.SlackStatus = LocalizationManager.Text("notifications.sending");
         Settings.SlackStatusTone = NotificationTone.Info;
-        await SendSlackMessageAsync("AIUsageMonitor Test", "✅ Slack integration is working! You will receive alerts here.");
+        await SendSlackMessageAsync($"{AppBrand.Name} Test", "✅ Slack integration is working! You will receive alerts here.");
     }
 
     private async Task<bool> SendSlackMessageAsync(string title, string message)
@@ -237,7 +242,7 @@ public class NotificationService
     //  Scheduled Reset Alerts (Bot Token)
     // ═══════════════════════════════════════════
 
-    private readonly HashSet<string> _scheduledResetKeys = new();
+    private readonly HashSet<(string Provider, int Account, long ResetAt)> _scheduledResetKeys = new();
 
     /// <summary>
     /// Registers scheduled Slack reset alerts for accounts whose reset time is in the future.
@@ -251,27 +256,24 @@ public class NotificationService
             return;
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        lock (_scheduledResetKeys) _scheduledResetKeys.RemoveWhere(key => key.ResetAt <= now);
         int scheduled = 0;
 
         foreach (var entry in entries)
         {
             // Only target accounts where the reset time is in the future and currently unavailable
-            if (entry.ResetAt <= now || entry.IsAvailable)
+            if (entry.ResetAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() || entry.IsAvailable)
                 continue;
 
-            string key = $"{entry.Provider}_{entry.AccountName}_{entry.ResetAt}";
-            if (_scheduledResetKeys.Contains(key))
-                continue;
-
-            var message = $"🔄 *{entry.Provider}* account `{entry.AccountName}` is now reset and available!\n" +
-                          $"Previous usage: {entry.UsagePercent}%";
-
-            bool success = await ScheduleSlackMessageAsync(message, entry.ResetAt);
-            if (success)
-            {
-                _scheduledResetKeys.Add(key);
+            var message = $"🔄 *{entry.Provider}* `{entry.AccountName}`\n" +
+                          LocalizationManager.Text("notifications.reset_reminder");
+            var key = (entry.Provider, entry.AccountNumber, entry.ResetAt);
+            lock (_scheduledResetKeys)
+                if (!_scheduledResetKeys.Add(key)) continue;
+            if (await ScheduleSlackMessageAsync(message, entry.ResetAt))
                 scheduled++;
-            }
+            else
+                lock (_scheduledResetKeys) _scheduledResetKeys.Remove(key);
         }
 
         if (scheduled > 0)
@@ -306,7 +308,7 @@ public class NotificationService
         Settings.ScheduledStatusTone = NotificationTone.Info;
 
         bool success = await ScheduleSlackMessageAsync(
-            "✅ *AIUsageMonitor* scheduled alert test!\nThis message was scheduled 1 minute ago.",
+            $"✅ *{AppBrand.Name}* scheduled alert test!\nThis message was scheduled 1 minute ago.",
             postAt
         );
 

@@ -13,12 +13,19 @@ internal readonly record struct ProviderPlan(ProviderPlanTier Tier, string Displ
 
 internal static class ProviderPlans
 {
+    // The app-server can use compact names where the ID token uses snake_case.
+    // Keep punctuation such as '+' and never equate different plans in the same tier.
+    private static string Identifier(string raw) =>
+        string.Concat(raw.Where(c => !char.IsWhiteSpace(c) && c is not '_' and not '-')).ToLowerInvariant();
+
+    internal static bool SameCodexPlan(string plan, string? claim) =>
+        !string.IsNullOrWhiteSpace(claim) && (plan.Equals(claim, StringComparison.OrdinalIgnoreCase) ||
+            Identifier(plan) == Identifier(claim));
+
     internal static ProviderPlan Resolve(AiProvider provider, string? plan)
     {
         var raw = plan?.Trim() ?? "";
-        // Keep punctuation such as '+' significant. The CLI uses both compact
-        // identifiers and snake_case, while Google usually sends display names.
-        var key = string.Concat(raw.Where(c => !char.IsWhiteSpace(c) && c is not '_' and not '-')).ToLowerInvariant();
+        var key = Identifier(raw);
         if (provider == AiProvider.Codex)
         {
             // Codex app-server PlanType. Preserve the variant rather than guessing

@@ -1,4 +1,4 @@
-using AIUsageMonitor.Views;
+using AIUsageMonitor.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -13,15 +13,17 @@ public partial class MainPage
         (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) &
             Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
 
-    private static bool IsWorkspaceShortcut(VirtualKey key, bool control, bool shift, bool other, bool blocked)
+    private static WorkspaceShortcut? MatchWorkspaceShortcut(VirtualKey key, bool control, bool shift, bool other, bool repeat)
     {
-        if (blocked || other) return false;
-        if (key == VirtualKey.F5) return !control && !shift;
-        if (!control) return false;
+        if (repeat || other) return null;
+        return (key, control, shift) switch
+        {
+            (VirtualKey.F5, false, false) or (VirtualKey.R, true, false) => WorkspaceShortcut.Refresh,
 #if WINDOWS_PROJECTS
-        if (key == VirtualKey.T && shift) return true;
+            (VirtualKey.T, true, true) => WorkspaceShortcut.Terminal,
 #endif
-        return key == VirtualKey.R && !shift;
+            _ => null
+        };
     }
 
     private static bool IsEditing(DependencyObject? element)
@@ -31,32 +33,25 @@ public partial class MainPage
         return false;
     }
 
-    private bool TryWorkspaceShortcut(KeyRoutedEventArgs e, WorkspaceHomeView target)
+    private void OnWorkspacePreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_platformWindow?.Content.XamlRoot is not { } root ||
-            !IsWorkspaceShortcut(e.Key, ModifierDown(VirtualKey.Control), ModifierDown(VirtualKey.Shift),
+        if (e.Handled || e.Key is not (VirtualKey.R or VirtualKey.T or VirtualKey.F5) ||
+            _platformWindow?.Content?.XamlRoot is not { } root ||
+            MatchWorkspaceShortcut(e.Key, ModifierDown(VirtualKey.Control), ModifierDown(VirtualKey.Shift),
                 ModifierDown(VirtualKey.Menu) || ModifierDown(VirtualKey.LeftWindows) || ModifierDown(VirtualKey.RightWindows),
-                AccountMenuOverlay.IsVisible || Navigation.ModalStack.Count > 0 || IsBusy))
-            return false;
+                e.KeyStatus.WasKeyDown) is not { } command)
+            return;
 
         if (IsEditing(e.OriginalSource as DependencyObject) ||
             IsEditing(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) as DependencyObject) ||
-            VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsOpen && p.Child is not U.ToolTip))
-            return false;
+            WindowsDialogs.BlocksShortcut(root))
+            return;
 
-#if WINDOWS_PROJECTS
-        if (e.Key == VirtualKey.T)
+        e.Handled = TryWorkspaceShortcut(command, e.Key switch
         {
-            if (target.SelectedTerminal is not { } key || _directory.Find(key.Provider, key.Id) is not { } account ||
-                account is Models.CloudAccount { AgyNeedsRelink: true }) return false;
-            e.Handled = true;
-            _ = target.OpenSelectedTerminalAsync();
-            return true;
-        }
-#endif
-        if (!target.AllowsRefreshShortcut) return false;
-        e.Handled = true;
-        _ = target.RefreshAllAsync();
-        return true;
+            VirtualKey.F5 => RefreshSource.F5,
+            VirtualKey.R => RefreshSource.CtrlR,
+            _ => RefreshSource.Shortcut
+        });
     }
 }

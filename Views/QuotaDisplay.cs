@@ -5,8 +5,15 @@ namespace AIUsageMonitor.Views;
 
 internal static class QuotaDisplay
 {
-    internal static string DisabledWindowLabel(ProviderQuota quota, IEnumerable<ProviderQuota> windows) =>
-        LocalizationManager.Text(ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows)
+    // A reset invalidates just this reading. It does not tell us the next balance.
+    internal static bool IsResetDue(ProviderQuota quota, DateTimeOffset now) =>
+        !quota.Disabled && quota.Limit > 0 && (quota.ResetsAt <= now || quota.CachedUntil <= now);
+
+    private static bool DisabledByWeek(ProviderQuota quota, IEnumerable<ProviderQuota> windows, DateTimeOffset now) =>
+        ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows.Where(q => !IsResetDue(q, now)));
+
+    internal static string DisabledWindowLabel(ProviderQuota quota, IEnumerable<ProviderQuota> windows, DateTimeOffset now) =>
+        LocalizationManager.Text(DisabledByWeek(quota, windows, now)
             ? "workspace.weekly_exhausted_mac" : "workspace.disabled_window_mac");
 
     internal static string WindowLabel(ProviderQuota quota) => quota.WindowDurationSeconds switch
@@ -27,10 +34,10 @@ internal static class QuotaDisplay
             _ => quota.Scope
         });
 
-    public static string RemainingLabel(ProviderQuota quota, bool unavailable = false,
+    public static string RemainingLabel(ProviderQuota quota, DateTimeOffset now, bool unavailable = false,
         IEnumerable<ProviderQuota>? windows = null)
     {
-        if (!unavailable && windows != null && ProviderQuotaSummary.IsDisabledWithExhaustedWeek(quota, windows))
+        if (!unavailable && (IsResetDue(quota, now) || quota.Disabled && windows != null && DisabledByWeek(quota, windows, now)))
             return string.Empty;
         if (unavailable || quota.Limit <= 0)
             return "—";
@@ -38,6 +45,19 @@ internal static class QuotaDisplay
         var remaining = Math.Clamp(quota.Limit - quota.Used, 0, quota.Limit);
         return remaining is > 0 and < 1 ? "<1%" : $"{remaining:0}%";
     }
+
+    internal static string CompactRemaining(IReadOnlyList<ProviderQuota> windows, DateTimeOffset now) =>
+        string.Join(" / ", windows.Select(q => IsResetDue(q, now)
+            ? LocalizationManager.Text("workspace.reset_due_mac")
+            : RemainingLabel(q, now, windows: windows)).Where(label => label.Length != 0));
+
+    private static string PeriodWithScope(ProviderQuota quota) =>
+        quota.Scope is "gemini" or "non_gemini" && quota.WindowDurationSeconds.HasValue
+            ? $"{ScopeLabel(quota)} · {WindowLabel(quota)}"
+            : quota.WindowDurationSeconds.HasValue ? WindowLabel(quota) : ScopeLabel(quota);
+
+    internal static string DescribeWindow(ProviderQuota quota, string remaining, string countdown) =>
+        remaining.Length == 0 ? $"{PeriodWithScope(quota)} {countdown}" : $"{PeriodWithScope(quota)} {remaining} {countdown}";
 
     internal static void AppendMenuAccount(List<string> lines, ProviderAccount account, string name,
         string? status, DateTimeOffset now)
@@ -59,13 +79,11 @@ internal static class QuotaDisplay
             ? account.Quotas.ToLookup(q => q.Scope) : null;
         foreach (var quota in account.Quotas)
         {
-            var scope = ScopeLabel(quota);
-            var period = Period(quota);
-            if (families != null && quota.WindowDurationSeconds.HasValue) period = $"{scope} · {period}";
+            var period = PeriodWithScope(quota);
             // Antigravity has independent model families. Only compare limits in this family.
             var windows = families?[quota.Scope] ?? account.Quotas;
             string countdown = Countdown(account, windows, quota, now);
-            string remaining = RemainingLabel(quota, account.HasError, windows);
+            string remaining = RemainingLabel(quota, now, account.HasError, windows);
             yield return (period, countdown, remaining);
         }
     }
@@ -74,19 +92,19 @@ internal static class QuotaDisplay
         ? WindowLabel(quota) : quota.Scope == "gemini" ? LocalizationManager.Text("workspace.remaining_mac") : ScopeLabel(quota);
 
     internal static string Countdown(ProviderAccount account, IEnumerable<ProviderQuota> windows,
-        ProviderQuota quota, DateTimeOffset now)
+        ProviderQuota quota, DateTimeOffset now, bool compact = false)
     {
         if (account.HasError) return "—";
-        if (quota.Disabled) return DisabledWindowLabel(quota, windows);
-        if (quota.CachedUntil is { } until)
-            return LocalizationManager.Text(until > now ? "workspace.quota_cached" : "workspace.reset_due_mac");
+        if (quota.Disabled) return DisabledWindowLabel(quota, windows, now);
+        if (IsResetDue(quota, now)) return LocalizationManager.Text("workspace.reset_due_mac");
+        if (quota.CachedUntil.HasValue) return LocalizationManager.Text("workspace.quota_cached");
         if (quota.Limit <= 0) return LocalizationManager.Text("workspace.missing_window_mac");
         if (quota.ResetsAt is not { } reset) return "—";
         var wait = reset - now;
-        if (wait <= TimeSpan.Zero) return LocalizationManager.Text("workspace.reset_due_mac");
-        // Only the last blocking window can indicate when the account is usable.
-        bool ready = QuotaPolicy.IsQuotaExhausted(quota) && !account.RequiresSubscription &&
-            !windows.Any(q => QuotaPolicy.IsQuotaExhausted(q) && (q.ResetsAt is null || q.ResetsAt > reset));
+        // Compact cards already show the balance. Reserve "Ready in" for the
+        // last blocking window in roomier views so both time units fit the card.
+        bool ready = !compact && QuotaPolicy.IsQuotaExhausted(quota) && !account.RequiresSubscription &&
+            !windows.Any(q => !IsResetDue(q, now) && QuotaPolicy.IsQuotaExhausted(q) && (q.ResetsAt is null || q.ResetsAt > reset));
         int minutes = (int)Math.Ceiling(wait.TotalMinutes);
         int hours = (int)Math.Ceiling(wait.TotalHours);
         string duration = minutes switch

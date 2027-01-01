@@ -66,6 +66,9 @@ internal static class TerminalSessions
             var root = Path.Combine(AppDataPaths.DataDirectory, "codex-profiles");
             try
             {
+#if WINDOWS_PROJECTS
+                if (GeminiTerminal.AnyBusy || OpenAiTerminal.AnyBusy) return true;
+#endif
                 return AntigravityProfiles.Current.AnyBusy || Directory.EnumerateDirectories(root).Any(path =>
                     Guid.TryParseExact(Path.GetFileName(path), "N", out var id) && IsBusy(id));
             }

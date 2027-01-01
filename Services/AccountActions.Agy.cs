@@ -9,6 +9,21 @@ internal sealed partial class AccountActions
     internal AntigravityProfiles AgyProfiles { get; init; } = AntigravityProfiles.Current;
     internal bool AgyInstalled => AntigravityCliStatus.FindExecutable() != null;
 
+    internal sealed class AgyAccountConflictException : InvalidOperationException;
+
+    internal static Func<string, string?> CaptureAgyDestinations(IEnumerable<CloudAccount> accounts)
+    {
+        // EnrollAsync commits the home before returning. Keep conflicts in the
+        // snapshot so they cannot be mistaken for a new account on the worker.
+        var destinations = accounts.Select(a => (a.email, a.id, a.HasCredentialConflict)).ToArray();
+        return email =>
+        {
+            var match = destinations.FirstOrDefault(a => string.Equals(a.email, email, StringComparison.OrdinalIgnoreCase));
+            if (match.HasCredentialConflict) throw new AgyAccountConflictException();
+            return match.id;
+        };
+    }
+
     internal Task<AccountResult?> ConnectAgyAsync(Request request, CloudAccount? account, bool anonymous,
         Action<CloudAccount> verified, bool onlyIfUnlinked = false) => request.RunAsync(async () =>
     {
@@ -27,10 +42,9 @@ internal sealed partial class AccountActions
                 if (account == null)
                 {
                     // The provider-wide reservation keeps this lookup stable throughout enrollment.
-                    var destinations = google.Accounts.Select(a => (a.email, a.id)).ToArray();
+                    var findAccount = CaptureAgyDestinations(google.Accounts);
                     var token = request.Token;
-                    var identity = await Task.Run(() => profiles.EnrollAsync(email => destinations.FirstOrDefault(a =>
-                        string.Equals(a.email, email, StringComparison.OrdinalIgnoreCase)).id, token), token);
+                    var identity = await Task.Run(() => profiles.EnrollAsync(findAccount, token), token);
                     account = google.Accounts.FirstOrDefault(a => a.id == identity.Id);
                     if (account == null)
                     {
@@ -76,6 +90,7 @@ internal sealed partial class AccountActions
             });
             return new(account);
         }
+        catch (AgyAccountConflictException) { return new(ErrorKey: "account.recovery"); }
 #if MAC_PERSONAL || WINDOWS_PROJECTS
         catch (TerminalBusyException) { throw; }
 #endif

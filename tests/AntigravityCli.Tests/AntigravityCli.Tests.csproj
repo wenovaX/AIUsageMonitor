@@ -7,6 +7,7 @@
   </PropertyGroup>
   <Import Project="../CliSources.props" />
   <ItemGroup>
+    <Compile Include="../../Services/RefreshFailure.cs" />
     <EmbeddedResource Include="../../Resources/Strings/*.json"
         LogicalName="AIUsageMonitor.Resources.Strings.%(Filename)%(Extension)" WithCulture="false" />
     <Compile Include="../../Views/CardMetrics.cs" />

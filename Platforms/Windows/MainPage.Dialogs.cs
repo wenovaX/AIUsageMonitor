@@ -15,6 +15,9 @@ internal static class WindowsDialogs
     internal static bool IsOpen(XamlRoot root) => Active.Contains(root) ||
         VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsOpen && ContainsDialog(p.Child));
 
+    internal static bool BlocksShortcut(XamlRoot root) => Active.Contains(root) ||
+        VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsOpen && p.Child is not Microsoft.UI.Xaml.Controls.ToolTip);
+
     // MAUI alerts can be hosted under an intermediate popup container.
     private static bool ContainsDialog(DependencyObject? element)
     {
@@ -32,7 +35,11 @@ internal static class WindowsDialogs
         try
         {
             if (dialog.XamlRoot is not { } root || IsOpen(root) || !Active.Add(root)) return null;
-            try { return await dialog.ShowAsync(); }
+            try
+            {
+                dialog.RequestedTheme = AppPalette.IsLight ? ElementTheme.Light : ElementTheme.Dark;
+                return await dialog.ShowAsync();
+            }
             finally { Active.Remove(root); }
         }
         catch (Exception ex)

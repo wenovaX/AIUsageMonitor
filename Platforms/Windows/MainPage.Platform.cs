@@ -16,6 +16,7 @@ public partial class MainPage
     private sealed class MainPagePlatform(MainPage page) : IMainPagePlatform
     {
         private WindowsTrayMenu? _trayMenu;
+        private UIElement? _inputRoot;
 
         public void PrepareLayout()
         {
@@ -25,6 +26,7 @@ public partial class MainPage
 
         public void ObserveLoad()
         {
+            page.Loaded += OnPageLoaded;
 #if DOCUMENTATION_PREVIEW
             if (DocumentationPreview.Enabled && Environment.GetCommandLineArgs().Contains("--capture"))
                 page.Loaded += page.CaptureDocumentationAsync;
@@ -62,37 +64,40 @@ public partial class MainPage
 
         public void AfterShutdown()
         {
-            if (page._platformWindow?.Content is UIElement rootElement)
-                DetachWindowInput(page._platformWindow, rootElement);
-            page._platformWindow = null;
+            page.Loaded -= OnPageLoaded;
+            DetachWindowInput();
         }
+
+        private void OnPageLoaded(object? sender, EventArgs e) => AttachWindowInputHandlers();
 
         private void AttachWindowInputHandlers()
         {
-            var platformWindow = Microsoft.Maui.Controls.Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
-            if (platformWindow is null || ReferenceEquals(page._platformWindow, platformWindow))
+            // HandlerChanged can precede Window.Content. Retry on Loaded and track
+            // the actual subscribed root so replacing it won't leave a stale handler.
+            if (page._refresh.Stopping ||
+                page.Window?.Handler?.PlatformView is not Microsoft.UI.Xaml.Window window ||
+                window.Content is not UIElement root ||
+                (ReferenceEquals(page._platformWindow, window) && ReferenceEquals(_inputRoot, root)))
                 return;
 
-            if (page._platformWindow?.Content is UIElement previousRoot)
-            {
-                DetachWindowInput(page._platformWindow, previousRoot);
-            }
-
-            page._platformWindow = platformWindow;
-
-            if (page._platformWindow.Content is UIElement rootElement)
-            {
-                rootElement.KeyDown += OnWindowKeyDown;
-                rootElement.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed), true);
-                page._platformWindow.Activated += OnWindowActivationChanged;
-            }
+            DetachWindowInput();
+            page._platformWindow = window;
+            _inputRoot = root;
+            root.PreviewKeyDown += page.OnWorkspacePreviewKeyDown;
+            root.KeyDown += OnWindowKeyDown;
+            root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed), true);
+            window.Activated += OnWindowActivationChanged;
         }
 
-        private void DetachWindowInput(Microsoft.UI.Xaml.Window window, UIElement root)
+        private void DetachWindowInput()
         {
+            if (_inputRoot is not { } root || page._platformWindow is not { } window) return;
+            root.PreviewKeyDown -= page.OnWorkspacePreviewKeyDown;
             root.KeyDown -= OnWindowKeyDown;
             root.RemoveHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed));
             window.Activated -= OnWindowActivationChanged;
+            _inputRoot = null;
+            page._platformWindow = null;
         }
 
         private void OnWindowPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -103,7 +108,13 @@ public partial class MainPage
                 page.DismissAccountMenu(restoreFocus: false);
 
             if (page.TabContentHost.Content is WorkspaceHomeView workspace)
-                workspace.DismissPopupsOutside(source);
+            {
+                // Timestamp is in microseconds. The first menu layout can stall the UI
+                // thread, so measure the physical clicks instead of callback arrival.
+                var point = e.GetCurrentPoint(null);
+                workspace.DismissPopupsOutside(source,
+                    point.Properties.IsRightButtonPressed ? (long)(point.Timestamp / 1000) : null);
+            }
         }
 
         private void OnWindowActivationChanged(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs e)
@@ -137,10 +148,6 @@ public partial class MainPage
                 return;
             }
 #endif
-            if (e.Key is VirtualKey.R or VirtualKey.T or VirtualKey.F5 && !e.KeyStatus.WasKeyDown &&
-                page.RefreshShortcutTarget is { } target && page.TryWorkspaceShortcut(e, target))
-                return;
-
             if (e.Key == VirtualKey.Escape && (page.DismissAccountMenu() ||
                 page.TabContentHost.Content is WorkspaceHomeView workspace &&
                 (workspace.DismissCardMenu() || workspace.DismissViewOptions() || workspace.DismissSearch() || workspace.DismissDetails())))

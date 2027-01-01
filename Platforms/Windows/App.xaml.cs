@@ -46,7 +46,7 @@ namespace AIUsageMonitor.WinUI
             string message = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ko"
                 ? "앱 데이터를 열 수 없습니다. 앱 옆 userdata 폴더의 읽기·쓰기 권한과 여유 공간을 확인한 뒤 다시 실행하세요."
                 : "Unable to open app data. Check free space and read/write access to the userdata folder beside the app, then try again.";
-            MessageBoxW(0, message, "AIUsageMonitor", 0x10);
+            MessageBoxW(0, message, AppBrand.Name, 0x10);
             Environment.Exit(1);
         }
 

@@ -16,6 +16,7 @@ internal static class SingleInstance
     {
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)).ToUpperInvariant())));
+        // Keep the signal name stable so the previous EXE cannot open the same store twice.
         var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "AIUsageMonitor." + key,
             new NamedWaitHandleOptions { CurrentSessionOnly = true, CurrentUserOnly = true }, out bool first);
         if (first)
@@ -28,25 +29,36 @@ internal static class SingleInstance
         {
             // Only the user-launched process can pass foreground permission to the first window.
             using var current = Process.GetCurrentProcess();
-            foreach (var other in Process.GetProcessesByName(current.ProcessName))
+            if (Environment.ProcessPath is { } executable)
             {
-                using (other)
-                {
-                    try
-                    {
-                        if (other.Id != current.Id && other.SessionId == current.SessionId &&
-                            string.Equals(other.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
-                            AllowSetForegroundWindow(other.Id);
-                    }
-                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-                    {
-                        // Exited or inaccessible process. The activation event still works.
-                    }
-                }
+                GrantForeground(current, executable);
+                // An in-place upgrade may leave the original portable app running.
+                if (Path.GetFileName(executable).Equals(AppBrand.FileStem + ".exe", StringComparison.OrdinalIgnoreCase))
+                    GrantForeground(current, Path.Combine(Path.GetDirectoryName(executable)!, "AIUsageMonitor.exe"));
             }
             signal.Set();
         }
         return false;
+    }
+
+    private static void GrantForeground(Process current, string executable)
+    {
+        foreach (var other in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(executable)))
+        {
+            using (other)
+            {
+                try
+                {
+                    if (other.Id != current.Id && other.SessionId == current.SessionId &&
+                        string.Equals(other.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                        AllowSetForegroundWindow(other.Id);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // Exited or inaccessible process. The activation event still works.
+                }
+            }
+        }
     }
 
     internal static void Listen(Action show)

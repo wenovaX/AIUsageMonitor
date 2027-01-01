@@ -14,6 +14,8 @@ static void Check(AiProvider provider, string raw, ProviderPlanTier expected, st
 }
 
 LocalizationManager.Initialize("en");
+QuotaDisplayTests.Run();
+CardRefreshGestureTests.Run();
 Check(Codex, "free", Free, "Free");
 Check(Codex, "go", Go, "Go");
 Check(Codex, "PLUS", Plus, "Plus");

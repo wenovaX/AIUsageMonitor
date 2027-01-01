@@ -23,7 +23,8 @@ public partial class MainPage
         string color(string role) => AppPalette.Get(role).ToArgbHex();
         var meters = windows.Take(2).Select((q, index) =>
         {
-            string ink = WorkspaceGaugeDrawable.Band(q) switch
+            bool due = QuotaDisplay.IsResetDue(q, now);
+            string ink = due ? "CodexAccent" : WorkspaceGaugeDrawable.Band(q) switch
             {
                 WorkspaceGaugeDrawable.QuotaBand.Exhausted => "Danger",
                 WorkspaceGaugeDrawable.QuotaBand.Warning => "GaugeFillWarning",
@@ -31,15 +32,16 @@ public partial class MainPage
                 _ => (ProviderPlans.IsPaid(tier) ? $"Plan{tier}" : "GaugeFill") + (index == 0 ? "Short" : "Long")
             };
             return new PickerMeter(QuotaDisplay.Period(q), QuotaDisplay.Countdown(account, windows, q, now),
-                QuotaDisplay.RemainingLabel(q, account.HasError, windows),
-                account.HasError || q.Disabled || q.Limit <= 0 ? -1 : Math.Clamp(1 - q.Used / q.Limit, 0, 1), color(ink));
+                QuotaDisplay.RemainingLabel(q, now, account.HasError, windows),
+                due || account.HasError || q.Disabled || q.Limit <= 0 ? -1 : Math.Clamp(1 - q.Used / q.Limit, 0, 1), color(ink));
         }).ToArray();
         bool repair = OperatingSystem.IsWindows() && account.AgyNeedsRelink;
-        bool linkOnRun = target == null && !repair;
+        bool linkOnRun = account.Provider == AiProvider.Antigravity && target == null && !repair;
         string status = busy ? LocalizationManager.Text("picker.busy") :
             repair ? LocalizationManager.Text("workspace.agy_relink") :
             linkOnRun ? LocalizationManager.Text("picker.link_on_run") :
             account.HasError ? LocalizationManager.Text("picker.unavailable") :
+            account.Provider is AiProvider.GeminiApi or AiProvider.OpenAiApi ? LocalizationManager.Text("launch_options.api_charges") :
             meters.Length == 0 ? LocalizationManager.Text("workspace.quota_pending") : "";
         return new(account.Provider.Label(), anonymous ? account.DisplayName : _workspaceHomeViewModel.DisplayName(account),
             anonymous ? "" : account.Email ?? "", ProviderPlans.Badge(account.Provider, account.PlanDisplay),

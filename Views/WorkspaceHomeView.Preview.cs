@@ -164,6 +164,7 @@ public partial class WorkspaceHomeView
         if (SubscriptionDisplay.For(paid, noon)?.Badge != "D-Day" ||
             SubscriptionDisplay.For(paid, noon.AddDays(-3))?.Badge != "D-3" ||
             SubscriptionDisplay.For(paid, noon.AddHours(1)) != null ||
+            SubscriptionDisplay.For(paid, noon.AddDays(1)) != null ||
             SubscriptionDisplay.For(paid with { Tier = ProviderPlanTier.Free }, noon) != null ||
             SubscriptionDisplay.For(paid with { SubscriptionUntil = null }, noon) != null)
             throw new InvalidOperationException("Subscription countdown boundary failed.");

@@ -10,12 +10,13 @@
     <DefineConstants Condition="'$(TestWindowsProjects)' == 'true'">$(DefineConstants);WINDOWS_PROJECTS;TERMINAL_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(TestWindowsProjects)' == 'true'">
-    <Compile Include="../../Platforms/Windows/WindowsCliTerminal.cs;../../Services/DesktopTerminal.cs;../../Services/AccountActions.Agy.cs" />
+    <Compile Include="../../Platforms/Windows/WindowsCliTerminal.cs;../../Platforms/Windows/GeminiTerminal.cs;../../Platforms/Windows/OpenAiTerminal.cs;../../Platforms/Windows/ApiTerminalProfiles.cs;../../Services/DesktopTerminal.cs;../../Services/AccountActions.Agy.cs" />
   </ItemGroup>
 
   <Import Project="../AccountSources.props" />
   <Import Project="../CliSources.props" />
   <ItemGroup>
+    <Compile Include="../../Services/AppBrand.cs" Link="AppBrand.cs" />
     <Compile Include="../../Services/AccountFileData.cs;../../Services/AccountFileReader.cs" />
     <Compile Include="../../Services/Projects/*.cs" />
     <Compile Include="../../Services/TerminalProtection.cs;../../Services/TerminalSessions.cs;../../Services/TerminalProjects.cs;../../Services/AntigravityProfiles.cs;../../Services/AntigravityCliStatus.cs" />

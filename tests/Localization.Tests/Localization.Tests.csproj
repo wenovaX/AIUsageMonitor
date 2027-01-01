@@ -7,7 +7,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../Services/AppBrand.cs" Link="AppBrand.cs" />
     <Compile Include="../../Services/OAuthResultPage.cs" Link="OAuthResultPage.cs" />
+    <EmbeddedResource Include="../../Resources/Brand/weave.svg" LogicalName="AIUsageMonitor.Weave" />
     <EmbeddedResource Include="../../Resources/Images/workspace_flight.svg" LogicalName="AIUsageMonitor.WorkspaceFlight" />
     <Compile Include="../../Localization/LocalizationManager.cs" Link="LocalizationManager.cs" />
     <EmbeddedResource Include="../../Resources/Strings/*.json"

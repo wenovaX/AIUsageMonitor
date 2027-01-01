@@ -13,12 +13,12 @@ internal static class DesktopTerminal
     internal static string Project(string selected, bool managed = false) => NativeTerminal.Project(selected, managed);
 
     internal static async Task<TerminalRun> StartAsync(AiProvider provider, string executable, string home,
-        string[] folders, bool managed, Func<Task> check, CancellationToken token)
+        string[] folders, bool managed, Func<Task> check, CancellationToken token, TerminalLaunchOptions? options = null)
     {
-        var run = await NativeTerminal.StartAsync(provider, executable, home, folders, managed, check, token);
 #if WINDOWS_PROJECTS
-        return run;
+        return await NativeTerminal.StartAsync(provider, executable, home, folders, managed, check, token, options);
 #else
+        var run = await NativeTerminal.StartAsync(provider, executable, home, folders, managed, check, token);
         return new(WaitAsync(run));
 #endif
     }

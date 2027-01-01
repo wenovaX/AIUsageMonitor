@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using AIUsageMonitor.Localization;
 using System.Text.Json.Serialization;
@@ -12,7 +13,10 @@ public class CodexApiService
 	private const string UsageEndpoint = "https://chatgpt.com/backend-api/wham/usage";
 	private readonly HttpClient _httpClient;
 
-	public CodexApiService() : this(new HttpClient()) { }
+	public CodexApiService() : this(new HttpClient(new HttpClientHandler
+	{
+		AllowAutoRedirect = false, UseCookies = false
+	})) { }
 
 	internal CodexApiService(HttpClient client) => _httpClient = client;
 
@@ -20,6 +24,11 @@ public class CodexApiService
 	{
 		[JsonPropertyName("account_id")]
 		public string AccountId { get; set; } = "";
+
+#if WINDOWS_PROJECTS
+		[JsonInclude, JsonPropertyName("email")]
+		internal string? Email { get; set; }
+#endif
 
 		[JsonIgnore]
 		public DateTimeOffset? SubscriptionUntil { get; set; }
@@ -54,8 +63,14 @@ public class CodexApiService
 
 	public class WindowSnapshot
 	{
+		internal bool HasUsedPercent { get; private set; }
+
 		[JsonPropertyName("used_percent")]
-		public int UsedPercent { get; set; }
+		public int UsedPercent
+		{
+			get;
+			set { field = value; HasUsedPercent = true; }
+		}
 
 		[JsonPropertyName("reset_at")]
 		public long ResetAt { get; set; }
@@ -77,13 +92,17 @@ public class CodexApiService
 
 		public double? GetBalance()
 		{
-			if (Balance == null) return null;
-			if (Balance.Value.ValueKind == JsonValueKind.Number)
-				return Balance.Value.GetDouble();
-			if (Balance.Value.ValueKind == JsonValueKind.String &&
-				double.TryParse(Balance.Value.GetString(), out var val))
-				return val;
-			return null;
+			if (Balance is not { } raw) return null;
+			// Both API representations use a decimal point, never a grouping separator.
+			double amount = 0;
+			bool parsed = raw.ValueKind switch
+			{
+				JsonValueKind.Number => raw.TryGetDouble(out amount),
+				JsonValueKind.String => double.TryParse(raw.GetString(), NumberStyles.Float,
+					CultureInfo.InvariantCulture, out amount),
+				_ => false
+			};
+			return parsed && double.IsFinite(amount) ? amount : null;
 		}
 	}
 

@@ -16,6 +16,9 @@ internal sealed class WorkspaceHomeViewModel
     private readonly WorkspaceAliases _aliases;
     private ProviderAccount[] _accounts = [];
     private readonly Dictionary<(AiProvider Provider, string Id), int> _positions = [];
+    // A user request can spend a frame and a terminal check outside the queue.
+    // Only the view sees this preview. Never change a provider or a saved snapshot.
+    private readonly Dictionary<(AiProvider Provider, string Id), ProviderAccount> _starting = [];
     private WorkspaceOverviewRow?[] _rowCache = [];
 
     private readonly WorkspaceViewOptionsStore? _options;
@@ -96,7 +99,27 @@ internal sealed class WorkspaceHomeViewModel
     internal ProviderAccount? Find(AiProvider provider, string id)
     {
         int index = FindIndex(provider, id);
-        return index < 0 ? null : _accounts[index];
+        if (index < 0) return null;
+        var account = _accounts[index];
+        return _starting.Count > 0 && !account.IsRefreshing && !account.IsRefreshQueued &&
+            _starting.ContainsKey((provider, id)) ? account with { IsRefreshQueued = true } : account;
+    }
+
+    internal bool HasRefreshPreview => _starting.Count > 0;
+
+    internal ProviderAccount? BeginRefreshPreview(AiProvider provider, string id)
+    {
+        if (Find(provider, id) is not { CanRefresh: true, IsRefreshing: false, IsRefreshQueued: false } account)
+            return null;
+        var preview = account with { IsRefreshQueued = true };
+        _starting.Add((provider, id), preview);
+        return preview;
+    }
+
+    internal bool EndRefreshPreview(ProviderAccount preview)
+    {
+        var key = (preview.Provider, preview.Id);
+        return ReferenceEquals(_starting.GetValueOrDefault(key), preview) && _starting.Remove(key);
     }
 
     internal string DisplayName(ProviderAccount account) =>
@@ -119,6 +142,7 @@ internal sealed class WorkspaceHomeViewModel
     internal bool UpdateRefreshState(
         AiProvider provider, string id, bool refreshing, bool queued, out ProviderAccount account)
     {
+        _starting.Remove((provider, id));
         int index = FindIndex(provider, id);
         if (index < 0)
         {

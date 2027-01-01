@@ -1,11 +1,14 @@
-# Developer Guide
+# AI Deck Developer Guide
 
 [한국어](DEVELOPMENT.kr.md) · [User README](README.md)
 
 ## Architecture
 
-AIUsageMonitor v1.5.0 uses .NET 10 and .NET MAUI.<br>
+AI Deck uses .NET 10 and .NET MAUI.<br>
 Windows uses WinUI 3. For macOS builds and data migration, see the [Mac Catalyst guide](MAC_PORT.kr.md).
+
+Keep `AIUsageMonitor.csproj`, the root namespace, app IDs, credential keys and data paths unchanged.<br>
+The [upgrade guide](USAGE_GUIDE.md#updating-from-aiusagemonitor) explains how existing users keep their sign-ins.
 
 | Area | Entry points |
 | --- | --- |
@@ -95,6 +98,8 @@ userdata/data/
 ### Windows session logs
 
 The app keeps the last 10 runs in `userdata/diagnostics/`.<br>
+Match `source` and the process-local `request` number across input, frame and result events. `ms` measures elapsed time from the same input with `Stopwatch`. A frame callback does not measure when the monitor displayed the pixels.<br>
+Each account result includes a provider and outcome. No account identifier, key or prompt is recorded.<br>
 Batch logs show successful reads out of all targets in `completed`. The `skipped` count includes `busy` accounts.<br>
 Failed, deferred and slow requests (at least five seconds) include the provider and elapsed time.<br>
 `AgyTiming` shows each Antigravity attempt in milliseconds. A skipped step is `-1`.<br>
@@ -123,7 +128,8 @@ Requires the .NET 10 SDK and MAUI Windows workload.
 | Preview | `./build.ps1 -Target Preview` | `build/temp/preview/` |
 
 Device checks the bundle with `verify-bundle.ps1` before creating the ZIP.<br>
-It replaces `build/device/AIUsageMonitor.exe` and `AIUsageMonitor.zip` in place.<br>
+Keep `AIDeck.exe` and its embedded `AIDeck.pri` in sync. Renaming the EXE breaks WinUI startup.<br>
+It replaces `build/device/AIDeck.exe` and `build/device/AIDeck.zip` in place.<br>
 The ZIP contains only the EXE. Keep a separate copy before building if you need an older release.
 
 Run `./run-build.ps1 -Target Device` to extract native files under `build/temp/runtime/`.<br>

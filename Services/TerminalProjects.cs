@@ -2,6 +2,72 @@
 namespace AIUsageMonitor.Services;
 
 internal sealed record TerminalRun(Task<bool> Failed);
+internal sealed record TerminalConversation(Guid Id, DateTimeOffset UpdatedAt);
+
+#if WINDOWS_PROJECTS
+// The latest shortcut is an alias for a verified, folder-scoped row. Only a
+// dated selection may be removed, even when it happens to be the latest one.
+internal sealed class TerminalConversationChoices(AiProvider provider, IEnumerable<TerminalConversation> verified)
+{
+    internal IReadOnlyList<TerminalConversation> Rows { get; } = verified.Where(row => row.Id != Guid.Empty)
+        .OrderByDescending(row => row.UpdatedAt).DistinctBy(row => row.Id).ToArray();
+    internal bool HasLatest => Rows.Count > 0 && provider is AiProvider.Antigravity or AiProvider.GeminiApi;
+
+    internal TerminalConversation? Selected(int index, bool forLaunch = false)
+    {
+        if (HasLatest && index == 1) return forLaunch ? Rows[0] : null;
+        int row = index - (HasLatest ? 2 : 1);
+        return row >= 0 && row < Rows.Count ? Rows[row] : null;
+    }
+}
+#endif
+
+internal sealed record TerminalLaunchOptions(string? Model = null, Guid? Conversation = null)
+{
+    internal static bool IsValidModel(string? model) =>
+        model is { Length: > 0 and <= 128 } && char.IsAsciiLetterOrDigit(model[0]) &&
+        model.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':' or '/');
+
+    // agy models is a terminal table, not JSON. Only consume the ID column.
+    internal static string[] AgyModelIds(string? output)
+    {
+        if (output is not { Length: > 0 and <= 262144 }) return [];
+        var plain = System.Text.RegularExpressions.Regex.Replace(output, @"\x1b\[[0-9;?]*[a-zA-Z]", "");
+        var ids = new List<string>();
+        using var reader = new StringReader(plain);
+        while (ids.Count < 128 && reader.ReadLine() is { } line)
+        {
+            var text = line.Trim().TrimStart('*', '✓', '●').TrimStart();
+            int end = text.IndexOfAny([' ', '\t']);
+            if (end <= 0 || (text[end] != '\t' && !char.IsWhiteSpace(text[end + 1]))) continue;
+            var id = text[..end];
+            if (IsValidModel(id) && !id.Equals("id", StringComparison.OrdinalIgnoreCase)
+                && !id.Equals("model", StringComparison.OrdinalIgnoreCase)) ids.Add(id);
+        }
+        return ids.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    internal void AppendTo(System.Diagnostics.ProcessStartInfo start, AiProvider provider)
+    {
+        if (Model != null)
+        {
+            if (!IsValidModel(Model)) throw new InvalidDataException();
+            start.ArgumentList.Add("--model");
+            start.ArgumentList.Add(Model);
+        }
+        if (Conversation is Guid thread)
+        {
+            if (thread == Guid.Empty) throw new InvalidDataException();
+            start.ArgumentList.Add(provider switch
+            {
+                AiProvider.Codex or AiProvider.OpenAiApi => "resume",
+                AiProvider.Antigravity or AiProvider.GeminiApi => "--conversation",
+                _ => throw new InvalidDataException()
+            });
+            start.ArgumentList.Add(thread.ToString("D"));
+        }
+    }
+}
 
 internal sealed record ProjectLaunch(Guid? Id, string[] Folders)
 {

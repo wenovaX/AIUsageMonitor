@@ -18,9 +18,13 @@ public partial class MainPage
 
     internal void OnAccountMenuClicked(object? sender, EventArgs e)
     {
-        if (sender is not Button button)
-            return;
+        if (sender is Button button)
+            OpenAccountMenu(button, add: false);
+    }
 
+    internal void OpenAccountMenu(Button button, bool add)
+    {
+        if (!CanRenderWorkspace) return;
         if (DismissAccountMenu())
             return;
 
@@ -36,9 +40,14 @@ public partial class MainPage
         AccountMenuOverlay.Margin = new Thickness(0, bottom, 0, 0);
         AccountMenuPopup.Margin = new Thickness(0, 6, 24, 0);
         _accountMenuButton = button;
+        AccountMenuOverlay.IsVisible = true;
+        if (add)
+        {
+            ShowProviderChoices(fromRight: false);
+            return;
+        }
         AccountMenuActions.IsVisible = true;
         AddAccountChoices.IsVisible = false;
-        AccountMenuOverlay.IsVisible = true;
         AccountMenuPopup.Reveal();
         AddAccountMenuItem.Focus();
     }
@@ -62,22 +71,31 @@ public partial class MainPage
 
     // Use the normal queue and busy checks. A CLI recheck must never refresh unrelated providers.
     internal Task RefreshAntigravityAsync() =>
-        _refresh.IsOffline ? Task.CompletedTask : _refresh.RefreshAllAsync(RefreshPriority.Manual, AiProvider.Antigravity);
+        _refresh.IsOffline ? Task.CompletedTask : _refresh.RefreshAllAsync(RefreshPriority.Manual, AiProvider.Antigravity,
+            trace: RefreshTrace.Start(RefreshSource.Settings));
 
-    internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId)
+    internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId, RefreshSource source)
     {
-        if (_directory.Find(provider, accountId) is not { } account) return Task.CompletedTask;
-        bool reuseServer = OperatingSystem.IsMacCatalyst();
-#if MAC_PERSONAL || WINDOWS_PROJECTS
+        if (ActiveWorkspace is not { } home ||
+            _directory.Find(provider, accountId) is not { } account) return Task.CompletedTask;
+        Func<Task>? showBusy = null;
+#if WINDOWS_PROJECTS
         var visit = TabContentHost.Visit;
-        return _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, reuseServer: reuseServer,
-            feedback: task => WithFeedbackAsync(task, "progress.accounts"),
-            showBusy: () => visit == TabContentHost.Visit && !IsMenuOnly
-                ? ShowOperationErrorAsync(new(ErrorKey: TerminalBusyException.MessageKey), provider.Label())
-                : Task.CompletedTask);
-#else
-        return _refresh.RefreshAsync(provider, account, RefreshPriority.Manual, reuseServer: reuseServer);
+        showBusy = () =>
+        {
+            if (visit == TabContentHost.Visit && !IsMenuOnly)
+                ShowLoginNotice(provider, "workspace.terminal_refresh_deferred");
+            return Task.CompletedTask;
+        };
+#elif MAC_PERSONAL
+        var visit = TabContentHost.Visit;
+        showBusy = () => visit == TabContentHost.Visit && !IsMenuOnly
+            ? ShowOperationErrorAsync(new(ErrorKey: TerminalBusyException.MessageKey), provider.Label())
+            : Task.CompletedTask;
 #endif
+        return home.RefreshAccountAsync(provider, accountId, source, trace =>
+            _refresh.RefreshAsync(provider, account, RefreshPriority.Manual,
+                reuseServer: OperatingSystem.IsMacCatalyst(), showBusy: showBusy, trace: trace));
     }
 
     internal async Task CopyApiProjectKeyAsync(AiProvider provider, string accountId)
@@ -91,7 +109,7 @@ public partial class MainPage
             if (provider == AiProvider.GeminiApi && account.GeminiKeyFingerprint is null)
                 throw new InvalidOperationException();
 #if WINDOWS
-            string credential = await ApiProjectUsageService.UnprotectCredentialAsync(account.ProtectedCredential);
+            string credential = await ApiProjectUsageService.ReadKeyAsync(account);
             var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
             data.SetText(credential);
             var options = new Windows.ApplicationModel.DataTransfer.ClipboardContentOptions
@@ -101,6 +119,7 @@ public partial class MainPage
             };
             if (!Windows.ApplicationModel.DataTransfer.Clipboard.SetContentWithOptions(data, options))
                 throw new InvalidOperationException();
+            ShowLoginNotice(provider, "api_projects.copied");
 #else
             throw new PlatformNotSupportedException();
 #endif
@@ -122,11 +141,10 @@ public partial class MainPage
         string label = snapshot.DisplayName;
         if (!IsAnonymousMode)
         {
-            if (snapshot.ApiMetrics != null)
-                label = _workspaceHomeViewModel.ReadAlias(snapshot) ??
-                    (provider == AiProvider.GeminiApi && snapshot.Email == null
-                        ? $"{label} #{_actions.ProjectNumber(account)}" : label);
-            else if (!string.IsNullOrWhiteSpace(snapshot.Email))
+            if (_workspaceHomeViewModel.ReadAlias(snapshot) is { } alias)
+                label = alias;
+            if (snapshot.ApiMetrics == null && !string.IsNullOrWhiteSpace(snapshot.Email) &&
+                !string.Equals(snapshot.Email, label, StringComparison.OrdinalIgnoreCase))
                 label += $"\n{snapshot.Email}";
         }
         var title = LocalizationManager.Text("account.remove.confirm_title");
@@ -170,7 +188,10 @@ public partial class MainPage
         if (_directory.Find(snapshot.Provider, snapshot.Id) is not { } account)
             return;
 
-        if (account is ApiProjectAccount)
+        if (account.HasCredentialConflict)
+            await DisplayAlertAsync(LocalizationManager.Text("workspace.login_conflict"),
+                LocalizationManager.Text("workspace.login_conflict_detail"), LocalizationManager.Text("common.ok"));
+        else if (account is ApiProjectAccount)
             await ShowApiProjectNoticeAsync(snapshot);
         else if (snapshot.HasError)
             await ShowAccountErrorAsync(account);
@@ -233,7 +254,9 @@ public partial class MainPage
             }
             var button = new WorkspaceMenuButton
             {
-                Text = item.AddTextKey is { } key ? LocalizationManager.Text(key) : item.Label,
+                Text = item.Connection == ProviderConnection.Antigravity && OperatingSystem.IsMacCatalyst()
+                    ? LocalizationManager.Text("workspace.agy_link")
+                    : item.AddTextKey is { } key ? LocalizationManager.Text(key) : item.Label,
                 CommandParameter = item.Id,
                 Style = (Style)styles["AccountServiceOption"]
             };
@@ -243,12 +266,14 @@ public partial class MainPage
         _choicesCreated = true;
     }
 
-    private void OnAddAccountMenuClicked(object? sender, EventArgs e)
+    private void OnAddAccountMenuClicked(object? sender, EventArgs e) => ShowProviderChoices(fromRight: true);
+
+    private void ShowProviderChoices(bool fromRight)
     {
         if (!_choicesCreated) CreateProviderChoices();
         AccountMenuActions.IsVisible = false;
         AddAccountChoices.IsVisible = true;
-        AccountMenuPopup.Reveal(fromRight: true);
+        AccountMenuPopup.Reveal(fromRight: fromRight);
         BackFromAddAccount.Focus();
     }
 

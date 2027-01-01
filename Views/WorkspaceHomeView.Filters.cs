@@ -261,32 +261,50 @@ public partial class WorkspaceHomeView
         ResetViewButton.Opacity = changes > 0 ? 1 : .5;
     }
 
+    private void OnConnectFirstAccountClicked(object? sender, EventArgs e) => OpenAccountChoices();
+
+    internal void OpenAccountChoices() =>
+        (BindingContext as MainPage)?.OpenAccountMenu(AccountMenuButton, add: true);
+
     private void OnAccountMenuClicked(object? sender, EventArgs e)
     {
         DismissViewOptions(restoreFocus: false);
         (BindingContext as MainPage)?.OnAccountMenuClicked(sender, e);
     }
 
-    private async void OnRefreshAllClicked(object? sender, EventArgs e) => await RefreshAllAsync();
+    private async void OnRefreshAllClicked(object? sender, EventArgs e) => await RefreshAllAsync(RefreshSource.Toolbar);
 
-    internal bool AllowsRefreshShortcut => !AccountSearch.IsFocused && !AliasInput.IsFocused &&
-        !CardMenuOverlay.IsVisible && !ViewOptionsOverlay.IsVisible;
+    internal bool AllowsWorkspaceShortcut => !AccountSearch.IsFocused && !AliasInput.IsFocused &&
+        _cardMenuAccount == null && !CardMenuOverlay.IsVisible && !ViewOptionsOverlay.IsVisible;
+    internal bool CanRefreshAll => RefreshAllButton.IsEnabled;
 
-    internal async Task RefreshAllAsync()
+    internal async Task RefreshAllAsync(RefreshSource source)
     {
-        if (BindingContext is not MainPage page || !RefreshAllButton.IsEnabled) return;
-        DismissCardMenu(restoreFocus: false);
-        DismissViewOptions(restoreFocus: false);
-        page.DismissAccountMenu(restoreFocus: false);
+        if (BindingContext is not MainPage page || !CanRefreshAll) return;
+        var trace = RefreshTrace.Start(source);
         SetRefreshBusy(true);
-        try { await page.RefreshWorkspaceAsync(); }
+        try
+        {
+            DismissCardMenu(restoreFocus: false);
+            DismissViewOptions(restoreFocus: false);
+            page.DismissAccountMenu(restoreFocus: false);
+            await ShowRefreshFrameAsync(trace);
+            if (!_offline && BindingContext == page) await page.RefreshWorkspaceAsync(trace);
+        }
         finally { SetRefreshBusy(false); }
     }
+
+    private void UpdateRefreshButton() =>
+        RefreshAllButton.IsEnabled = !_refreshBusy && !_offline && !_viewModel.HasRefreshPreview;
 
     private void SetRefreshBusy(bool busy)
     {
         _refreshBusy = busy;
-        RefreshAllButton.IsEnabled = !busy && !_offline;
+        UpdateRefreshButton();
+        UpdateCountLabel();
+        if (_selected.HasValue) SetDetailRefreshEnabled(CanRefreshAccount(SelectedAccount()));
+        if (_cardMenuAccount is { } key)
+            CardMenuRefresh.IsEnabled = CanRefreshAccount(_viewModel.Find(key.Provider, key.Id));
         busy &= !_offline;
         RefreshAllButton.Opacity = busy ? 0 : 1;
         RefreshBusy.IsVisible = RefreshBusy.IsRunning = busy;
@@ -340,13 +358,21 @@ public partial class WorkspaceHomeView
     }
 
 #if WINDOWS || MACCATALYST
-    internal void DismissPopupsOutside(NativeView? source)
+    internal void DismissPopupsOutside(NativeView? source, long? secondaryPressMs = null)
     {
+        _secondaryPressMs = secondaryPressMs;
         if (_viewOptionsOpen && !MainPage.IsNativeDescendant(source, ViewOptionsPopup) &&
             !MainPage.IsNativeDescendant(source, ViewOptionsButton))
             DismissViewOptions(restoreFocus: false);
-        if (_cardMenuAccount.HasValue && !MainPage.IsNativeDescendant(source, CardMenu))
+        if (_cardMenuAccount is { } key)
+        {
+            // Let the backdrop distinguish a repeated right-click from a dismissal.
+            if (MainPage.IsNativeDescendant(source, CardMenuOverlay)) return;
+            // In a burst the next press can reach the tile before the overlay is laid out.
+            if (secondaryPressMs.HasValue && _tiles.TryGetValue(key, out var anchor) &&
+                MainPage.IsNativeDescendant(source, anchor)) return;
             DismissCardMenu(restoreFocus: false);
+        }
 
         // A null source is a window deactivation, including our native folder picker.
         // Tile clicks own their toggle/switch animation. Do not close on pointer-down

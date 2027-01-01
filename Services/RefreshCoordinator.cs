@@ -26,6 +26,9 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
         internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal LinkedListNode<Job>? Pending { get; set; }
         internal bool StartedInBackground { get; set; }
+#if WINDOWS_PROJECTS
+        internal int Runs { get; set; }
+#endif
         internal bool CanOverlap => Priority == RefreshPriority.Manual && Request.IsolatedAntigravity;
     }
 
@@ -45,6 +48,19 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
     internal bool IsOffline { get; private set; }
     internal bool IsPaused(RefreshKey key) =>
         IsOffline && _jobs.TryGetValue(key, out var job) && job.Pending != null;
+
+#if WINDOWS_PROJECTS
+    // A terminal exit must not coalesce with a request that already chose the
+    // restricted path. A queued job can still use the full profile when it runs.
+    internal async Task<bool> WaitForRunningAsync(RefreshKey key)
+    {
+        if (!_jobs.TryGetValue(key, out var job) || job.Pending != null) return false;
+        int runs = job.Runs;
+        await job.Completion.Task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        // A retry started after the terminal released its lock already made a full read.
+        return job.Runs > runs && job.Completion.Task.IsCompletedSuccessfully;
+    }
+#endif
 
     internal void SetOffline(bool offline)
     {
@@ -256,6 +272,9 @@ internal sealed class RefreshCoordinator(int maxConcurrency, bool limitAntigravi
 
     private async Task RunAsync(Job job)
     {
+#if WINDOWS_PROJECTS
+        job.Runs++;
+#endif
         int generation = _networkGeneration;
         // Always yield before starting so enqueueing a batch registers every key
         // before completion can notify the provider's persistence callback.

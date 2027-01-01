@@ -32,7 +32,13 @@
 		<PublishAot Condition="$(TargetFramework.Contains('-maccatalyst')) and '$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' == 'maccatalyst-arm64' and '$(PublishAot)' == ''">true</PublishAot>
 
 		<!-- Display name -->
-		<ApplicationTitle>AIUsageMonitor</ApplicationTitle>
+		<ApplicationTitle>AI Deck</ApplicationTitle>
+		<!-- WinUI resolves bundled resources by host name. Build the host and assembly together.
+		     Mac keeps its original executable, bundle ID and storage identity. -->
+		<AssemblyName Condition="$(TargetFramework.Contains('-windows'))">AIDeck</AssemblyName>
+		<AssemblyTitle>$(ApplicationTitle)</AssemblyTitle>
+		<Product>$(ApplicationTitle)</Product>
+		<Company>wenovaX</Company>
 
 		<!-- App Identifier -->
 		<ApplicationId>com.companyname.aiusagemonitor</ApplicationId>
@@ -81,19 +87,17 @@
 
 	<ItemGroup>
 		<AssemblyMetadata Include="ApplicationDisplayVersion" Value="$(ApplicationDisplayVersion)" />
-		<!-- App Icon: Ensure background is Transparent -->
-		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="Transparent" />
+		<MauiIcon Include="Resources\AppIcon\appicon.svg" Color="Transparent" />
 
 		<!-- Splash Screen: Ensure background is Transparent -->
 		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="Transparent" BaseSize="128,128" />
 
 		<!-- Images -->
 		<MauiImage Include="Resources\Images\*" />
+		<MauiImage Include="Resources\Brand\weave.svg" BaseSize="64,64" />
+		<EmbeddedResource Include="Resources\Brand\weave.svg" LogicalName="AIUsageMonitor.Weave" />
+		<MauiAsset Include="Resources\Brand\weave_menu.png" LogicalName="weave_menu.png" Condition="$(TargetFramework.Contains('-maccatalyst'))" />
 		<EmbeddedResource Include="Resources\Images\workspace_flight.svg" LogicalName="AIUsageMonitor.WorkspaceFlight" />
-		<MauiImage Remove="Resources\Images\trayicon.ico" />
-		<MauiImage Remove="Resources\Images\app_logo.svg" />
-		<MauiImage Remove="Resources\Images\app_title.png" />
-		<MauiImage Update="Resources\Images\dotnet_bot.png" Resize="True" BaseSize="300,185" />
 		
 		<!-- Custom Fonts -->
 		<MauiFont Include="Resources\Fonts\*" />
@@ -113,9 +117,9 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="$(TargetFramework.Contains('-windows'))">
-		<!-- Runtime ICO rendered from Resources/AppIcon/trayicon.svg. -->
-		<Content Include="Resources\Images\trayicon.ico">
-			<Link>trayicon.ico</Link>
+		<!-- Tray ink follows the taskbar, independently of the app theme. -->
+		<Content Include="Resources\Brand\weave-*.ico">
+			<Link>%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
 	</ItemGroup>

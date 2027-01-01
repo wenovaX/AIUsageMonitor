@@ -19,6 +19,11 @@ public partial class WorkspaceHomeView : MainPageTabView
     private (AiProvider Provider, string Id)? _selected;
     private (AiProvider Provider, string Id)? _presentedAccount;
     private (AiProvider Provider, string Id)? _cardMenuAccount;
+    private CardRefreshGesture _refreshGesture;
+    private long? _secondaryPressMs;
+    private long SecondaryPressTime => _secondaryPressMs ?? Environment.TickCount64;
+    private IDispatcherTimer? _menuRevealTimer;
+    private Point _menuAnchor;
     private bool _editingAlias;
     private bool DetailOpen => DetailDock.IsVisible && !DetailDock.InputTransparent;
     private AiProvider? _detailTheme;
@@ -39,14 +44,15 @@ public partial class WorkspaceHomeView : MainPageTabView
     {
         if (_offline == offline) return;
         _offline = offline;
-        UpdateCountLabel();
         SetRefreshBusy(_refreshBusy);
     }
 
     private void UpdateCountLabel()
     {
-        ResultCount.Text = _offline ? LocalizationManager.Text("workspace.offline") : _countText;
-        ResultCount.SetDynamicResource(Label.TextColorProperty, _offline ? "Warning" : "TextMuted");
+        ResultCount.Text = _offline ? LocalizationManager.Text("workspace.offline")
+            : _refreshBusy ? LocalizationManager.Text("workspace.card_refreshing") : _countText;
+        ResultCount.SetDynamicResource(Label.TextColorProperty,
+            _offline ? "Warning" : _refreshBusy ? "Accent" : "TextMuted");
     }
 
     internal WorkspaceHomeView(WorkspaceHomeViewModel viewModel)
@@ -69,6 +75,7 @@ public partial class WorkspaceHomeView : MainPageTabView
             // A native sheet can suspend the dismiss animation mid-frame.
             // Remove the menu synchronously before the sheet takes key focus.
             _cardMenuAccount = null;
+            _refreshGesture = default;
             CardMenuOverlay.IsVisible = false;
             await owner.ChooseProjectAsync(this, target, fromMenu: true);
         };
@@ -131,6 +138,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void StopTimers()
     {
+        if (_menuRevealTimer?.IsRunning == true) DismissCardMenu(restoreFocus: false);
         _searchTimer.Stop();
         _resetCueTimer.Stop();
     }
@@ -202,13 +210,22 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     internal void UpdateAccountRefreshState(AiProvider provider, string id, bool refreshing, bool queued, bool failed, bool canceled)
     {
-        var key = (provider, id);
-        if (!_viewModel.UpdateRefreshState(provider, id, refreshing, queued, out var account))
-            return;
-        if (_tiles.TryGetValue(key, out var tile))
-            tile.UpdateRefreshState(refreshing, queued, failed, canceled);
+        bool wasStarting = _viewModel.HasRefreshPreview;
+        if (_viewModel.UpdateRefreshState(provider, id, refreshing, queued, out var account))
+            PaintAccountRefresh(account, failed, canceled);
+        if (wasStarting && !_viewModel.HasRefreshPreview) UpdateRefreshButton();
+    }
 
-        bool canRefresh = !refreshing;
+    private bool CanRefreshAccount(ProviderAccount? account) =>
+        !_refreshBusy && account is { CanRefresh: true, IsRefreshing: false, IsRefreshQueued: false };
+
+    private void PaintAccountRefresh(ProviderAccount account, bool failed, bool canceled)
+    {
+        var key = Key(account);
+        if (_tiles.TryGetValue(key, out var tile))
+            tile.UpdateRefreshState(account.IsRefreshing, account.IsRefreshQueued, failed, canceled);
+
+        bool canRefresh = CanRefreshAccount(account);
         if (_selected == key)
         {
             SetDetailRefreshEnabled(canRefresh);
@@ -233,13 +250,14 @@ public partial class WorkspaceHomeView : MainPageTabView
                 DismissCardMenu(restoreFocus: false);
             else
             {
-                CardMenuRefresh.IsEnabled = target.CanRefresh && !target.IsRefreshing;
+                CardMenuRefresh.IsEnabled = CanRefreshAccount(_viewModel.Find(menuAccount.Provider, menuAccount.Id));
                 // A refresh can invalidate a private login while its menu is open.
                 _detailPlatform.UpdateMenu(target);
             }
         }
         EmptyAccounts.Text = LocalizationManager.Text(_viewModel.Accounts.Count == 0 ? "workspace.accounts_empty" : "workspace.no_results");
-        EmptyAccounts.IsVisible = rows.Count == 0;
+        ConnectFirstAccount.IsVisible = _viewModel.Accounts.Count == 0;
+        EmptyState.IsVisible = rows.Count == 0;
         _countText = rows.Count == _viewModel.Accounts.Count
             ? LocalizationManager.Format("workspace.result_count", rows.Count)
             : LocalizationManager.Format("workspace.filtered_count", rows.Count, _viewModel.Accounts.Count);
@@ -254,7 +272,8 @@ public partial class WorkspaceHomeView : MainPageTabView
             return;
 
         var account = SelectedAccount();
-        var quotas = account?.Quotas ?? [];
+        var now = DateTimeOffset.Now;
+        _nextDetailReset = DateTimeOffset.MaxValue;
         if (account is { } current)
         {
             UpdateDetailRefresh(current, redraw: _detailTheme != current.Provider);
@@ -276,11 +295,7 @@ public partial class WorkspaceHomeView : MainPageTabView
                 _detailTheme = current.Provider;
             }
 
-            var overviewQuotas = ProviderQuotaSummary.OverviewQuotas(current);
-            DetailStatus.Text = WorkspaceGaugeTile.GetStatus(current, overviewQuotas);
-            DetailStatus.TextColor = AppPalette.Get(
-                !current.HasError && (current.RequiresSubscription || QuotaPolicy.IsAccountExhausted(current, overviewQuotas))
-                    ? "Danger" : "Warning");
+            UpdateDetailStatus(current, now);
         }
         else
         {
@@ -291,7 +306,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         bool animatingName = _scrambledName != null;
         if (!animatingName) DetailName.Text = name;
         EditAlias.Text = name;
-        UpdateDetailSubscription(account, DateTimeOffset.Now);
+        UpdateDetailSubscription(account, now);
         DetailEmail.Text = _viewModel.IsAnonymous ? null : account?.Email;
         DetailEmail.IsVisible = !string.IsNullOrWhiteSpace(DetailEmail.Text);
         DetailCreditsValue.Text = account?.CreditsDisplay;
@@ -318,7 +333,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         DetailName.IsVisible = animatingName || !EditAlias.IsVisible;
         CopyApiCredential.IsVisible = account is { CanCopyKey: true, Descriptor.CanCopyKey: true };
         RefreshSelectedAccount.IsVisible = account?.CanRefresh == true;
-        SetDetailRefreshEnabled(account is { IsRefreshing: false, CanRefresh: true });
+        SetDetailRefreshEnabled(CanRefreshAccount(account));
         DeleteSelectedAccount.IsEnabled = account is { HasCredentialConflict: false };
         if (account is null)
         {
@@ -344,6 +359,27 @@ public partial class WorkspaceHomeView : MainPageTabView
             return;
         }
 
+        RenderDetailQuotas(account, now);
+    }
+
+    private void UpdateDetailStatus(ProviderAccount account, DateTimeOffset now)
+    {
+        var quotas = ProviderQuotaSummary.OverviewQuotas(account);
+        DetailStatus.Text = WorkspaceGaugeTile.GetStatus(account, quotas, now);
+        DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
+        if (!DetailStatus.IsVisible) return;
+        var current = quotas.Where(q => !QuotaDisplay.IsResetDue(q, now)).ToArray();
+        DetailStatus.TextColor = AppPalette.Get(
+            !account.HasError && (account.RequiresSubscription || QuotaPolicy.IsAccountExhausted(account, current))
+                ? "Danger" : "Warning");
+    }
+
+    private DateTimeOffset _nextDetailReset = DateTimeOffset.MaxValue;
+
+    private void RenderDetailQuotas(ProviderAccount account, DateTimeOffset now)
+    {
+        var quotas = account.Quotas;
+        _nextDetailReset = ProviderQuotaSummary.NextReset(quotas, now) ?? DateTimeOffset.MaxValue;
         if (account.Provider == AiProvider.Antigravity)
         {
             _detailPlatform.RenderAntigravity(account);
@@ -355,13 +391,14 @@ public partial class WorkspaceHomeView : MainPageTabView
         {
             var quota = quotas[i];
             string scope = QuotaDisplay.ScopeLabel(quota);
-            string label = QuotaDisplay.RemainingLabel(quota);
-            var accent = WorkspaceGaugeTile.QuotaInk(quota, i);
-            UpdateDetailMetric(i, scope, label, quota, accent);
+            bool due = QuotaDisplay.IsResetDue(quota, now);
+            string label = due ? "—" : QuotaDisplay.RemainingLabel(quota, now);
+            var accent = due ? AppPalette.Get("TextMuted") : WorkspaceGaugeTile.QuotaInk(quota, i);
+            UpdateDetailMetric(i, scope, label, quota, accent, due);
         }
 
         SetDetailContent(visibleQuotas, "workspace.no_snapshot");
-        RefreshDetailResetCues(DateTimeOffset.Now);
+        RefreshDetailResetCues(now);
     }
 
     private void OnDetailPanelSizeChanged(object? sender, EventArgs e)
@@ -470,7 +507,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         return row;
     }
 
-    private void UpdateDetailMetric(int index, string scope, string value, ProviderQuota? quota, Color accent)
+    private void UpdateDetailMetric(int index, string scope, string value, ProviderQuota? quota, Color accent, bool due = false)
     {
         var metric = _detailMetrics[index];
         metric.Quota = quota;
@@ -484,10 +521,10 @@ public partial class WorkspaceHomeView : MainPageTabView
         metric.Value.TextColor = accent;
         var culture = CultureInfo.GetCultureInfo(LocalizationManager.ActiveLanguage);
         var local = quota?.ResetsAt?.ToLocalTime();
-        metric.ResetTime.Text = local?.ToString("t", culture);
-        metric.ResetDate.Text = local is { } date ? LocalizationManager.Format("workspace.reset_at", date.ToString("d", culture)) : null;
+        metric.ResetTime.Text = due ? LocalizationManager.Text("workspace.reset_due_mac") : local?.ToString("t", culture);
+        metric.ResetDate.Text = due ? " " : local is { } date ? LocalizationManager.Format("workspace.reset_at", date.ToString("d", culture)) : null;
         metric.ResetDate.TextColor = AppPalette.Get("TextSecondary");
-        metric.ResetTime.IsVisible = metric.ResetDate.IsVisible = local.HasValue;
+        metric.ResetTime.IsVisible = metric.ResetDate.IsVisible = due || local.HasValue;
     }
 
     private void ResumeTimers()
@@ -512,10 +549,13 @@ public partial class WorkspaceHomeView : MainPageTabView
             if (SelectedAccount() is { } account)
             {
                 UpdateDetailSubscription(account, now);
-                DetailStatus.Text = WorkspaceGaugeTile.GetStatus(account, ProviderQuotaSummary.OverviewQuotas(account), now);
-                DetailStatus.IsVisible = !string.IsNullOrEmpty(DetailStatus.Text);
+                UpdateDetailStatus(account, now);
+                // Refresh only the quota area on rollover, preserving alias edits and focus.
+                if (now >= _nextDetailReset && !account.HasError && account.ApiMetrics is null)
+                    RenderDetailQuotas(account, now);
+                else
+                    RefreshDetailResetCues(now);
             }
-            RefreshDetailResetCues(now);
         }
     }
 
@@ -669,10 +709,21 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (SelectedAccount() is not { } account || BindingContext is not MainPage page)
             return;
 
-        await page.RefreshWorkspaceAccountAsync(account.Provider, account.Id);
+        await page.RefreshWorkspaceAccountAsync(account.Provider, account.Id, RefreshSource.Detail);
     }
 
-    private void OpenCardMenu((AiProvider Provider, string Id) key, Point? position)
+    private void OnCardSecondaryTap((AiProvider Provider, string Id) key, TappedEventArgs e)
+    {
+        if (e.GetPosition(WorkspaceViewport) is not { } point) return;
+        if (_cardMenuAccount == key)
+        {
+            OnCardMenuBackdropSecondaryTapped(this, e);
+            return;
+        }
+        OpenCardMenu(key, point, deferReveal: _secondaryPressMs.HasValue);
+    }
+
+    private void OpenCardMenu((AiProvider Provider, string Id) key, Point? position, bool deferReveal = false)
     {
         var account = _viewModel.Find(key.Provider, key.Id);
         if (account is null || account.HasCredentialConflict || position is not { } point)
@@ -680,9 +731,47 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         (BindingContext as MainPage)?.DismissAccountMenu(restoreFocus: false);
         DismissViewOptions(restoreFocus: false);
+        _menuRevealTimer?.Stop();
         _cardMenuAccount = key;
+        _refreshGesture = default;
+        if (CanRefreshAccount(account))
+        {
+            _refreshGesture.Click(key, point.X, point.Y, SecondaryPressTime);
+            // Keep the original hit target through a fast burst on Windows. The first
+            // menu layout and focus change can otherwise swallow a queued right tap.
+            if (deferReveal)
+            {
+                _menuAnchor = point;
+                if (_menuRevealTimer == null)
+                {
+                    _menuRevealTimer = Dispatcher.CreateTimer();
+                    _menuRevealTimer.Interval = TimeSpan.FromMilliseconds(145);
+                    _menuRevealTimer.IsRepeating = false;
+                    _menuRevealTimer.Tick += (_, _) => UiCallback.Run(UiOperation.Workspace, RevealPendingMenu);
+                }
+                _menuRevealTimer.Start();
+                return;
+            }
+        }
+        RevealCardMenu(account, point);
+    }
+
+    private void RevealPendingMenu()
+    {
+        if (_cardMenuAccount is not { } key) return;
+        if (!IsLoaded || !_tiles.TryGetValue(key, out var tile) || tile.Row is not { } row ||
+            Key(row.Account) != key || _viewModel.Find(key.Provider, key.Id) is not { HasCredentialConflict: false } account)
+        {
+            DismissCardMenu(restoreFocus: false);
+            return;
+        }
+        RevealCardMenu(account, _menuAnchor);
+    }
+
+    private void RevealCardMenu(ProviderAccount account, Point point)
+    {
         CardMenuRefresh.IsVisible = CardMenuDivider.IsVisible = account.CanRefresh;
-        CardMenuRefresh.IsEnabled = account.CanRefresh && !account.IsRefreshing;
+        CardMenuRefresh.IsEnabled = CanRefreshAccount(account);
         UpdateCardMenuActions(account);
         CardMenu.HeightRequest = (account.CanRefresh ? 77 : 39) +
             (CardMenuTerminal.IsVisible ? CardMenuTerminal.HeightRequest + CardMenuTerminal.Margin.VerticalThickness : 0) +
@@ -690,7 +779,11 @@ public partial class WorkspaceHomeView : MainPageTabView
         Grid.SetRowSpan(CardMenuDelete, account.CanRefresh ? 1 : 3);
         Grid.SetRow(CardMenuDelete, account.CanRefresh ? 2 : 0);
         const double inset = 4;
-        var x = Math.Clamp(point.X, inset, Math.Max(inset, WorkspaceViewport.Width - CardMenu.WidthRequest - inset));
+        // Leave the click point clear of the popup, including near the right edge.
+        const double gap = CardRefreshGesture.Tolerance + 4;
+        var x = point.X + gap + CardMenu.WidthRequest + inset <= WorkspaceViewport.Width
+            ? point.X + gap : point.X - gap - CardMenu.WidthRequest;
+        x = Math.Clamp(x, inset, Math.Max(inset, WorkspaceViewport.Width - CardMenu.WidthRequest - inset));
         var y = point.Y + CardMenu.HeightRequest + inset > WorkspaceViewport.Height
             ? point.Y - CardMenu.HeightRequest : point.Y;
         y = Math.Clamp(y, inset, Math.Max(inset, WorkspaceViewport.Height - CardMenu.HeightRequest - inset));
@@ -705,25 +798,55 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void OnCardMenuBackdropTapped(object? sender, TappedEventArgs e) => DismissCardMenu();
 
+    private async void OnCardMenuBackdropSecondaryTapped(object? sender, TappedEventArgs e)
+    {
+        if (_cardMenuAccount is not { } key) return;
+        if (_tiles.TryGetValue(key, out var tile) && tile.Row is { } row && Key(row.Account) == key &&
+            e.GetPosition(tile) is { } local && local.X >= 0 && local.X < tile.Width &&
+            local.Y >= 0 && local.Y < tile.Height && e.GetPosition(WorkspaceViewport) is { } point &&
+            CanRefreshAccount(_viewModel.Find(key.Provider, key.Id)))
+        {
+            switch (_refreshGesture.Click(key, point.X, point.Y, SecondaryPressTime))
+            {
+                case CardRefreshGesture.Result.Continued:
+                    if (_menuRevealTimer?.IsRunning == true)
+                    {
+                        _menuRevealTimer.Stop();
+                        _menuRevealTimer.Start();
+                    }
+                    return;
+                case CardRefreshGesture.Result.Refresh:
+                    await RefreshMenuAccountAsync(RefreshSource.TripleClick);
+                    return;
+            }
+        }
+        DismissCardMenu(restoreFocus: false);
+    }
+
     internal bool DismissCardMenu(bool restoreFocus = true)
     {
         if (_cardMenuAccount is not { } key)
             return false;
 
         _cardMenuAccount = null;
-        _ = CardMenu.DismissAsync(CardMenuOverlay);
+        _refreshGesture = default;
+        _menuRevealTimer?.Stop();
+        if (CardMenuOverlay.IsVisible) _ = CardMenu.DismissAsync(CardMenuOverlay);
         if (restoreFocus && _tiles.TryGetValue(key, out var tile))
             tile.FocusTile();
         return true;
     }
 
-    private async void OnCardMenuRefreshClicked(object? sender, EventArgs e)
+    private async void OnCardMenuRefreshClicked(object? sender, EventArgs e) =>
+        await RefreshMenuAccountAsync(RefreshSource.CardMenu);
+
+    private async Task RefreshMenuAccountAsync(RefreshSource source)
     {
         if (_cardMenuAccount is not { } key || BindingContext is not MainPage page)
             return;
 
         DismissCardMenu();
-        await page.RefreshWorkspaceAccountAsync(key.Provider, key.Id);
+        await page.RefreshWorkspaceAccountAsync(key.Provider, key.Id, source);
     }
 
     private async void OnCardMenuDeleteClicked(object? sender, EventArgs e)
@@ -892,13 +1015,17 @@ public partial class WorkspaceHomeView : MainPageTabView
 #if MAC_PERSONAL || WINDOWS_PROJECTS
     private void SetTerminalLabel(AgentLaunchButton button, ProviderAccount account, bool reveal = false)
     {
-        var provider = account.Provider;
+        var provider = account.Descriptor.Group;
         var agy = provider == AiProvider.Antigravity;
         button.Text = LocalizationManager.Text(agy ? "workspace.launch_agy" : "workspace.launch_codex");
         button.Present(provider, reveal);
-        SemanticProperties.SetDescription(button, LocalizationManager.Text(agy ? "workspace.agy_terminal" : "workspace.codex_terminal"));
-        ToolTipProperties.SetText(button, LocalizationManager.Text(_detailPlatform.TerminalHint(account)));
+        var hint = LocalizationManager.Text(_detailPlatform.TerminalHint(account));
+        SemanticProperties.SetDescription(button, account.Provider is AiProvider.GeminiApi or AiProvider.OpenAiApi ? hint :
+            LocalizationManager.Text(agy ? "workspace.agy_terminal" : "workspace.codex_terminal"));
+        ToolTipProperties.SetText(button, hint);
     }
+
+    internal bool CanOpenSelectedTerminal => OpenAgentTerminal.IsVisible && OpenAgentTerminal.IsEnabled;
 
     internal (AiProvider Provider, string Id)? SelectedTerminal =>
         _selected == _presentedAccount && DetailOpen && !_editingAlias &&
@@ -907,8 +1034,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     internal async Task OpenSelectedTerminalAsync()
     {
-        if (!OpenAgentTerminal.IsVisible || !OpenAgentTerminal.IsEnabled ||
-            SelectedTerminal is not { } key || BindingContext is not MainPage page) return;
+        if (!CanOpenSelectedTerminal || SelectedTerminal is not { } key || BindingContext is not MainPage page) return;
 
         OpenAgentTerminal.IsEnabled = false;
         try { await page.ChooseProjectAsync(this, key); }

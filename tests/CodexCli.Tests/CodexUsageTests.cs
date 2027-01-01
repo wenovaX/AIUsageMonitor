@@ -13,13 +13,19 @@ internal static class CodexUsageTests
 
     public static async Task RunAsync(CodexCliService cli, Guid profile, string email)
     {
+        CodexCreditTests.Run();
         var tokens = new TokenStorageService();
         var store = new CodexAccountManagerService(tokens);
         var handler = new Responses();
         using var client = new HttpClient(handler);
         var service = new CodexUsageService(cli, new(client), new(client), tokens, store, new(tokens));
-        var row = new CodexAccount { email = email, CliProfileId = profile };
-        store.Accounts.Add(row);
+        var row = new CodexAccount { email = email };
+        await store.SaveCliLoginAsync(row, profile, "plus");
+        var end = row.SubscriptionUntil;
+        Check(end > DateTimeOffset.UtcNow, "New CLI login waited for a usage refresh to show its subscription");
+        await store.SaveCliLoginAsync(row, profile, "pro");
+        Check(row.SubscriptionUntil == null, "Mismatched login kept a previous subscription");
+        await store.SaveCliLoginAsync(row, profile, "plus");
         await service.RefreshAsync(row, default, false);
         Check(row is { primaryUsedPercent: 27, secondaryUsedPercent: 55, PrimaryWindowSeconds: 18000,
             SecondaryWindowSeconds: 604800, last_updated: not null, SubscriptionUntil: not null },
@@ -28,9 +34,11 @@ internal static class CodexUsageTests
         var reopened = new CodexAccountManagerService(tokens);
         await reopened.LoadAccountsAsync();
         var reloaded = reopened.Accounts.Single();
-        Check(reloaded.CliProfileId == profile && reloaded.last_updated == row.last_updated &&
+        Check(reloaded.CliProfileId == profile && reloaded.SubscriptionUntil == end && reloaded.last_updated == row.last_updated &&
             reloaded.PrimaryRemainingPercent == 73 && reloaded.secondaryUsedPercent == 55,
             "CLI profile or quotas lost on reload");
+        Check(!JsonFileUtility.Serialize(store.Accounts.ToList()).Contains("SubscriptionUntil", StringComparison.OrdinalIgnoreCase),
+            "Token hint was copied into account storage or the export");
         var unauthorized = new HttpRequestException(null, null, HttpStatusCode.Unauthorized);
         Check(!await service.RecoverAsync(row, unauthorized, default) && handler.Calls == 0, "CLI attempted legacy auth");
         var updated = row.last_updated;
@@ -40,6 +48,10 @@ internal static class CodexUsageTests
         row.email = email;
         Check(row.last_updated == updated, "Wrong identity published a reading");
         Console.WriteLine("PASS Codex service CLI read, identity check, save and reload");
+#if WINDOWS_PROJECTS
+        await ActiveTerminalAsync(cli, tokens, store, row, profile);
+        await WorkspaceRelinkAsync(cli, tokens, email);
+#endif
 
         var shortWindow = new WindowSnapshot { LimitWindowSeconds = 18000, UsedPercent = 22 };
         var weekly = new WindowSnapshot { LimitWindowSeconds = 604800, UsedPercent = 75 };
@@ -207,6 +219,197 @@ internal static class CodexUsageTests
             "Canceled credential commit lost the original login or expiry");
         Console.WriteLine("PASS Codex legacy recovery isolation and late ownership conflict");
     }
+
+#if WINDOWS_PROJECTS
+    private static async Task WorkspaceRelinkAsync(CodexCliService cli, TokenStorageService vault, string email)
+    {
+        const string legacy = "legacy-workspace";
+        var live = Guid.NewGuid();
+        var candidate = Guid.NewGuid();
+        var home = Directory.CreateDirectory(LocalAppData.ProfileDirectory(live)).FullName;
+        var staging = Directory.CreateDirectory(LocalAppData.ProfileDirectory(candidate)).FullName;
+        var path = Path.Combine(home, "auth.json");
+        var stagedPath = Path.Combine(staging, "auth.json");
+        var history = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName, "keep");
+        var rows = AppDataPaths.GetDataFilePath(CodexAccountManagerService.FileName);
+        var previous = File.ReadAllBytes(rows);
+
+        string Login(string workspace)
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
+            {
+                ["email"] = email,
+                ["https://api.openai.com/auth"] = new { chatgpt_account_id = workspace, chatgpt_plan_type = "free" }
+            });
+            var jwt = $"header.{System.Buffers.Text.Base64Url.EncodeToString(payload)}.signature";
+            return JsonSerializer.Serialize(new
+            {
+                tokens = new { account_id = workspace, id_token = jwt, access_token = "temporary-access" }
+            });
+        }
+        using var http = new HttpClient(new ActiveUsageHandler());
+        async Task VerifyAsync(CodexAccountManagerService owner, bool accepted)
+        {
+            var service = new CodexUsageService(cli, new(http), new(http), vault, owner, new(vault));
+            var account = owner.Accounts.Single();
+            using var held = WindowsCliTerminal.Reserve(home);
+            try
+            {
+                await service.RefreshAsync(account, default, false);
+                Check(accepted && account.secondaryUsedPercent == 87, "Different CLI workspace accepted");
+            }
+            catch (TerminalBusyException)
+            {
+                Check(!accepted, "Legacy vault key blocked the newly verified CLI workspace");
+            }
+            Check(account.CliProfileId == live && account.account_id == legacy && File.ReadAllText(history) == "keep",
+                "Binding changed the legacy key, profile or history");
+        }
+
+        try
+        {
+            File.WriteAllText(history, "keep");
+            File.WriteAllText(path, Login(legacy));
+            File.WriteAllText(stagedPath, Login("one"));
+            var store = new CodexAccountManagerService(vault);
+            var account = new CodexAccount { email = email, account_id = legacy };
+            await store.SaveCliLoginAsync(account, live, "free");
+            Task SwapAsync() => TerminalProtection.ReauthenticateAsync(live, candidate,
+                () => store.SaveCliLoginAsync(account, live, "free"));
+            await SwapAsync();
+            await VerifyAsync(store, true);
+            var stored = File.ReadAllText(rows);
+            Check(!stored.Contains("\"one\"") && !stored.Contains("temporary-access"),
+                "Active workspace or credential leaked into account storage");
+
+            var reopened = new CodexAccountManagerService(vault);
+            await reopened.LoadAccountsAsync();
+            await VerifyAsync(reopened, true);
+            File.WriteAllText(path, Login("different"));
+            await VerifyAsync(reopened, false);
+            File.WriteAllText(path, Login("one"));
+
+            // The write fails after the new login has been swapped into the same home.
+            using (File.OpenHandle(rows, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                try { await SwapAsync(); throw new Exception("Locked workspace write succeeded"); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            Check(File.ReadAllText(rows) == stored && File.ReadAllText(path) == Login("one") &&
+                  File.ReadAllText(stagedPath) == Login(legacy), "Failed re-link damaged credentials");
+            await VerifyAsync(store, true);
+            Console.WriteLine("PASS active Codex workspace re-link, free plan, legacy key, restart and rollback");
+        }
+        finally
+        {
+            File.WriteAllBytes(rows, previous);
+            LocalAppData.DeleteProfile(live);
+            LocalAppData.DeleteProfile(candidate);
+        }
+    }
+
+    private sealed class ActiveUsageHandler : HttpMessageHandler
+    {
+        internal int Reads;
+        internal HttpStatusCode Status = HttpStatusCode.OK;
+        internal string Result = Good;
+        internal Action? BeforeResponse;
+        internal const string Good = """
+            {"account_id":"one","plan_type":"plus","rate_limit":{
+              "primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1900000000},
+              "secondary_window":{"used_percent":87,"limit_window_seconds":604800,"reset_at":1900604800}
+            },"credits":{"has_credits":true,"balance":"12"}}
+            """;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Check(request.Method == HttpMethod.Get && request.RequestUri?.AbsoluteUri ==
+                "https://chatgpt.com/backend-api/wham/usage" && request.Content == null &&
+                request.Headers.Authorization?.ToString() == "Bearer temporary-access" &&
+                request.Headers.GetValues("ChatGPT-Account-Id").Single() == "one",
+                "Active terminal used a different credential, route or workspace");
+            Reads++;
+            BeforeResponse?.Invoke();
+            return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Result) });
+        }
+    }
+
+    private static async Task ActiveTerminalAsync(CodexCliService cli, TokenStorageService vault,
+        CodexAccountManagerService store, CodexAccount row, Guid profile)
+    {
+        var handler = new ActiveUsageHandler();
+        using var http = new HttpClient(handler);
+        var service = new CodexUsageService(cli, new(http), new(http), vault, store, new(vault));
+        var home = LocalAppData.ProfileDirectory(profile);
+        var path = Path.Combine(home, "auth.json");
+        var starts = Path.Combine(home, "starts");
+        int before = File.ReadAllLines(starts).Length;
+        var original = File.ReadAllText(path);
+        var until = row.SubscriptionUntil;
+        var email = row.email;
+        var fixture = original.Replace("\"tokens\":{",
+            "\"tokens\":{\"access_token\":\"temporary-access\",\"refresh_token\":\"terminal-only\",");
+        try
+        {
+            File.WriteAllText(path, fixture);
+            using var held = WindowsCliTerminal.Reserve(home);
+            await service.RefreshAsync(row, default, false);
+            Check(handler.Reads == 1 && row.primaryUsedPercent == 0 && row.secondaryUsedPercent == 87 &&
+                row.credits == 12 && until == row.SubscriptionUntil && row.account_id.Length == 0 &&
+                row.access_token.Length == 0 && row.refresh_token.Length == 0, "Invalid active read");
+            var stamp = row.last_updated;
+            async Task Deferred(int reads)
+            {
+                var previous = handler.Reads;
+                try { await service.RefreshAsync(row, default, false); throw new Exception("Unsafe active read"); }
+                catch (TerminalBusyException) { }
+                Check(handler.Reads == previous + reads && row.last_updated == stamp &&
+                    row.secondaryUsedPercent == 87 && row.SubscriptionUntil == until, "Active read lost cached quotas");
+            }
+            handler.Status = HttpStatusCode.Unauthorized;
+            await Deferred(1);
+            handler.Status = HttpStatusCode.Forbidden;
+            await Deferred(1);
+            handler.Status = HttpStatusCode.OK;
+            foreach (var response in new[] { "null", "{}", "{",
+                ActiveUsageHandler.Good.Replace("\"one\"", "\"one\",\"email\":\"other-member@example.invalid\""),
+                ActiveUsageHandler.Good.Replace("one", "other"), ActiveUsageHandler.Good.Replace("\"used_percent\":0,", "") })
+            {
+                handler.Result = response;
+                await Deferred(1);
+            }
+            handler.Result = ActiveUsageHandler.Good;
+            row.email = "another@example.invalid";
+            await Deferred(0);
+            row.email = email;
+            row.account_id = "other";
+            await Deferred(0);
+            row.account_id = "";
+            Check(File.ReadAllText(path) == fixture, "Active read changed login data");
+            handler.BeforeResponse = () => File.WriteAllText(path, fixture.Replace("temporary-access", "rotated"));
+            await Deferred(1);
+            Check(File.ReadAllText(path).Contains("rotated"), "Terminal credential rotation was reverted");
+            handler.BeforeResponse = null;
+            foreach (var bad in new[] { "{", original, fixture.Replace("one", "other"), new string('x', 262145) })
+            {
+                File.WriteAllText(path, bad);
+                await Deferred(0);
+            }
+            Check(File.ReadAllLines(starts).Length == before && TerminalSessions.IsBusy(profile) &&
+                !JsonFileUtility.Serialize(store.Accounts.ToList()).Contains("temporary-access"),
+                "Another CLI started or credential escaped the read");
+        }
+        finally
+        {
+            File.WriteAllText(path, original);
+            row.email = email;
+            row.account_id = "";
+        }
+        await service.RefreshAsync(row, default, false);
+        Check(row.primaryUsedPercent == 27 && row.secondaryUsedPercent == 55 &&
+            File.ReadAllLines(starts).Length == before + 1, "Normal CLI refresh missing after exit");
+        Console.WriteLine("PASS active Codex read only, identity change, partial data, 401/403 and normal read after exit");
+    }
+#endif
 
     private sealed class Responses : HttpMessageHandler
     {

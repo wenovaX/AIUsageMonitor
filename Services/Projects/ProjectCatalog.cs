@@ -19,6 +19,10 @@ internal readonly record struct ProjectOwner(
 {
     internal static ProjectOwner? ForAccount(AiProvider provider, string? id)
     {
+#if WINDOWS_PROJECTS
+        if (provider is AiProvider.GeminiApi or AiProvider.OpenAiApi && Guid.TryParseExact(id, "N", out var project) && project != Guid.Empty)
+            return new(provider, project);
+#endif
         if (provider is not (AiProvider.Codex or AiProvider.Antigravity) || string.IsNullOrWhiteSpace(id))
             return null;
         if (Guid.TryParse(id, out var guid))
@@ -242,8 +246,9 @@ internal sealed class ProjectCatalog
 
     private static void CheckOwner(ProjectOwner owner)
     {
-        if (owner.AccountId == Guid.Empty || ProviderRegistry.BuiltIn(owner.Provider)?.Connection
-            is not (ProviderConnection.CodexCli or ProviderConnection.Antigravity))
+        if (owner.AccountId == Guid.Empty ||
+            (owner.Provider is not (AiProvider.GeminiApi or AiProvider.OpenAiApi) && ProviderRegistry.BuiltIn(owner.Provider)?.Connection
+                is not (ProviderConnection.CodexCli or ProviderConnection.Antigravity)))
             throw new InvalidDataException("Invalid project owner.");
     }
 

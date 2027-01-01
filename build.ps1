@@ -27,7 +27,7 @@ function Publish-DevicePair([string]$Stage, [string]$Destination) {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $installed = @()
     try {
-        foreach ($name in @('AIUsageMonitor.exe', 'AIUsageMonitor.zip')) {
+        foreach ($name in @('AIDeck.exe', 'AIDeck.zip')) {
             $source = Join-Path $Stage $name
             $targetPath = Join-Path $Destination $name
             $backup = Join-Path $jobTemp "$name.previous"
@@ -70,15 +70,15 @@ try {
             # WinUI appends its XBF path directly to OutputPath.
             dotnet build @common -c Debug -p:BuildLane=development "-p:OutputPath=$output/"
             if ($LASTEXITCODE -ne 0) { throw 'Development build failed.' }
-            Write-Output (Join-Path $output 'AIUsageMonitor.exe')
+            Write-Output (Join-Path $output 'AIDeck.exe')
         }
         'Device' {
             $output = Join-Path $jobTemp 'publish'
             dotnet publish @common -c Release --self-contained true -p:BuildLane=device -p:DocumentationPreview=false -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:PublishReadyToRun=false -p:DebugType=None -p:DebugSymbols=false -o $output
             if ($LASTEXITCODE -ne 0) { throw 'Device build failed.' }
-            $exe = Join-Path $output 'AIUsageMonitor.exe'
+            $exe = Join-Path $output 'AIDeck.exe'
             & (Join-Path $root 'verify-bundle.ps1') -Exe $exe
-            Compress-Archive -LiteralPath $exe -DestinationPath (Join-Path $output 'AIUsageMonitor.zip')
+            Compress-Archive -LiteralPath $exe -DestinationPath (Join-Path $output 'AIDeck.zip')
             Publish-DevicePair $output (Join-Path $buildRoot 'device')
         }
         'Store' {
@@ -93,7 +93,7 @@ try {
             $output = Join-Path $buildRoot 'temp/preview'
             dotnet publish @common -c Release --self-contained true -p:BuildLane=preview -p:DocumentationPreview=true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $output
             if ($LASTEXITCODE -ne 0) { throw 'Preview build failed.' }
-            Write-Output (Join-Path $output 'AIUsageMonitor.exe')
+            Write-Output (Join-Path $output 'AIDeck.exe')
         }
     }
 }

@@ -108,7 +108,7 @@ internal static class ObservedProviderTests
             Render();
             var card = model.VisibleRows("Offline sample", now).Single();
             Check(model.ProviderFilter == Local && card.Account.Id == id && card.Account.Tier == ProviderPlanTier.Unknown &&
-                !card.Account.CanRefresh && card.Quotas.Select(q => QuotaDisplay.RemainingLabel(q)).SequenceEqual(["68%", "20%"]),
+                !card.Account.CanRefresh && card.Quotas.Select(q => QuotaDisplay.RemainingLabel(q, now)).SequenceEqual(["68%", "20%"]),
                 "Card, saved filter or plan mismatch");
             List<string> lines = [];
             QuotaDisplay.AppendMenuAccount(lines, card.Account, card.Name, null, now);

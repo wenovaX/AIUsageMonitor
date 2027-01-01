@@ -98,9 +98,6 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             return new(connected);
         }, "errors.codex_cli_login_failed");
 
-    internal int ProjectNumber(IRefreshableAccount account) =>
-        projects.Accounts.IndexOf((ApiProjectAccount)account) + 1;
-
     internal string Export(AiProvider provider) => files.Export(provider);
 
     internal Task<AccountResult?> ImportAsync(Request request, AiProvider provider, string path) =>
@@ -134,6 +131,18 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             {
                 await request.ExclusiveAsync(new(provider, id), account, async () =>
                 {
+#if WINDOWS_PROJECTS
+                    if (account is ApiProjectAccount api && api.TerminalOwner is { } owner)
+                    {
+                        await Cleanup(removeAlias).RemoveAsync(new(owner.Provider, id), async () =>
+                        {
+                            request.Check(owner.Provider, api);
+                            await projects.CommitAsync(api, null);
+                            committed = true;
+                        });
+                        return;
+                    }
+#endif
                     if (account is ObservedAccount || account is ApiProjectAccount)
                     {
                         if (account is ObservedAccount observed) await request.RemoveObservedAsync(observed);
@@ -162,24 +171,39 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
         }, account is ApiProjectAccount ? "api_projects.save_error" : "account.remove.save_failed");
 
     internal Task<AccountResult?> ConnectProjectAsync(Request request, AiProvider provider, string projectId,
-        string credential) => request.RunAsync(async () =>
+        string credential, bool openAiKey = false) => request.RunAsync(async () =>
     {
         bool openAi = provider == AiProvider.OpenAiApi;
-        if (provider is not (AiProvider.OpenAiApi or AiProvider.GeminiApi) ||
-            (openAi && !System.Text.RegularExpressions.Regex.IsMatch(projectId, @"^proj_[A-Za-z0-9_-]+$")) ||
-            string.IsNullOrWhiteSpace(credential) || credential.Any(char.IsWhiteSpace))
-            throw new FormatException();
+        bool valid = provider switch
+        {
+            AiProvider.OpenAiApi when openAiKey => projectId == "" && ApiProjectAccount.IsRegularOpenAiKey(credential),
+            AiProvider.OpenAiApi => ApiProjectUsageService.IsValidOpenAiProjectId(projectId) &&
+                ApiProjectAccount.IsAdminKey(credential),
+            AiProvider.GeminiApi => !openAiKey && projectId == "" && ApiProjectAccount.IsGeminiKey(credential),
+            _ => false
+        };
+        if (!valid) return new(ErrorKey: "api_projects.key_mismatch");
 
-        string? fingerprint = openAi ? null : ApiProjectUsageService.FingerprintGeminiKey(credential);
+        string? geminiFingerprint = openAi ? null : ApiProjectUsageService.FingerprintGeminiKey(credential);
+        string? openAiFingerprint = openAiKey ? ApiProjectUsageService.FingerprintOpenAiKey(credential) : null;
         string encrypted = await ApiProjectUsageService.ProtectCredentialAsync(credential);
         var existing = projects.Accounts.FirstOrDefault(a => a.Provider == provider &&
-            a.ProjectId == projectId && a.GeminiKeyFingerprint == fingerprint);
+            a.ProjectId == projectId && a.GeminiKeyFingerprint == geminiFingerprint &&
+            a.OpenAiKeyFingerprint == openAiFingerprint);
         var account = existing ?? new ApiProjectAccount
         {
-            Provider = provider, ProjectId = projectId, GeminiKeyFingerprint = fingerprint
+            Provider = provider, ProjectId = projectId, GeminiKeyFingerprint = geminiFingerprint,
+            OpenAiKeyFingerprint = openAiFingerprint
         };
-        await request.ExclusiveAsync(new(provider, account.id), existing,
-            () => projects.CommitAsync(account, encrypted));
+        await request.ExclusiveAsync(new(provider, account.id), existing, async () =>
+        {
+            // Replacing an Admin key changes an existing project. Prove access
+            // before committing so a typo cannot strand a working connection.
+            if (existing != null && openAi && !openAiKey)
+                await ApiProjectUsageService.VerifyAdminAsync(projectId, credential, request.Token);
+            request.Token.ThrowIfCancellationRequested();
+            await projects.CommitAsync(account, encrypted);
+        });
         return new(account);
     }, "api_projects.connect_error");
 

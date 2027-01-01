@@ -1,6 +1,7 @@
 using AIUsageMonitor.Services;
 using System.Text;
 using System.Text.RegularExpressions;
+using AIUsageMonitor.PlatformImplementations;
 
 static void Check(bool value, string message)
 {
@@ -16,6 +17,17 @@ static double Luminance(string hex)
     }
     return .2126 * Channel(1) + .7152 * Channel(3) + .0722 * Channel(5);
 }
+
+foreach (var scale in new[] { 1d, 1.25, 1.5, 2 })
+{
+    var fit = WindowPlacement.Fit(30, 100, (int)(1130 * scale), (int)(900 * scale), 0, 0, 1280, 752, scale);
+    Check(fit.Y == 0 && fit.Height == 752 && fit.X >= 0 && fit.X + fit.Width <= 1280, "Taskbar overlap");
+    Check(fit.MinHeight * scale <= fit.Height && fit.MinWidth * scale <= fit.Width, "Impossible DPI minimum");
+}
+Check(WindowPlacement.Fit(-1000, -120, 990, 710, -1920, 40, 1920, 1040, 1)
+    == new WindowPlacement(-1000, 40, 990, 710, 850, 700), "Secondary display origin");
+Check(WindowPlacement.Fit(120, 90, 1130, 900, 0, 0, 1920, 1040, 1)
+    == new WindowPlacement(120, 90, 1130, 900, 850, 700), "Valid restored size changed");
 
 var root = new DirectoryInfo(AppContext.BaseDirectory);
 while (root != null && !File.Exists(Path.Combine(root.FullName, "AIUsageMonitor.csproj"))) root = root.Parent;

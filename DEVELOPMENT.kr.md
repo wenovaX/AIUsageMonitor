@@ -1,11 +1,14 @@
-# 개발 가이드
+# AI Deck 개발 가이드
 
 [English](DEVELOPMENT.md) · [사용자 README](README.kr.md)
 
 ## 구조
 
-AIUsageMonitor v1.5.0은 .NET 10과 .NET MAUI를 사용합니다.<br>
+AI Deck은 .NET 10과 .NET MAUI를 사용합니다.<br>
 Windows는 WinUI 3로 빌드합니다. macOS 빌드와 데이터 이전은 [Mac Catalyst 가이드](MAC_PORT.kr.md)를 참고하세요.
+
+`AIUsageMonitor.csproj`, 루트 네임스페이스, 앱 ID, 인증 키와 데이터 경로는 유지합니다.<br>
+기존 사용자는 [업데이트 안내](USAGE_GUIDE.md#aiusagemonitor에서-업데이트하기)를 따라 로그인 정보를 유지할 수 있습니다.
 
 | 영역 | 주요 파일 |
 | --- | --- |
@@ -123,7 +126,8 @@ userdata/data/
 | 미리보기 | `./build.ps1 -Target Preview` | `build/temp/preview/` |
 
 Device 빌드는 ZIP을 만들기 전에 `verify-bundle.ps1`로 EXE 내부를 확인합니다.<br>
-`build/device/AIUsageMonitor.exe`와 `AIUsageMonitor.zip`을 교체합니다.<br>
+Windows는 `AIDeck.exe`와 내부 `AIDeck.pri` 이름이 일치해야 실행됩니다. 빌드한 EXE 이름은 바꾸지 마세요.<br>
+`build/device/AIDeck.exe`와 `build/device/AIDeck.zip`을 교체합니다.<br>
 ZIP에는 EXE 하나만 들어갑니다. 이전 버전이 필요하면 빌드 전에 따로 보관하세요.
 
 `./run-build.ps1 -Target Device`로 실행하면 압축 해제 파일을 `build/temp/runtime/`에 둡니다.<br>

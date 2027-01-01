@@ -31,10 +31,10 @@ internal static class ProviderAccountCatalog
         string requests = snapshot?.Requests?.ToString("N0", culture) ?? "—";
         string cost = snapshot?.Cost is { } total ? $"{total.ToString("N2", culture)} {snapshot.Currency}" : "—";
         string updated = account.last_updated?.ToString("g", culture) ?? "—";
-        bool geminiKey = account.GeminiKeyFingerprint is not null;
-        var metrics = geminiKey
+        bool keyOnly = account.IsOpenAiKey || account.GeminiKeyFingerprint is not null;
+        var metrics = keyOnly
             ? new ApiCardMetrics(LocalizationManager.Text("api_projects.listed_models"),
-                snapshot?.GeminiModels?.Length.ToString("N0", culture) ?? "—",
+                (account.IsOpenAiKey ? snapshot?.OpenAiModels : snapshot?.GeminiModels)?.Length.ToString("N0", culture) ?? "—",
                 LocalizationManager.Text("api_projects.updated"), updated)
             : openAi
             ? new ApiCardMetrics(LocalizationManager.Text("api_projects.month_cost"), cost,
@@ -44,17 +44,15 @@ internal static class ProviderAccountCatalog
                 LocalizationManager.Text("api_projects.updated"), updated,
                 LocalizationManager.Text("api_projects.card_day_requests"));
         return new ProviderAccount(account.Provider, account.id,
-            anonymous ? LocalizationManager.Format("api_projects.anonymous", index + 1) : ApiProjectName(account),
-            account.HasError, account.last_updated, [], Email: anonymous || geminiKey ? null : account.ProjectId,
+            anonymous ? LocalizationManager.Format("api_projects.anonymous", index + 1) :
+                keyOnly ? $"{account.Provider.Label()} #{index + 1}" : account.ProjectId,
+            account.HasError, account.last_updated, [], Email: anonymous || keyOnly ? null : account.ProjectId,
             IsRefreshing: account.IsRefreshing, IsRefreshQueued: account.IsRefreshQueued,
-            Notice: ApiProjectNotice(account, updated), ApiMetrics: metrics,
-            CanCopyKey: account.Provider == AiProvider.OpenAiApi || geminiKey);
+            Notice: ApiProjectNotice(account, updated, anonymous), ApiMetrics: metrics,
+            CanCopyKey: account.Provider == AiProvider.OpenAiApi || keyOnly);
     }
 
-    internal static string ApiProjectName(ApiProjectAccount account) =>
-        account.GeminiKeyFingerprint is null ? account.ProjectId : account.Provider.Label();
-
-    private static string ApiProjectNotice(ApiProjectAccount account, string updated)
+    private static string ApiProjectNotice(ApiProjectAccount account, string updated, bool anonymous)
     {
         var lines = new List<string>();
         if (account.HasError)
@@ -62,16 +60,17 @@ internal static class ProviderAccountCatalog
         lines.Add(LocalizationManager.Format("api_projects.updated_at", updated));
         if (account.Snapshot is { Partial: true })
             lines.Add(LocalizationManager.Text("api_projects.partial"));
-        if (account.GeminiKeyFingerprint is not null)
+        if (account.IsOpenAiKey || account.GeminiKeyFingerprint is not null)
         {
-            lines.Add(LocalizationManager.Text("api_projects.gemini_metadata_only"));
-            if (account.Snapshot?.GeminiModels is { Length: > 0 } names)
+            lines.Add(LocalizationManager.Text(account.IsOpenAiKey ? "api_projects.openai_metadata_only" : "api_projects.gemini_metadata_only"));
+            // Custom model names can include organization and project identifiers.
+            if (!anonymous && (account.IsOpenAiKey ? account.Snapshot?.OpenAiModels : account.Snapshot?.GeminiModels) is { Length: > 0 } names)
             {
                 lines.Add("");
                 lines.AddRange(names);
             }
         }
-        if (account.Snapshot?.Models is { Count: > 0 } models)
+        if (!anonymous && account.Snapshot?.Models is { Count: > 0 } models)
         {
             lines.Add("");
             lines.Add(LocalizationManager.Text("api_projects.by_model"));
@@ -90,34 +89,14 @@ internal static class ProviderAccountCatalog
         return row.CachedUntil is not { } until || until > now;
     }
 
-    // The notification layer only needs anonymous indices and percentages.
-    internal static IEnumerable<(int Account, int Model, double Remaining)> AntigravityDigest(
-        IEnumerable<CloudAccount> accounts, DateTimeOffset now)
-    {
-        int index = 0;
-        foreach (var account in accounts)
-        {
-            index++;
-            if (account.HasCredentialConflict) continue;
-            int model = 0;
-            var hidden = account.HiddenModels.Count == 0 ? null
-                : account.HiddenModels.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var quota in account.quotas)
-            {
-                if (!IsCurrentAntigravityQuota(quota, now) || quota.Disabled ||
-                    hidden?.Contains(quota.display_name) == true) continue;
-                yield return (index, ++model, quota.RemainingPercent);
-            }
-        }
-    }
-
-    internal static ProviderAccount Project(CloudAccount account, int index, bool anonymous, bool agyLinked, DateTimeOffset? at = null)
+    internal static ProviderAccount Project(CloudAccount account, int index, bool anonymous, bool agyLinked,
+        DateTimeOffset? at = null, IReadOnlySet<string>? hiddenModels = null)
     {
         var now = at ?? DateTimeOffset.UtcNow;
         var expires = DateTimeOffset.MaxValue;
         bool IncludeAndTrackExpiry(ModelQuotaInfo row)
         {
-            if (!IsCurrentAntigravityQuota(row, now)) return false;
+            if (!IsCurrentAntigravityQuota(row, now) || hiddenModels?.Contains(row.display_name) == true) return false;
             if (row.CachedUntil is { } until && until < expires) expires = until;
             return true;
         }

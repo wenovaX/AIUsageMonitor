@@ -97,5 +97,5 @@ if __name__ == "__main__":
     if sys.platform != "darwin":
         sys.exit("Requires macOS.")
     if subprocess.run(["/usr/bin/pgrep", "-x", "AIUsageMonitor"], stdout=subprocess.DEVNULL).returncode != 1:
-        sys.exit("Quit both versions of AIUsageMonitor first.")
+        sys.exit("Quit AI Deck and any older versions of AIUsageMonitor first.")
     migrate(Path.home().resolve(), options.apply)

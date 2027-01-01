@@ -24,6 +24,9 @@ public partial class SettingsTabView : MainPageTabView
     {
         if (!AntigravityCliCheckButton.IsEnabled) return;
         AntigravityCliCheckButton.IsEnabled = false;
+        var context = BindingContext;
+        bool StillVisible() => context is MainPage { CurrentTab: "Settings" } &&
+            BindingContext == context && IsLoaded && IsVisible;
         try
         {
             // Only a successful version check is cached. Account links may change on every visit.
@@ -34,36 +37,38 @@ public partial class SettingsTabView : MainPageTabView
             {
                 AntigravityCliGuideButton.IsVisible = false;
                 AntigravityCliStatusLabel.Text = LocalizationManager.Text("settings.agy_checking");
+                if (manual)
+                {
+                    await InputFeedback.AfterFrameAsync(this);
+                    if (!StillVisible()) return;
+                }
                 status = DocumentationPreview.Enabled
                     ? new AntigravityCliStatus.Result(false, null)
                     : await AntigravityCliStatus.CheckAsync();
                 _installedCli = status.Version == null ? null : status;
                 _cliValidUntil = Environment.TickCount64 + 300_000;
             }
+            if (manual && !StillVisible()) return;
             if (status.Version == null || BindingContext is not MainPage owner)
             {
                 ShowCliStatus(status);
                 return;
             }
-            void ShowConnections()
-            {
-                var accounts = owner.ReadProviderAccounts().Where(a => a.Provider == AiProvider.Antigravity).ToArray();
-                int linked = accounts.Count(a => a.AgyLinked && !a.AgyNeedsRelink);
-                ShowCliStatus(status, LocalizationManager.Format(OperatingSystem.IsMacCatalyst()
-                    ? "settings.agy_profiles" : "settings.agy_profiles_windows", linked, accounts.Length));
-            }
-
-            ShowConnections();
             if (manual && !DocumentationPreview.Enabled)
             {
                 await owner.RefreshAntigravityAsync();
-                if (BindingContext == owner && IsVisible && IsLoaded) ShowConnections();
+                if (!StillVisible()) return;
             }
+            var accounts = owner.ReadProviderAccounts().Where(a => a.Provider == AiProvider.Antigravity).ToArray();
+            int linked = accounts.Count(a => a.AgyLinked && !a.AgyNeedsRelink);
+            ShowCliStatus(status, LocalizationManager.Format(OperatingSystem.IsMacCatalyst()
+                ? "settings.agy_profiles" : "settings.agy_profiles_windows", linked, accounts.Length));
         }
         catch (Exception ex)
         {
             Log.Error($"CLI check failed ({ex.GetType().Name})");
-            AntigravityCliStatusLabel.Text = LocalizationManager.Text("settings.agy_version_unavailable");
+            if (!manual || StillVisible())
+                AntigravityCliStatusLabel.Text = LocalizationManager.Text("settings.agy_version_unavailable");
         }
         finally { AntigravityCliCheckButton.IsEnabled = true; }
     }

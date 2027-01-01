@@ -56,7 +56,13 @@ public class CodexAccountManagerService
                 if (acc.HasCredentialConflict) continue;
                 if (acc.CliProfileId is { } profileId)
                 {
+#if WINDOWS_PROJECTS
+                    var metadata = await CodexCliService.ReadProfileMetadataAsync(profileId, acc.email, acc.plan_type);
+                    if (metadata.Workspace != null) acc.CliWorkspace = (profileId, acc.account_id, metadata.Workspace);
+                    acc.SubscriptionUntil = metadata.Until;
+#else
                     acc.SubscriptionUntil = await CodexCliService.ReadSubscriptionUntilAsync(profileId, acc.email, acc.plan_type);
+#endif
                     continue;
                 }
                 var (access, refresh, _) = storedTokens.GetValueOrDefault(acc.id);
@@ -91,10 +97,21 @@ public class CodexAccountManagerService
             // Do not attach an uncommitted CLI profile to a live account.
             var staged = JsonFileUtility.Deserialize<List<CodexAccount>>(
                 JsonFileUtility.Serialize(new List<CodexAccount> { account }))!.Single();
+            // A relink can switch workspaces. Publish the new profile's optional
+            // display date only after we have committed that profile successfully.
+#if WINDOWS_PROJECTS
+            var (workspace, until) = await CodexCliService.ReadProfileMetadataAsync(profile, account.email, plan);
+#else
+            var until = await CodexCliService.ReadSubscriptionUntilAsync(profile, account.email, plan);
+#endif
             void Attach(CodexAccount row)
             {
                 row.CliProfileId = profile;
+#if WINDOWS_PROJECTS
+                row.CliWorkspace = workspace == null ? null : (profile, row.account_id, workspace);
+#endif
                 row.login_method = "cli";
+                row.SubscriptionUntil = until;
                 row.plan_type = plan;
                 row.access_token = row.refresh_token = string.Empty;
             }

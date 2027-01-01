@@ -1,5 +1,13 @@
 # Release Notes
 
+## Unreleased
+
+**AIUsageMonitor is now AI Deck.** Look for the new Weave icon in the Windows tray and Mac menu bar.<br>
+[Keep your accounts when updating](USAGE_GUIDE.md#updating-from-aiusagemonitor)
+
+**AIUsageMonitor의 새 이름은 AI Deck입니다.** Windows 트레이와 Mac 메뉴 막대에서 새 Weave 아이콘을 찾아보세요.<br>
+[기존 로그인 정보를 유지하며 업데이트하기](USAGE_GUIDE.md#aiusagemonitor에서-업데이트하기)
+
 ## v1.5.0
 
 ### English

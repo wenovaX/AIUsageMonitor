@@ -173,13 +173,16 @@ try
     Directory.Delete(codex);
     Check(row.CliProfileId == null && cliManager.Accounts.Count == 0, "Published uncommitted CLI profile");
     await cliManager.SaveCliLoginAsync(row, cliProfile, "plus");
+    var existingEnd = DateTimeOffset.UtcNow.AddDays(3);
+    row.SubscriptionUntil = existingEnd;
     File.Move(codex, codex + ".saved");
     Directory.CreateDirectory(codex);
     try { await cliManager.SaveCliLoginAsync(row, Guid.NewGuid(), "pro"); throw new Exception("Ignored reconnect failure"); }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     Directory.Delete(codex);
     File.Move(codex + ".saved", codex);
-    Check(row.CliProfileId == cliProfile && row.plan_type == "plus", "Failed reconnect changed the live profile");
+    Check(row.CliProfileId == cliProfile && row.plan_type == "plus" && row.SubscriptionUntil == existingEnd,
+        "Failed reconnect changed the live profile or subscription date");
     var cliRestarted = new CodexAccountManagerService(store);
     await cliRestarted.LoadAccountsAsync();
     Check(cliRestarted.Accounts.Single().CliProfileId == cliProfile, "CLI profile changed");
@@ -231,8 +234,43 @@ try
     var target = new AccountCleanup.Target(g.Provider, first);
     try { await Cleanup().RemoveAsync(target, () => throw new IOException()); throw new Exception("Ignored write failure"); }
     catch (IOException) { }
+
+    // A failed account write leaves a receipt for a login that still exists.
+    // A damaged ID in either file must not turn that rollback into a deletion.
+    var receipt = Directory.EnumerateFiles(root, "cleanup-*.json").Single();
+    var receiptJson = File.ReadAllText(receipt);
+    var ownerJson = File.ReadAllText(google);
+    byte[] CorruptId(string json)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
+        bytes[bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(first))] = 0xff;
+        return bytes;
+    }
+    async Task CheckDeferredAsync()
+    {
+        try { await Cleanup().RetryAsync(); throw new Exception("Accepted unreadable cleanup data"); }
+        catch (AggregateException) { }
+        Check(File.Exists(receipt) && aliases.Read(g) == "first" && Directory.Exists(agyHome) && await HasToken(first),
+            "Unreadable cleanup data lost a pending receipt or a live login");
+    }
+    var corruptOwner = CorruptId(ownerJson);
+    foreach (var bytes in new byte[][] { [], corruptOwner, [.. Encoding.UTF8.Preamble, .. corruptOwner] })
+    {
+        File.WriteAllBytes(google, bytes);
+        Check((await AccountFileReader.ReadAsync(false)).Incomplete, "Unreadable owner accepted at startup");
+        await CheckDeferredAsync();
+    }
+    foreach (var encoding in new[] { Encoding.Unicode, Encoding.BigEndianUnicode, Encoding.UTF32, Encoding.UTF8 })
+    {
+        File.WriteAllText(google, ownerJson, encoding);
+        Check(await AccountFileReader.ReadTextAsync(google) == ownerJson, "Valid BOM changed the owner");
+    }
+    File.WriteAllBytes(receipt, [.. Encoding.UTF8.Preamble, .. CorruptId(receiptJson)]);
+    await CheckDeferredAsync();
+    File.WriteAllText(receipt, receiptJson, Encoding.UTF8);
     await Cleanup().RetryAsync();
     Check(!Pending() && aliases.Read(g) == "first" && Directory.Exists(agyHome) && await HasToken(first), "Write rollback");
+    Console.WriteLine("PASS strict owner and receipt decoding, deferred cleanup and retry after repair");
 
     var tokenPath = FileFor("tokens.json");
     var saved = File.ReadAllText(tokenPath);

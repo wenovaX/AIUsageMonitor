@@ -6,6 +6,13 @@ namespace AIUsageMonitor.Services;
 // The browser can confirm authorization only. The app verifies the account afterwards.
 internal static class OAuthResultPage
 {
+    private static string Artwork(string name)
+    {
+        using var stream = typeof(OAuthResultPage).Assembly.GetManifestResourceStream(name);
+        using var reader = stream == null ? null : new StreamReader(stream);
+        return reader?.ReadToEnd() ?? "";
+    }
+
     internal static string Render(string provider, bool success, string nonce)
     {
         var heading = WebUtility.HtmlEncode(success
@@ -13,16 +20,15 @@ internal static class OAuthResultPage
             : LocalizationManager.Format("oauth.callback_failed", provider));
         var detail = WebUtility.HtmlEncode(success
             ? LocalizationManager.Text("oauth.return") : LocalizationManager.Text("oauth.retry"));
-        using var stream = typeof(OAuthResultPage).Assembly.GetManifestResourceStream("AIUsageMonitor.WorkspaceFlight");
-        using var reader = stream == null ? null : new StreamReader(stream);
-        string scene = reader?.ReadToEnd() ?? "";
+        string scene = Artwork("AIUsageMonitor.WorkspaceFlight");
+        string mark = Artwork("AIUsageMonitor.Weave");
         return $$"""
             <!doctype html>
             <html lang="{{LocalizationManager.ActiveLanguage}}">
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width,initial-scale=1">
-              <title>{{heading}} · AIUsageMonitor</title>
+              <title>{{heading}} · {{AppBrand.Name}}</title>
               <link rel="icon" href="data:,">
               <script nonce="{{nonce}}">history.replaceState(null,"",location.pathname)</script>
               <style>
@@ -34,13 +40,13 @@ internal static class OAuthResultPage
                 main { text-align:center; width:min(100%,540px); min-width:0; word-break:keep-all }
                 header { display:flex; justify-content:center; align-items:center; gap:10px;
                   margin-bottom:24px; font-size:18px; letter-spacing:-.5px; font-weight:600 }
-                header span { color:#a9caff }
+                header svg { display:block; width:32px; height:32px }
+                header path { stroke:currentColor }
                 article { background:#111827; border-radius:28px; overflow:hidden;
                   box-shadow:0 24px 80px #03081388,0 0 0 1px #c7d7ff20 }
                 .scene svg { display:block; width:100%; height:auto }
                 @media (prefers-color-scheme:light) {
                   body { background:radial-gradient(ellipse at 50% 35%,#fff 10%,#edf2ff 62%,#dce8f5); color:#192748 }
-                  header span { color:#365dbc }
                   article { background:#fff; box-shadow:0 22px 64px #33497724,0 0 0 1px #4d629a18 }
                   article .seal { box-shadow:0 0 0 7px #fff,0 5px 32px #27549729 }
                   article p { color:#495c79 }
@@ -67,12 +73,8 @@ internal static class OAuthResultPage
             <body>
               <main>
                 <header>
-                  <svg width="31" height="31" viewBox="0 0 64 64" fill="none" stroke-linecap="round" aria-hidden="true">
-                    <rect x="3" y="3" width="58" height="58" rx="15" fill="#131e2b" stroke="#415367" stroke-width="2"/>
-                    <path d="M19 45a18 18 0 1 1 26 0" stroke="#9af0db" stroke-width="5"/>
-                    <path d="m30 36 10-11" stroke="#bbd3ff" stroke-width="5"/>
-                  </svg>
-                  <div>AI<span>Usage</span>Monitor</div>
+                  <span aria-hidden="true">{{mark}}</span>
+                  <div>{{AppBrand.Name}}</div>
                 </header>
                 <article>
                   <div class="scene" aria-hidden="true">{{scene}}</div>

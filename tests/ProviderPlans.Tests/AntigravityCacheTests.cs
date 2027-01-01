@@ -70,14 +70,15 @@ internal static class AntigravityCacheTests
         blocked.quotas[1].CachedUntil = expires.AddTicks(-1);
         CloudAccount[] accounts = [hidden, notified, blocked];
         var justBefore = expires.AddTicks(-1);
-        if (ProviderAccountCatalog.AntigravityDigest(accounts, justBefore).ToArray() is not [(2, 1, 71), (2, 2, 84)] ||
-            ProviderAccountCatalog.AntigravityDigest(accounts, expires).ToArray() is not [(2, 1, 84)] ||
-            ProviderAccountCatalog.AntigravityDigest(accounts, expires.AddHours(1)).ToArray() is not [(2, 1, 84)] ||
+        if (AccountDigest.Build([], accounts, justBefore).Count != 0 ||
+            AccountDigest.Build([], accounts, expires) is not [{ AccountNumber: 2, UsagePercent: 16, IsAvailable: true }] ||
+            AccountDigest.Build([], accounts, expires.AddHours(1)) is not [{ AccountNumber: 2, UsagePercent: 16 }] ||
             ProviderAccountCatalog.Project(notified, 1, true, false, justBefore).Quotas.Count != 2 ||
             ProviderAccountCatalog.Project(notified, 1, true, false, expires).Quotas is not [{ Used: 16 }] ||
             notified.quotas.Count != 2)
-            throw new Exception("Digest and dashboard disagree at cache expiry or included a hidden/disabled model");
+            throw new Exception("Digest announced cached, hidden or disabled data or lost fresh data at expiry");
         Console.WriteLine("PASS digest cache boundary, hidden and disabled rows, anonymous indices and retained data");
+        AccountDigestTests.Run(now);
 
         account = Saved();
         AntigravityQuotaRules.ApplyQuotas(account, [Row(WeeklyWindow, 61, "gemini")], [], "", now);

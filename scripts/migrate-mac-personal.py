@@ -27,7 +27,7 @@ def locations(home):
 def require_stopped():
     result = subprocess.run(["/usr/bin/pgrep", "-x", "AIUsageMonitor"], stdout=subprocess.DEVNULL)
     if result.returncode != 1:
-        raise Refused("Quit AIUsageMonitor before moving its data.")
+        raise Refused("Quit AI Deck and any older versions of AIUsageMonitor before moving data.")
 
 
 @contextmanager

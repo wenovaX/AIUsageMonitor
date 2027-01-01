@@ -83,6 +83,9 @@ internal sealed class RefreshSession
     internal bool ProjectsLoaded { get; private set; }
     internal bool Stopping => _stopped != null;
     internal bool IsOffline => _queue.IsOffline;
+#if WINDOWS_PROJECTS
+    internal Task<bool> WaitForRunningRefreshAsync(RefreshKey key) => _queue.WaitForRunningAsync(key);
+#endif
     internal bool IsPaused(RefreshKey key) => _queue.IsPaused(key);
     internal void SetMaxConcurrency(int value) => _queue.SetMaxConcurrency(value);
     internal Task RunExclusiveAsync(RefreshKey key, Func<Task> action)
@@ -191,6 +194,9 @@ internal sealed class RefreshSession
         internal bool Busy;
 #if WINDOWS_PROJECTS
         internal bool PrivateAgy;
+        // API cards never access the terminal home. Codex chooses a read-only
+        // request on the worker. Only agy without a Google login needs the CLI.
+        internal readonly bool NeedsIdle = row is CloudAccount { HasGoogleLogin: false };
 #endif
         internal bool Matches(IRefreshableAccount current) => !Cancelled && Key.AccountId == current.id &&
             Profile == TerminalProtection.Profile.Capture(current) && _email == Email(current);
@@ -210,17 +216,22 @@ internal sealed class RefreshSession
         foreach (var check in checks)
             check.Cancelled = _queue.IsExclusive(check.Key);
         _checking.AddRange(checks);
+#if WINDOWS_PROJECTS
+        if (checks.Length == 1 && !checks[0].NeedsIdle) return Task.CompletedTask;
+#endif
         // A single worker keeps full refresh order independent of disk timing.
         return Task.Run(() =>
         {
             foreach (var check in checks)
             {
-                check.Busy = check.Profile.IsBusy();
 #if WINDOWS_PROJECTS
+                check.Busy = check.NeedsIdle && check.Profile.IsBusy();
                 // Only a scheduling hint. Never use this to select a profile
                 // or skip the worker's identity checks before and after usage.
                 if (checks.Length > 1 && !check.Busy && check.Profile.Agy is { } id)
                     check.PrivateAgy = AntigravityProfiles.Current.HasPrivateProfile(id);
+#else
+                check.Busy = check.Profile.IsBusy();
 #endif
             }
         });
@@ -228,10 +239,14 @@ internal sealed class RefreshSession
 #endif
 
     internal async Task RefreshAllAsync(RefreshPriority priority, AiProvider? only = null,
-        CancellationToken scheduleToken = default)
+        CancellationToken scheduleToken = default, RefreshTrace trace = default)
     {
         if (!Loaded || Stopping) return;
         if (priority == RefreshPriority.Background && _interval == null) return;
+#if WINDOWS
+        if (trace.Id == 0) trace = RefreshTrace.Start(priority == RefreshPriority.Background
+            ? RefreshSource.Scheduled : RefreshSource.Unspecified);
+#endif
         if (_network != null) await _network.CheckAsync();
         if (Stopping || scheduleToken.IsCancellationRequested) return;
         DateTime? staleBefore = null;
@@ -244,7 +259,8 @@ internal sealed class RefreshSession
         if (only is { } service) accounts = accounts.Where(a => a.Provider == service).ToArray();
         if (accounts.Length == 0) return;
 #if WINDOWS
-        SessionLog.Record(priority == RefreshPriority.Manual ? SessionEvent.RefreshManual : SessionEvent.RefreshScheduled);
+        SessionLog.Record(priority == RefreshPriority.Manual ? SessionEvent.RefreshManual : SessionEvent.RefreshScheduled,
+            trace: trace);
 #endif
         // Only the temporary batch is reordered. A previous CLI window predicts
         // a longer read, but never identifies the currently signed-in user.
@@ -259,7 +275,7 @@ internal sealed class RefreshSession
 #endif
         var login = _providers.SharedLoginProbe is { } probe && HasMultipleSharedCandidates()
             ? new SharedLoginBatch(_queue, probe) : null;
-        var tasks = new List<Task<bool>>(accounts.Length);
+        var tasks = new List<Task<RefreshOutcome>>(accounts.Length);
         for (int i = 0; i < accounts.Length; i++)
         {
             var (provider, account) = accounts[i];
@@ -267,7 +283,7 @@ internal sealed class RefreshSession
             if (checks[i].Busy || !checks[i].Matches(account)) continue;
 #endif
             if (!CanRefresh(provider, account)) continue;
-            tasks.Add(EnqueueAsync(provider, account, priority, false, login));
+            tasks.Add(EnqueueAsync(provider, account, priority, false, login, trace));
         }
         var results = await Task.WhenAll(tasks);
         if (staleBefore is { } cutoff && !scheduleToken.IsCancellationRequested)
@@ -284,7 +300,7 @@ internal sealed class RefreshSession
 #else
         const int busy = 0;
 #endif
-        SessionLog.RecordRefreshBatch(accounts.Length, results, busy);
+        SessionLog.RecordRefreshBatch(accounts.Length, results, busy, trace);
 #endif
 
         bool HasMultipleSharedCandidates()
@@ -302,10 +318,54 @@ internal sealed class RefreshSession
         }
     }
 
-    internal async Task<bool> RefreshAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority,
-        bool reuseServer = false, Func<Task, Task>? feedback = null, Func<Task>? showBusy = null)
+    internal async Task<bool> RefreshAfterTerminalAsync(AiProvider provider, IRefreshableAccount account,
+        Func<Task<bool>> stillCurrent)
     {
-        if (!CanRefresh(provider, account)) return false;
+#if WINDOWS_PROJECTS
+        if (!Stopping && provider is (AiProvider.Codex or AiProvider.Antigravity) &&
+            await WaitForRunningRefreshAsync(new(provider, account.id)))
+            return !Stopping && await stillCurrent();
+#endif
+        if (Stopping || !await stillCurrent()) return false;
+        // Manual work survives disabled polling. The account queue pauses it
+        // offline and cancels it automatically on replacement, removal or shutdown.
+        return await RefreshAsync(provider, account, RefreshPriority.Manual,
+            trace: RefreshTrace.Start(RefreshSource.TerminalExit));
+    }
+
+    internal async Task<bool> RefreshAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority,
+        bool reuseServer = false, Func<Task, Task>? feedback = null, Func<Task>? showBusy = null, RefreshTrace trace = default)
+    {
+#if WINDOWS
+        if (trace.Id == 0) trace = RefreshTrace.Start(priority == RefreshPriority.Background
+            ? RefreshSource.ResetTimer : RefreshSource.Unspecified);
+#endif
+        var result = RefreshOutcome.Failed;
+        try
+        {
+            result = await RefreshSingleAsync(provider, account, priority, reuseServer, feedback);
+        }
+        catch (OperationCanceledException)
+        {
+            result = RefreshOutcome.Canceled;
+            throw;
+        }
+        finally
+        {
+#if WINDOWS
+            // Probe failures and busy profiles never enter the queue. Count the request
+            // once, excluding any time the user spends reading the busy dialog.
+            SessionLog.Record(SessionEvent.RefreshSingle, provider: provider, trace: trace, outcome: result);
+#endif
+        }
+        if (result == RefreshOutcome.Busy && showBusy != null) await showBusy();
+        return result == RefreshOutcome.Success;
+    }
+
+    private async Task<RefreshOutcome> RefreshSingleAsync(AiProvider provider, IRefreshableAccount account,
+        RefreshPriority priority, bool reuseServer, Func<Task, Task>? feedback)
+    {
+        if (!CanRefresh(provider, account)) return RefreshOutcome.Skipped;
 #if MAC_PERSONAL || WINDOWS_PROJECTS
         var check = new Check(new(provider, account.id), account, priority);
         if (check.Profile != default)
@@ -317,12 +377,8 @@ internal sealed class RefreshSession
                 await probe;
             }
             finally { _checking.Remove(check); }
-            if (!check.Matches(account) || !CanRefresh(provider, account)) return false;
-            if (check.Busy)
-            {
-                if (showBusy != null) await showBusy();
-                return false;
-            }
+            if (!check.Matches(account) || !CanRefresh(provider, account)) return RefreshOutcome.Skipped;
+            if (check.Busy) return RefreshOutcome.Busy;
         }
 #endif
         return await EnqueueAsync(provider, account, priority, reuseServer, null);
@@ -332,18 +388,32 @@ internal sealed class RefreshSession
         Loaded && !Stopping && !account.HasCredentialConflict && _directory.Registry.CanRefresh(provider) &&
         ReferenceEquals(_directory.Find(provider, account.id), account);
 
-    private async Task<bool> EnqueueAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority,
-        bool reuseServer, SharedLoginBatch? batchLogin)
+    private async Task<RefreshOutcome> EnqueueAsync(AiProvider provider, IRefreshableAccount account, RefreshPriority priority,
+        bool reuseServer, SharedLoginBatch? batchLogin, RefreshTrace batch = default)
     {
         var key = new RefreshKey(provider, account.id);
+        RefreshOutcome result;
         try
         {
             await _queue.Enqueue(_providers.Create(key, account, Update, batchLogin, reuseServer), priority);
-            return true;
+            result = RefreshOutcome.Success;
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { Log.Error($"Refresh failed for {provider}", ex); }
-        return false;
+#if WINDOWS_PROJECTS
+        catch (TerminalBusyException) { result = RefreshOutcome.Busy; }
+#endif
+        catch (OperationCanceledException) { result = RefreshOutcome.Canceled; }
+        catch (Exception ex)
+        {
+            Log.Error($"Refresh failed for {provider}", ex);
+            result = RefreshOutcome.Failed;
+        }
+#if WINDOWS
+        // For an interactive batch, measure each completion from the same input.
+        // Scheduled polling only needs the summary to keep the session log small.
+        if (batch.Id != 0 && priority == RefreshPriority.Manual)
+            SessionLog.Record(SessionEvent.RefreshItem, provider: provider, trace: batch, outcome: result);
+#endif
+        return result;
 
         void Update(RefreshPhase phase, Exception? error)
         {
@@ -356,8 +426,13 @@ internal sealed class RefreshSession
                 if (error is not OperationCanceledException)
                 {
                     account.HasError = error != null;
-                    account.LastErrorMessage = account is ApiProjectAccount && error is not null and not UnauthorizedAccessException
-                        ? LocalizationManager.Text("api_projects.refresh_error") : error?.Message ?? string.Empty;
+                    account.LastErrorMessage = account switch
+                    {
+                        CloudAccount or CodexAccount => RefreshFailure.MessageKey(error, account is CodexAccount),
+                        ApiProjectAccount when error is not null and not UnauthorizedAccessException
+                            => LocalizationManager.Text("api_projects.refresh_error"),
+                        _ => error?.Message ?? string.Empty
+                    };
                 }
                 _snapshots.Invalidate(account);
                 _resets?.Wake();

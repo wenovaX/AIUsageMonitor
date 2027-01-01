@@ -46,7 +46,26 @@ public partial class MainPage
                 return result.ToArray();
             }), "progress.accounts");
             if (!request.Ready || visit != TabContentHost.Visit || TabContentHost.Content != source || IsAnonymousMode != anonymous) return;
-            if (choices.Length == 0) { await ShowProjectErrorAsync("projects.none"); return; }
+            if (choices.Length == 0)
+            {
+                bool connect = await DisplayAlertAsync(LocalizationManager.Text("workspace.terminal"),
+                    LocalizationManager.Text(OperatingSystem.IsWindows() ? "launch_options.connect" : "projects.none"),
+                    LocalizationManager.Text("app.add_account"),
+                    LocalizationManager.Text("common.cancel"));
+                if (!connect || !request.Ready || !IsProjectVisit(source, visit)) return;
+                CurrentTab = "Workspace";
+                if (TabContentHost.Content is WorkspaceHomeView workspace)
+                {
+                    int targetVisit = ProjectVisit;
+                    // Position the popup after the workspace toolbar has been laid out.
+                    Dispatcher.Dispatch(() =>
+                    {
+                        if (targetVisit == ProjectVisit && TabContentHost.Content == workspace && CanRenderWorkspace)
+                            workspace.OpenAccountChoices();
+                    });
+                }
+                return;
+            }
             int? choice = await PickAgentAccountAsync(choices, id == null, anonymous);
             if (choice is not int index || !request.Ready || visit != TabContentHost.Visit || TabContentHost.Content != source ||
                 IsAnonymousMode != anonymous) return;

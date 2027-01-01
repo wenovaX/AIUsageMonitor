@@ -51,11 +51,13 @@ internal static class RefreshSessionTests
     {
         LocalizationManager.Initialize("en");
         await ObservationLifecycleAsync();
+        await CheckSafeRefreshErrorsAsync();
         await CheckAntigravityOnlyAsync();
         await CheckCliPriorityAsync();
         await CheckLoginRecoveryAsync();
         await CheckSingleSharedCandidateAsync();
         await AccountOperationDuringRefreshAsync();
+        await OfflineTerminalExitAsync();
         await OfflineAndShutdownAsync();
         await SharedStorageAsync();
         await SaveStatusAsync();
@@ -69,6 +71,47 @@ internal static class RefreshSessionTests
         await NetworkGateAsync();
         await RunningShutdownAsync();
         Console.WriteLine("PASS refresh session startup, offline flush, shared API writer, retries, shutdown and reset deadlines");
+    }
+
+    private static async Task CheckSafeRefreshErrorsAsync()
+    {
+        var cloud = new CloudAccount { access_token = "old", refresh_token = "saved" };
+        var codex = new CodexAccount();
+        var providers = new Providers();
+        var session = new RefreshSession(new([cloud], [codex]), new(), providers, 2);
+        await session.StartAsync(Done, new Network());
+        providers.Read = (key, _) => key.Provider == Antigravity
+            ? throw new GoogleSignInRequiredException(System.Net.HttpStatusCode.BadRequest)
+            : throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+        await session.RefreshAllAsync(Manual);
+        foreach (var language in new[] { "ko", "en" })
+        {
+            LocalizationManager.Initialize(language);
+            var auth = RefreshFailure.Describe(cloud.LastErrorMessage, "Antigravity");
+            var wrong = RefreshFailure.Describe(codex.LastErrorMessage, "Codex");
+            Check(cloud.HasError && auth.Reconnect && auth.Description.Contains("Antigravity") &&
+                !auth.Description.Contains('{') && cloud.refresh_token == "saved" && cloud.access_token == "old",
+                "Google sign-in prompt missing or changed credentials");
+            Check(codex.HasError && wrong.Reconnect &&
+                wrong.Description == LocalizationManager.Text("errors.codex_cli_wrong_account"),
+                "Wrong Codex identity did not offer reconnection");
+        }
+        const string sensitive = "sensitive invalid_grant token expired";
+        providers.Read = (_, _) => throw new HttpRequestException(sensitive, null, System.Net.HttpStatusCode.Forbidden);
+        await session.RefreshAllAsync(Manual);
+        var rejected = RefreshFailure.Describe(cloud.LastErrorMessage, "Antigravity");
+        Check(!rejected.Reconnect && rejected.Description == LocalizationManager.Text("errors.api_server_detail") &&
+            !cloud.LastErrorMessage.Contains(sensitive) && !rejected.Description.Contains('{') &&
+            RefreshFailure.Describe(codex.LastErrorMessage, "Codex").Reconnect,
+            "HTTP classification mixed providers or exposed an exception");
+        Check(!RefreshFailure.Describe(sensitive, "Codex").Description.Contains(sensitive),
+            "Unknown failure rendered unsafe text");
+        providers.Read = (_, _) => Done();
+        await session.RefreshAllAsync(Manual);
+        Check(!cloud.HasError && cloud.LastErrorMessage == "" && !codex.HasError && codex.LastErrorMessage == "",
+            "Successful retry left a stale reconnect prompt");
+        await session.StopAsync(Done, Done);
+        Console.WriteLine("PASS localized subscription refresh errors, sign-in actions and recovery");
     }
 
     private static async Task CheckAntigravityOnlyAsync()
@@ -260,6 +303,45 @@ internal static class RefreshSessionTests
             await session.StopAsync(Done, Done);
         }
         Console.WriteLine("PASS cancellation and identity recheck while a refresh releases the account");
+    }
+
+    private static async Task OfflineTerminalExitAsync()
+    {
+        foreach (var outcome in new[] { "reconnect", "remove", "stop" })
+        {
+            var row = new CodexAccount();
+            var rows = new List<CodexAccount> { row, new() };
+            var key = new RefreshKey(Codex, row.id);
+            var providers = new Providers();
+            var network = new Network();
+            var session = new RefreshSession(new([], rows), new(), providers, 1);
+            await session.StartAsync(Done, network);
+            session.Configure(false, 30);
+            network.Change!(true);
+            Check(!await session.RefreshAfterTerminalAsync(Codex, row, () => Task.FromResult(false)) &&
+                !session.IsPaused(key), "Changed terminal target queued a read");
+            var exit = session.RefreshAfterTerminalAsync(Codex, row, () => Task.FromResult(true));
+            Check(!exit.IsCompleted && session.IsPaused(key) && providers.Reads == 0,
+                "Terminal exit was lost or ran offline");
+            if (outcome == "reconnect")
+            {
+                var duplicate = session.RefreshAsync(Codex, row, Manual);
+                network.Change!(false);
+                Check(await exit && await duplicate && providers.Reads == 1 && !session.IsPaused(key),
+                    "Offline terminal exit was dropped or read twice");
+            }
+            else
+            {
+                if (outcome == "remove")
+                    await session.RunExclusiveAsync(key, () => { rows.Remove(row); return Done(); });
+                else await session.StopAsync(Done, Done);
+                network.Change!(false);
+                Check(!await exit && providers.Reads == 0 && !session.IsPaused(key),
+                    "An offline terminal read survived removal or shutdown");
+            }
+            await session.StopAsync(Done, Done);
+        }
+        Console.WriteLine("PASS offline terminal exit with polling disabled, reconnect, deduplication, removal and shutdown");
     }
 
     private static async Task OfflineAndShutdownAsync()

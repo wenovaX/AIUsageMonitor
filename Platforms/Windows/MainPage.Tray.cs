@@ -40,8 +40,8 @@ public partial class MainPage
         _trayRefreshing = true;
         try
         {
-            if (RefreshShortcutTarget is { } home) await home.RefreshAllAsync();
-            else await RefreshWorkspaceAsync();
+            if (ActiveWorkspace is { } home) await home.RefreshAllAsync(RefreshSource.Tray);
+            else await RefreshWorkspaceAsync(RefreshTrace.Start(RefreshSource.Tray));
         }
         finally { _trayRefreshing = false; }
     }
@@ -98,9 +98,9 @@ public partial class MainPage
         if (compact)
         {
             var windows = ProviderQuotaSummary.OverviewQuotas(account);
-            if (windows.Any(q => q.CachedUntil.HasValue)) title += "   ·   " + LocalizationManager.Text("workspace.quota_cached");
-            var remaining = account.ApiMetrics?.Value ?? string.Join(" / ", windows
-                .Select(q => QuotaDisplay.RemainingLabel(q, false, windows)).Where(label => label.Length != 0));
+            if (!account.HasError && windows.Any(q => q.CachedUntil.HasValue && !QuotaDisplay.IsResetDue(q, now)))
+                title += "   ·   " + LocalizationManager.Text("workspace.quota_cached");
+            var remaining = account.ApiMetrics?.Value ?? QuotaDisplay.CompactRemaining(windows, now);
             if (!account.HasError && remaining.Length > 0) title += "     " + remaining;
             var details = new PopupSubMenu(MenuText(title));
             list.Add(details);

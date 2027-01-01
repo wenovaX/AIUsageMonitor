@@ -32,7 +32,8 @@ internal sealed partial class WorkspaceGaugeTile
     void IWorkspaceTilePlatform.ConfigureQuotaRow(Label period, Label reset)
     {
         period.WidthRequest = LocalizationManager.ActiveLanguage == "ko" ? 28 : 45;
-        reset.FontSize = LocalizationManager.ActiveLanguage == "ko" ? CardMetrics.LabelFont : 11;
+        // Leave room for both time units and a full 100% without moving the track.
+        reset.FontSize = 11;
     }
 
     void IWorkspaceTilePlatform.ConfigureResetButton(Button button)

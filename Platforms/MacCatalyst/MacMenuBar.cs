@@ -34,7 +34,8 @@ public partial class MainPage
         _refreshObserver = center.AddObserver(new NSString("AIUsage.Refresh"), note => DispatchMenu(() =>
         {
             if (!_refresh.IsOffline)
-                _ = MacCallback.RunAsync(() => _refresh.RefreshAllAsync(RefreshPriority.Manual));
+                _ = MacCallback.RunAsync(() => !IsMenuOnly && ActiveWorkspace is { IsVisible: true, IsLoaded: true } home
+                    ? home.RefreshAllAsync(RefreshSource.MenuBar) : RefreshWorkspaceAsync(RefreshTrace.Start(RefreshSource.MenuBar)));
         }));
         _quitObserver = center.AddObserver(new NSString("AIUsage.Quit"), note => DispatchMenu(() =>
         {

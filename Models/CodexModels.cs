@@ -70,6 +70,11 @@ public class CodexAccount : INotifyPropertyChanged, IRefreshableAccount
 	public string account_id { get; set; } = string.Empty;
 	public string login_method { get; set; } = "manual";
 	public Guid? CliProfileId { get; set; }
+#if WINDOWS_PROJECTS
+    // account_id can still own an old vault entry after a CLI workspace switch.
+    // Rebuild this binding from the private profile, never from an account export.
+    [JsonIgnore] internal (Guid Profile, string VaultKey, string Id)? CliWorkspace { get; set; }
+#endif
 
 	public DateTime? last_updated { get; set; }
 

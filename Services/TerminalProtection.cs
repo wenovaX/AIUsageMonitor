@@ -13,19 +13,35 @@ internal sealed class TerminalBusyException : OperationCanceledException
 internal static class TerminalProtection
 {
     // Capture on the dispatcher. File and lock probes only see value identifiers.
-    internal readonly record struct Profile(Guid? Codex, string? Agy)
+    internal readonly record struct Profile(Guid? Codex, string? Agy, Guid? Gemini = null, Guid? OpenAi = null)
     {
         internal static Profile Capture(IRefreshableAccount? account) => account switch
         {
             CodexAccount row => new(row.CliProfileId, null),
             CloudAccount row => new(null, row.id),
+#if WINDOWS_PROJECTS
+            // Match cleanup even if the fingerprint is too damaged to authorize a launch.
+            ApiProjectAccount api when api.TerminalOwner is { } owner =>
+                owner.Provider == AiProvider.OpenAiApi ? new(null, null, OpenAi: owner.AccountId)
+                    : new(null, null, owner.AccountId),
+#endif
             _ => default
         };
 
-        internal bool IsBusy() => Codex is Guid id ? TerminalSessions.IsBusy(id)
+        internal bool IsBusy() =>
+#if WINDOWS_PROJECTS
+            Gemini is Guid project ? TerminalSessions.IsHomeBusy(GeminiTerminal.Home(project)) :
+            OpenAi is Guid api ? TerminalSessions.IsHomeBusy(OpenAiTerminal.Home(api)) :
+#endif
+            Codex is Guid id ? TerminalSessions.IsBusy(id)
             : Agy != null && AntigravityProfiles.Current.IsBusy(Agy);
 
-        internal bool HasHistory() => Codex is Guid id ? TerminalSessions.HasHistory(id)
+        internal bool HasHistory() =>
+#if WINDOWS_PROJECTS
+            Gemini is Guid project ? Directory.Exists(GeminiTerminal.Home(project)) :
+            OpenAi is Guid api ? Directory.Exists(OpenAiTerminal.Home(api)) :
+#endif
+            Codex is Guid id ? TerminalSessions.HasHistory(id)
             : Agy != null && AntigravityProfiles.Current.HasHistory(Agy);
     }
 

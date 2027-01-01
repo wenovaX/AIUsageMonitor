@@ -74,14 +74,6 @@ public partial class MainPage : ContentPage
     }
 
 
-    private bool _isBusy;
-    public new bool IsBusy
-    {
-        get => _isBusy;
-        set { _isBusy = value; OnPropertyChanged(); }
-    }
-
-
     public bool SupportsTray => _platformManager.Current.SupportsTray;
 
     public bool MinimizeToTray
@@ -126,6 +118,7 @@ public partial class MainPage : ContentPage
         if (_refresh.Stopping) return;
         ClearLoginNotice();
         LoginNoticeText.Text = LocalizationManager.Format(messageKey, provider.Label());
+        LoginNoticeCheck.Opacity = messageKey == "workspace.terminal_refresh_deferred" ? 0 : 1;
         LoginNoticeHint.IsVisible = messageKey == "login.agy_verified";
         // The browser usually still has focus when the CLI finishes signing in.
         if (Window is { IsActivated: false } window && !DocumentationPreview.Enabled)
@@ -456,94 +449,40 @@ public partial class MainPage : ContentPage
         IsLoginWaiting = false;
     }
 
-    internal Task RefreshWorkspaceAsync() => _refresh.RefreshAllAsync(RefreshPriority.Manual);
+    internal Task RefreshWorkspaceAsync(RefreshTrace trace) => _refresh.RefreshAllAsync(RefreshPriority.Manual, trace: trace);
 
-    private WorkspaceHomeView? RefreshShortcutTarget =>
+    private WorkspaceHomeView? ActiveWorkspace =>
         CurrentTab == "Workspace" && !IsLoginWaiting && _refresh.Loaded && !_refresh.Stopping
             ? TabContentHost.Content as WorkspaceHomeView : null;
 
     private async Task ShowAccountErrorAsync(object? account)
     {
-        var provider = account switch
-        {
-            CloudAccount => "Antigravity",
-            CodexAccount => "Codex",
-            _ => string.Empty
-        };
-        var msg = account switch
+        var key = account switch
         {
             CloudAccount cloud => cloud.LastErrorMessage,
             CodexAccount codex => codex.LastErrorMessage,
             _ => null
         };
+        if (key is null) return;
 
-        if (string.IsNullOrEmpty(provider))
-            return;
-        if (string.IsNullOrWhiteSpace(msg))
+        var provider = account is CloudAccount ? "Antigravity" : "Codex";
+        var (title, description, reconnect) = RefreshFailure.Describe(key, provider);
+        if (!reconnect)
         {
-            await DisplayAlertAsync(LocalizationManager.Text("errors.update_failed_title"),
-                LocalizationManager.Text("workspace.quota_unavailable"), LocalizationManager.Text("common.ok"));
-            return;
-        }
-
-        var title = LocalizationManager.Text("errors.update_failed_title");
-        var description = msg;
-        var msgLower = msg.ToLowerInvariant();
-        var staleCache = msgLower.Contains("invalid or zeroed quota data") || msgLower.Contains("all elements are null");
-        var authenticationExpired = !staleCache && (
-            account is CodexAccount { CliProfileId: not null } &&
-                (msg == LocalizationManager.Text("errors.codex_cli_signed_out") ||
-                 msg == LocalizationManager.Text("errors.codex_cli_wrong_account")) ||
-            msgLower.Contains("invalid_grant") ||
-            msgLower.Contains("authorization") ||
-            msgLower.Contains("unauthorized") ||
-            msgLower.Contains("authentication expired") ||
-            msgLower.Contains("token expired") ||
-            msgLower.Contains("session expired") ||
-            msgLower.Contains("expired") ||
-            msgLower.Contains("check session token") ||
-            msgLower.Contains("no refresh token") ||
-            msgLower.Contains("re-login"));
-
-        if (staleCache)
-        {
-            title = LocalizationManager.Text("errors.stale_cache_title");
-            description = LocalizationManager.Format("errors.stale_cache_detail", msg);
-        }
-        else if (authenticationExpired)
-        {
-            title = LocalizationManager.Text("errors.authentication_expired_title");
-            description = LocalizationManager.Format("errors.authentication_expired_detail", provider, msg);
-        }
-        else if (msgLower.Contains("api error"))
-        {
-            title = LocalizationManager.Text("errors.api_server_title");
-            description = LocalizationManager.Format("errors.api_server_detail", msg);
-        }
-
-        if (authenticationExpired)
-        {
-            using var promptReservation = _refresh.Operations.TryBegin();
-            if (promptReservation == null) return;
-            bool opensBrowser = account is CloudAccount or CodexAccount;
-            var prompt = opensBrowser
-                ? LocalizationManager.Format("login.browser_confirm_detail", account is CloudAccount ? "Antigravity" : provider)
-                : LocalizationManager.Text("errors.reauthenticate_prompt");
-            var shouldReauthenticate = await DisplayAlertAsync(
-                title,
-                $"{description}\n\n{prompt}",
-                LocalizationManager.Text(opensBrowser ? "login.open_browser" : "common.reauthenticate"),
-                LocalizationManager.Text("common.close"));
-
-            if (shouldReauthenticate && promptReservation.Ready && account != null)
-            {
-                promptReservation.Dispose();
-                await ReauthenticateAccountAsync(account);
-            }
+            await DisplayAlertAsync(title, description, LocalizationManager.Text("common.ok"));
             return;
         }
 
-        await DisplayAlertAsync(title, description, LocalizationManager.Text("common.ok"));
+        using var promptReservation = _refresh.Operations.TryBegin();
+        if (promptReservation == null) return;
+        var prompt = LocalizationManager.Format("login.browser_confirm_detail", provider);
+        var confirmed = await DisplayAlertAsync(title, $"{description}\n\n{prompt}",
+            LocalizationManager.Text("common.reauthenticate"), LocalizationManager.Text("common.close"));
+        if (confirmed && promptReservation.Ready && account != null)
+        {
+            promptReservation.Dispose();
+            await ReauthenticateAccountAsync(account);
+        }
     }
 
     private async Task ReauthenticateAccountAsync(object account)
@@ -572,39 +511,48 @@ public partial class MainPage : ContentPage
     {
         DismissAccountMenu();
         if (!ProviderAvailability.AccountFiles) return;
-        var providerTab = await SelectAccountFileProviderAsync();
-        if (providerTab is null)
-            return;
-
+        using var request = _refresh.Operations.TryBegin();
+        if (request == null) return;
         try
         {
+            var providerTab = await SelectAccountFileProviderAsync();
+            if (providerTab is null || !request.Ready) return;
             if (providerTab == AiProvider.Codex ? _codexAccountManager.LoadFailed : _accountManager.LoadFailed)
             {
                 await DisplayAlertAsync(providerTab.Value.Label(), LocalizationManager.Text("account.recovery"),
                     LocalizationManager.Text("common.ok"));
                 return;
             }
+            if (!await DisplayAlertAsync(LocalizationManager.Text("common.export"),
+                    LocalizationManager.Text("messages.export_privacy"), LocalizationManager.Text("common.export"),
+                    LocalizationManager.Text("common.cancel")) || !request.Ready)
+                return;
+
             var fileName = providerTab == AiProvider.Antigravity
-                ? "AIUsageMonitor_accounts.json"
-                : "AIUsageMonitor_codex_accounts.json";
+                ? $"{AppBrand.FileStem}_accounts.json"
+                : $"{AppBrand.FileStem}_codex_accounts.json";
             var json = _actions.Export(providerTab.Value);
 
             using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
             var fileSaverResult = await CommunityToolkit.Maui.Storage.FileSaver.Default.SaveAsync(fileName, stream);
             
+            if (!request.Ready) return;
+            if (fileSaverResult.Exception is { } error) throw error;
             if (fileSaverResult.IsSuccessful)
             {
                 await DisplayAlertAsync(
                     LocalizationManager.Text("messages.export_success_title"),
-                    LocalizationManager.Format("messages.export_saved", fileSaverResult.FilePath),
+                    LocalizationManager.Text("messages.export_saved"),
                     LocalizationManager.Text("common.ok"));
             }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) { }
+        catch (Exception)
         {
+            if (!request.Ready) return;
             await DisplayAlertAsync(
                 LocalizationManager.Text("errors.export_failed_title"),
-                ex.Message,
+                LocalizationManager.Text("errors.export_failed"),
                 LocalizationManager.Text("common.ok"));
         }
     }
@@ -681,39 +629,8 @@ public partial class MainPage : ContentPage
         _accountDigestCoordinator.Schedule(BuildAccountDigestEntries);
     }
 
-    private List<AccountDigestEntry> BuildAccountDigestEntries()
-    {
-        var entries = new List<AccountDigestEntry>();
-
-        // Codex accounts
-        int index = 0;
-        foreach (var acc in CodexAccounts)
-        {
-            index++;
-            if (acc.HasCredentialConflict) continue;
-            entries.Add(new AccountDigestEntry(
-                Provider: "Codex",
-                AccountName: $"Account {index}",
-                UsagePercent: 100 - acc.PrimaryRemainingPercent,
-                IsAvailable: !acc.IsRateLimited && !acc.IsTrialExpired,
-                ResetAt: acc.PrimaryResetAt
-            ));
-        }
-
-        // Take the snapshot after the notification delay, with one timestamp for all accounts.
-        foreach (var (accountIndex, model, remaining) in ProviderAccountCatalog.AntigravityDigest(Accounts, DateTimeOffset.UtcNow))
-        {
-            entries.Add(new AccountDigestEntry(
-                Provider: "Antigravity",
-                AccountName: $"Account {accountIndex} / Model {model}",
-                UsagePercent: (int)Math.Floor(100 - remaining),
-                IsAvailable: remaining > 0,
-                ResetAt: 0
-            ));
-        }
-
-        return entries;
-    }
+    private List<AccountDigestEntry> BuildAccountDigestEntries() =>
+        AccountDigest.Build(CodexAccounts, Accounts, DateTimeOffset.UtcNow);
 
     private void UpdateDisplayIndices()
     {
@@ -745,9 +662,9 @@ public partial class MainPage : ContentPage
         catch (Exception ex) { Log.Error($"Browser launch failed ({ex.GetType().Name})"); }
         if (_refresh.Stopping || visit != TabContentHost.Visit || !IsLoaded) return;
 #if WINDOWS
-        await ShowWindowsNoticeAsync("AIUsageMonitor", LocalizationManager.Text("errors.open_link"));
+        await ShowWindowsNoticeAsync(AppBrand.Name, LocalizationManager.Text("errors.open_link"));
 #else
-        try { await DisplayAlertAsync("AIUsageMonitor", LocalizationManager.Text("errors.open_link"), LocalizationManager.Text("common.ok")); }
+        try { await DisplayAlertAsync(AppBrand.Name, LocalizationManager.Text("errors.open_link"), LocalizationManager.Text("common.ok")); }
         catch (Exception ex) { Log.Error($"Browser warning unavailable ({ex.GetType().Name})"); }
 #endif
     }

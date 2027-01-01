@@ -12,6 +12,9 @@ public partial class MainPage
 {
     private sealed partial class WindowsProjectSheet
     {
+        private static bool UsesCodex(PickerAccount account) =>
+            account.Provider == AiProvider.Codex.Label() || account.Provider == AiProvider.OpenAiApi.Label();
+
         internal async Task<int?> PickAccountAsync(PickerAccount[] accounts)
         {
             var search = Input(T(_anonymous ? "picker.anonymous" : "picker.search"));
@@ -55,7 +58,7 @@ public partial class MainPage
                 var card = AccountCard(account);
                 card.Click += (_, _) => Select(index);
                 list.Children.Add(card);
-                var alias = account.Provider == AiProvider.Antigravity.Label() ? "agy" : "";
+                var alias = UsesCodex(account) ? "codex" : "agy";
                 var email = _anonymous ? "" : account.Email;
                 return (Card: card, Stroke: card.BorderBrush, Search: $"{account.Name} {email} {account.Plan} {account.Provider} {alias}");
             }).ToArray();
@@ -164,7 +167,7 @@ public partial class MainPage
 
         private U.Button AccountCard(PickerAccount account)
         {
-            var art = new WindowsAgentArt(account.Provider == AiProvider.Codex.Label());
+            var art = new WindowsAgentArt(UsesCodex(account));
             var surface = new U.StackPanel { Spacing = 3 };
             var plan = new U.Border
             {

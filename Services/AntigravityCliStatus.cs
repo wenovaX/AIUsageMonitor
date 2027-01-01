@@ -402,6 +402,11 @@ internal static class AntigravityCliStatus
         AgyCommand command, bool checkAuth = false)
     {
         var start = CliProcess.Antigravity(CliPlatform.Current, executable, home, command);
+        return await RunProcessAsync(start, token, checkAuth && home != null);
+    }
+
+    internal static async Task<string?> RunProcessAsync(ProcessStartInfo start, CancellationToken token, bool checkAuth = false)
+    {
         token.ThrowIfCancellationRequested();
         using var process = Process.Start(start);
         if (process is null)
@@ -413,7 +418,7 @@ internal static class AntigravityCliStatus
             var stdout = process.StandardOutput.ReadToEndAsync(token);
             var stderr = process.StandardError.ReadToEndAsync(token);
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(token));
-            if (checkAuth && OperatingSystem.IsWindows() && home != null)
+            if (checkAuth && OperatingSystem.IsWindows())
             {
                 token.ThrowIfCancellationRequested();
                 if ((process.ExitCode != 0 && IsAuthenticationError(await stderr)) ||

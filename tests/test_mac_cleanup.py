@@ -31,7 +31,7 @@ class MacCleanup(unittest.TestCase):
         self.temp = self.root / "build/temp"
         self.tfm = self.root / cleanup.RELEASE / "net10.0-maccatalyst"
         self.output = self.tfm / "maccatalyst-arm64"
-        self.app = self.output / "AIUsageMonitor.app"
+        self.app = self.output / "AI Deck.app"
         self.binary = write(self.app / "Contents/MacOS/AIUsageMonitor")
 
     def clean(self, preview=False, running=None):
@@ -48,8 +48,9 @@ class MacCleanup(unittest.TestCase):
             "System.Runtime.dll", "libbootstrapper.o", "libSystem.Native.a", "libxamarin-dotnet.dylib",
             "LinkerInputs.cache.xml", "NativeLink.cache.uptodate", "postprocessing.items",
             "zh-Hant/Microsoft.Maui.Controls.resources.dll",
-            "AIUsageMonitor.app.dSYM/Contents/Resources/DWARF/AIUsageMonitor",
-            "publish/AIUsageMonitor.app.dSYM/Contents/Info.plist",
+            "AI Deck.app.dSYM/Contents/Resources/DWARF/AIUsageMonitor",
+            "publish/AI Deck.app.dSYM/Contents/Info.plist",
+            "AIUsageMonitor.app.dSYM/Contents/Info.plist",
         )]
         kept = [self.binary, write(self.app / "Contents/MonoBundle/System.Runtime.dll"),
                 write(self.output / "userdata/data/accounts.json"),
@@ -68,6 +69,7 @@ class MacCleanup(unittest.TestCase):
                   write(self.output / "ko/Microsoft.Maui.Controls.resources.dll")]
         keep = [write(self.output / "ko/notes.txt"), write(self.output / "publish/release.pkg"),
                 write(self.output / "custom.dll"), write(self.output / "Other.app/AIUsageMonitor.dll"),
+                write(self.output / "AIUsageMonitor.app/Contents/MacOS/AIUsageMonitor"),
                 write(self.tfm.parent / "net10.0-windows/AIUsageMonitor.pdb")]
         self.clean()
         self.assertTrue(all(not item.exists() for item in remove))
@@ -77,6 +79,7 @@ class MacCleanup(unittest.TestCase):
         cache = write(self.temp / "work/scratch")
         sidecar = write(self.output / "AIUsageMonitor.dll")
         for file in [self.temp / "nested/UserData/data/file", self.temp / "AUTH.JSON",
+                     self.output / "publish/AI Deck.app.dSYM/account_aliases.json",
                      self.output / "publish/AIUsageMonitor.app.dSYM/account_aliases.json"]:
             with self.subTest(file=file.name):
                 write(file)
@@ -101,6 +104,7 @@ class MacCleanup(unittest.TestCase):
         (self.temp / "link").symlink_to(external.parent, target_is_directory=True)
         (self.output / "publish").symlink_to(external.parent, target_is_directory=True)
         (self.output / "AIUsageMonitor.app.dSYM").symlink_to(external.parent, target_is_directory=True)
+        (self.output / "AI Deck.app.dSYM").symlink_to(external.parent, target_is_directory=True)
         self.clean()
         self.assertFalse(self.temp.exists())
         self.assertTrue(external.exists() and self.binary.exists())

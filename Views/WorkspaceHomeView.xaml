@@ -69,9 +69,14 @@
                         <BoxView x:Name="DetailScrollSpacer" HeightRequest="0" Color="Transparent" BackgroundColor="Transparent" InputTransparent="True" />
                     </VerticalStackLayout>
                 </ScrollView>
-                <Label x:Name="EmptyAccounts" Text="{loc:Loc Key=workspace.accounts_empty}"
-                       FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextSecondary}" VerticalOptions="Center"
-                       HorizontalTextAlignment="Center" IsVisible="False" />
+                <VerticalStackLayout x:Name="EmptyState" VerticalOptions="Center" Spacing="16" IsVisible="False">
+                    <Label x:Name="EmptyAccounts" Text="{loc:Loc Key=workspace.accounts_empty}"
+                           FontSize="{StaticResource BodyTextSize}" TextColor="{DynamicResource TextSecondary}"
+                           HorizontalTextAlignment="Center" />
+                    <Button x:Name="ConnectFirstAccount" Text="{loc:Loc Key=workspace.connect_first}"
+                            HorizontalOptions="Center" Clicked="OnConnectFirstAccountClicked"
+                            Style="{StaticResource WorkspaceAccountButtonStyle}" />
+                </VerticalStackLayout>
             </Grid>
             <Border x:Name="ServiceJumpRail" Grid.Column="1" WidthRequest="34"
                     Padding="2" VerticalOptions="Center" HorizontalOptions="Center"
@@ -174,7 +179,8 @@
             <Grid x:Name="CardMenuOverlay" Grid.ColumnSpan="2" IsVisible="False">
                 <BoxView Color="Transparent" BackgroundColor="Transparent">
                     <BoxView.GestureRecognizers>
-                        <TapGestureRecognizer Buttons="Primary,Secondary" Tapped="OnCardMenuBackdropTapped" />
+                        <TapGestureRecognizer Buttons="Primary" Tapped="OnCardMenuBackdropTapped" />
+                        <TapGestureRecognizer Buttons="Secondary" Tapped="OnCardMenuBackdropSecondaryTapped" />
                     </BoxView.GestureRecognizers>
                 </BoxView>
                 <views:WorkspacePopup x:Name="CardMenu" Style="{StaticResource WorkspacePopupStyle}"

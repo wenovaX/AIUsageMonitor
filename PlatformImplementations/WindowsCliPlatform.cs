@@ -44,7 +44,7 @@ internal sealed class WindowsCliPlatform : ICliPlatform
         "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_QUOTA_PROJECT", "CLOUDSDK_CONFIG",
         "CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_ACCESS_TOKEN", "GEMINI_CLI_HOME",
         "AGY_HOME", "AGY_CLI_HOME", "CODEX_HOME", "CODEX_SQLITE_HOME",
-        "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"
+        "CODEX_API_KEY", "OPENAI_API_KEY", "AIDECK_OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"
     ];
 
     public void CreateProfileDirectory(CliTool tool, string path)
@@ -131,7 +131,7 @@ internal sealed class WindowsCliPlatform : ICliPlatform
                 continue;
             // A duplicate PATH entry must not bypass the portable copy's signature check.
             if (neighbor != null && string.Equals(Path.GetFullPath(candidate), neighbor, StringComparison.OrdinalIgnoreCase) &&
-                !PortableAgy.IsTrusted(neighbor))
+                !SignedCli.IsTrusted(neighbor, "Google LLC"))
                 continue;
             return candidate;
         }
@@ -148,16 +148,42 @@ internal sealed class WindowsCliPlatform : ICliPlatform
         }
     }
 
-    private static class PortableAgy
+#if WINDOWS_PROJECTS
+    // API credentials may only reach the expected publisher, including PATH installs.
+    // Keep the image read-locked through CreateProcess so it cannot be replaced
+    // between the signature check and the final handoff.
+    internal static SafeFileHandle LockTrustedAgy(string path) => LockSignedCli(path, "agy.exe", "Google LLC");
+    internal static SafeFileHandle LockTrustedCodex(string path) => LockSignedCli(path, "codex.exe", "OpenAI OpCo, LLC");
+
+    private static SafeFileHandle LockSignedCli(string path, string fileName, string publisher)
+    {
+        if (!Path.IsPathFullyQualified(path) ||
+            !Path.GetFileName(path).Equals(fileName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid CLI executable.");
+        var image = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (!SignedCli.IsTrusted(path, publisher)) throw new InvalidDataException("Untrusted CLI executable.");
+            return image;
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
+        }
+    }
+#endif
+
+    private static class SignedCli
     {
 #if MACCATALYST
         // The common CLI adapter assembly is also linked into the Mac app.
-        public static bool IsTrusted(string path) => false;
+        public static bool IsTrusted(string path, string publisher) => false;
 #else
         private static readonly object Gate = new();
-        private static (FileId Id, long Changed, long Modified, long Length, long CheckedAt, bool Trusted)? _last;
+        private static readonly Dictionary<string, (FileId Id, long Changed, long Modified, long Length, long CheckedAt, bool Trusted)> Cache = new();
 
-        public static bool IsTrusted(string path)
+        public static bool IsTrusted(string path, string publisher)
         {
             if (!OperatingSystem.IsWindows()) return false;
             try
@@ -170,15 +196,15 @@ internal sealed class WindowsCliPlatform : ICliPlatform
                     // including NTFS change time, and never keep the executable locked across probes.
                     if (!GetFileInformationByHandleEx(file, 0, out BasicInfo info, (uint)Marshal.SizeOf<BasicInfo>()) ||
                         !GetFileInformationByHandleEx(file, 18, out FileId id, (uint)Marshal.SizeOf<FileId>()))
-                        return Verify(path, file);
+                        return Verify(path, file, publisher);
                     long length = RandomAccess.GetLength(file);
                     long now = Environment.TickCount64;
-                    if (_last is { } last && last.Id == id && last.Changed == info.Changed &&
+                    if (Cache.TryGetValue(publisher, out var last) && last.Id == id && last.Changed == info.Changed &&
                         last.Modified == info.Modified && last.Length == length && now - last.CheckedAt < 60_000)
                         return last.Trusted;
 
-                    bool trusted = Verify(path, file);
-                    _last = (id, info.Changed, info.Modified, length, now, trusted);
+                    bool trusted = Verify(path, file, publisher);
+                    Cache[publisher] = (id, info.Changed, info.Modified, length, now, trusted);
                     return trusted;
                 }
             }
@@ -189,7 +215,7 @@ internal sealed class WindowsCliPlatform : ICliPlatform
             }
         }
 
-        private static bool Verify(string path, SafeFileHandle handle)
+        private static bool Verify(string path, SafeFileHandle handle, string publisher)
         {
             // WINTRUST_ACTION_GENERIC_VERIFY_V2 validates the file digest and the signing chain.
             // Read the publisher from that same verified chain, never from executable metadata.
@@ -214,9 +240,9 @@ internal sealed class WindowsCliPlatform : ICliPlatform
                 if (context == 0) return false;
                 using var certificate = new X509Certificate2(context);
                 var subject = certificate.SubjectName.EnumerateRelativeDistinguishedNames();
-                bool Google(string oid) => subject.Any(rdn => !rdn.HasMultipleElements &&
-                    rdn.GetSingleElementType().Value == oid && rdn.GetSingleElementValue() == "Google LLC");
-                return Google("2.5.4.3") && Google("2.5.4.10"); // Common name and organization
+                bool Matches(string oid) => subject.Any(rdn => !rdn.HasMultipleElements &&
+                    rdn.GetSingleElementType().Value == oid && rdn.GetSingleElementValue() == publisher);
+                return Matches("2.5.4.3") && Matches("2.5.4.10"); // Common name and organization
             }
             finally
             {

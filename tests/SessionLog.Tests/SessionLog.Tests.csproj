@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../../Services/AiProvider.cs" Link="AiProvider.cs" />
     <Compile Include="../../Services/AntigravityTiming.cs" Link="AntigravityTiming.cs" />
+    <Compile Include="../../Services/RefreshTrace.cs" Link="RefreshTrace.cs" />
     <Compile Include="../../Services/UiCallback.cs" Link="UiCallback.cs" />
     <Compile Include="../../Platforms/Windows/SessionLog.cs" Link="SessionLog.cs" />
   </ItemGroup>

@@ -15,6 +15,11 @@ internal sealed class AccountCleanup(
         if (target.Provider == AiProvider.Codex) await TerminalProtection.RequireIdleAsync(target.Profile);
         if (target.Provider == AiProvider.Antigravity) await Task.Run(() => AntigravityProfiles.Current.RequireIdle(target.Id));
 #endif
+#if WINDOWS_PROJECTS
+        if (target.Provider is AiProvider.GeminiApi or AiProvider.OpenAiApi &&
+            ProjectOwner.ForAccount(target.Provider, target.Id) is { } owner)
+            await ApiProjectUsageService.RequireIdleAsync(owner);
+#endif
         var path = Path.Combine(Root, $"cleanup-{Guid.NewGuid():N}.json");
         await JsonFileUtility.WriteAsync(path, target);
         await commitAccounts();
@@ -31,7 +36,8 @@ internal sealed class AccountCleanup(
                 if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path)["cleanup-".Length..], "N", out _))
                     continue;
                 if (new FileInfo(path).LinkTarget != null) throw new IOException();
-                var target = await JsonFileUtility.ReadAsync<Target>(path) ?? throw new InvalidDataException();
+                var target = JsonFileUtility.Deserialize<Target>(await AccountFileReader.ReadTextAsync(path))
+                    ?? throw new InvalidDataException();
                 await FinishAsync(path, target);
             }
             catch (Exception ex) { failures.Add(ex); }
@@ -45,7 +51,7 @@ internal sealed class AccountCleanup(
         if (new FileInfo(path).LinkTarget != null) throw new IOException();
         try
         {
-            var owners = await JsonFileUtility.ReadAsync<Owner[]>(path);
+            var owners = JsonFileUtility.Deserialize<Owner[]>(await AccountFileReader.ReadTextAsync(path));
             if (owners == null || owners.Any(o => string.IsNullOrWhiteSpace(o?.id)))
                 throw new InvalidDataException();
             return owners;
@@ -53,8 +59,41 @@ internal sealed class AccountCleanup(
         catch (FileNotFoundException) { return []; }
     }
 
+#if WINDOWS_PROJECTS
+    // API credentials live in the account list, never in the OAuth token store.
+    // Even removing the last key writes an empty list. A missing list is not
+    // proof that the deletion committed, so keep its receipt and profile.
+    private async Task FinishApiKeyAsync(string path, Target target)
+    {
+        if (target.Profile != null || target.LegacyTokenKey != null ||
+            ProjectOwner.ForAccount(target.Provider, target.Id) is not { } owner)
+            throw new InvalidDataException();
+        StorageLocation.RequireActiveStore();
+        var rows = await ApiProjectUsageService.ReadCheckedAsync(Path.Combine(Root, ApiProjectUsageService.FileName));
+        if (!rows.Any(row => ProjectOwner.ForAccount(row.Provider, row.id) == owner))
+        {
+            await Task.Run(() =>
+            {
+                if (owner.Provider == AiProvider.OpenAiApi) OpenAiTerminal.Remove(owner.AccountId);
+                else GeminiTerminal.Remove(owner.AccountId);
+            });
+            await new ProjectStore().UpdateIfAsync(c => c.ForgetAccount(owner));
+            await removeAlias(target.Provider, target.Id);
+        }
+        StorageLocation.RequireActiveStore();
+        File.Delete(path);
+    }
+#endif
+
     private async Task FinishAsync(string path, Target target)
     {
+#if WINDOWS_PROJECTS
+        if (target.Provider is AiProvider.GeminiApi or AiProvider.OpenAiApi)
+        {
+            await FinishApiKeyAsync(path, target);
+            return;
+        }
+#endif
         if (target.Provider is not (AiProvider.Codex or AiProvider.Antigravity) ||
             string.IsNullOrWhiteSpace(target.Id)) throw new InvalidDataException();
 

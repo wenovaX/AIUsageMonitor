@@ -59,6 +59,7 @@ internal sealed class ProviderSnapshots
             var current = _accounts[index];
             if (current.CacheExpiresAt > now && !_dirty.Contains(index) &&
                 current.LastUpdated == source.last_updated && current.HasError == source.HasError &&
+                (source is not CodexAccount codex || current.SubscriptionUntil == codex.SubscriptionUntil) &&
                 (source is not CloudAccount cloud || current.HasGoogleLogin == cloud.HasGoogleLogin &&
                     current.AgyLinked == cloud.AgyLinked && current.AgyNeedsRelink == cloud.AgyNeedsRelink))
             {

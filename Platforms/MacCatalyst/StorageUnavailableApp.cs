@@ -1,5 +1,6 @@
 #if MAC_PERSONAL
 using AIUsageMonitor.Localization;
+using AIUsageMonitor.Services;
 
 namespace AIUsageMonitor;
 
@@ -20,12 +21,12 @@ internal sealed class StorageUnavailableApp : Application
                 HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center,
                 Children =
                 {
-                    new Label { Text = "AIUsageMonitor", FontSize = 21, FontAttributes = FontAttributes.Bold },
+                    new Label { Text = AppBrand.Name, FontSize = 21, FontAttributes = FontAttributes.Bold },
                     new Label { Text = LocalizationManager.Text("settings.storage_unavailable"), FontSize = 15 },
                     close
                 }
             }
-        }) { Title = "AIUsageMonitor", Width = 520, Height = 320 };
+        }) { Title = AppBrand.Name, Width = 520, Height = 320 };
     }
 }
 #endif

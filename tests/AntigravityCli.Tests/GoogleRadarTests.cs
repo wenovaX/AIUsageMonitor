@@ -1,4 +1,5 @@
 using AIUsageMonitor.Models;
+using System.Net;
 
 namespace AIUsageMonitor.Services;
 
@@ -16,6 +17,55 @@ public sealed class OAuthService
 
 internal static class GoogleRadarTests
 {
+    private sealed class RejectedToken(HttpStatusCode status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (request.RequestUri!.AbsolutePath != "/token")
+                throw new Exception("Refresh continued after token was rejected");
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
+        }
+    }
+
+    private static async Task CheckRejectedTokensAsync()
+    {
+        foreach (var (status, body, reconnect) in new[]
+        {
+            (HttpStatusCode.BadRequest, """{"error":"invalid_grant","error_description":"sensitive"}""", true),
+            (HttpStatusCode.Unauthorized, """{"error":"invalid_grant"}""", true),
+            (HttpStatusCode.BadRequest, """{"error":"invalid_client","error_description":"invalid_grant"}""", false),
+            (HttpStatusCode.BadRequest, """{"error":{"code":"invalid_grant"}}""", false),
+            (HttpStatusCode.BadRequest, "invalid_grant", false),
+            (HttpStatusCode.ServiceUnavailable, """{"error":"invalid_grant"}""", false),
+            (HttpStatusCode.OK, "{}", false)
+        })
+        {
+            using var client = new HttpClient(new RejectedToken(status, body));
+            var api = new GoogleApiService(client);
+            var radar = new GoogleRadarService(api, new OAuthService());
+            var account = new CloudAccount { access_token = "old", refresh_token = "saved" };
+            account.quotas.Add(new() { ModelId = "fixture", percentage = 82 });
+            try
+            {
+                await radar.UpdateAccountDataAsync(account);
+                throw new Exception("Refresh accepted a failed token exchange");
+            }
+            catch (HttpRequestException ex)
+            {
+                if ((ex is GoogleSignInRequiredException) != reconnect ||
+                    status != HttpStatusCode.OK && ex.StatusCode != status ||
+                    ex.ToString().Contains("sensitive"))
+                    throw new Exception("Unsafe or incorrect token failure classification");
+            }
+            // The Mac metadata path remains optional when the independent CLI succeeds.
+            var metadata = await GoogleAccountMetadata.FetchAsync(api, account, CancellationToken.None);
+            if (metadata != default || account.access_token != "old" || account.refresh_token != "saved" ||
+                account.quotas is not [{ percentage: 82 }] || account.last_updated.HasValue)
+                throw new Exception("Rejected token changed account data");
+        }
+        Console.WriteLine("PASS Google invalid_grant, malformed responses, optional Mac metadata and login preservation");
+    }
+
     private sealed class Google : HttpMessageHandler
     {
         internal readonly TaskCompletionSource Context = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -43,8 +93,45 @@ internal static class GoogleRadarTests
         }
     }
 
+#if WINDOWS_PROJECTS
+    internal static async Task CheckRunningTerminalAsync(string id)
+    {
+        const string email = "fixture@example.invalid";
+        var forbidden = new Lazy<Task<string?>>(() => throw new Exception("Unexpected shared CLI probe"));
+        var timing = new AntigravityTiming(1);
+        var cli = await GoogleRadarService.ReadWindowsUsageOnWorkerAsync(id, email, default, forbidden, timing: timing,
+            requestCredits: () => throw new Exception("Unexpected CLI credit lookup"));
+        if (timing.Cli != AgyOutcome.Skipped || timing[AgyStage.Usage] != -1 ||
+            cli is not { Linked: null, NeedsRelink: null, Quotas.Count: 0, Credits: null })
+            throw new Exception("Busy agy profile was probed or its link state was inferred");
+
+        var http = new Google();
+        http.Release.SetResult();
+        using var client = new HttpClient(http);
+        var radar = new GoogleRadarService(new GoogleApiService(client), new OAuthService());
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        var account = new CloudAccount
+        {
+            id = id, email = email, access_token = "fixture", plan_type = "Pro", AgyNeedsRelink = true
+        };
+        account.quotas.Add(new()
+        {
+            ModelId = "agy-gemini", percentage = 72, WindowDurationSeconds = QuotaWindows.FiveHourWindow,
+            CachedUntil = deadline
+        });
+        await radar.UpdateAccountDataAsync(account, batchLogin: forbidden);
+        if (!account.last_updated.HasValue || account.AgyLinked || !account.AgyNeedsRelink ||
+            account.credits != 2 || account.access_token != "fixture" ||
+            !account.quotas.Any(q => q.ModelId == "gemini" && q.RemainingPercent == 50) ||
+            !account.quotas.Any(q => q.ModelId == "agy-gemini" && q.RemainingPercent == 72 && q.CachedUntil == deadline))
+            throw new Exception("Active agy blocked Google HTTP or changed its CLI state or cache deadline");
+        Console.WriteLine("PASS active agy allows Google HTTP, retains private login and preserves the quota cache deadline");
+    }
+#endif
+
     internal static async Task RunAsync()
     {
+        await CheckRejectedTokensAsync();
         foreach (string scenario in new[] { "success", "cancel", "changed", "unauthorized" })
         {
             using var stop = new CancellationTokenSource();

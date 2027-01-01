@@ -24,6 +24,186 @@ internal sealed class CodexCliService
     internal Task StopIdleAsync(Guid profile) =>
         WithProfileLockAsync(profile, () => Task.FromResult(true), CancellationToken.None);
 
+    internal Task<string[]> ListTerminalModelsAsync(Guid profile, string email, CancellationToken token) =>
+        WithTerminalServerAsync(profile, email, async server =>
+        {
+            var models = await ReadModelsAsync(server);
+            RequireEmail(await ReadIdentityAsync(server), email);
+            return models;
+        }, token);
+
+    private static async Task<string[]> ReadModelsAsync(Server server)
+    {
+        var models = new List<string>();
+        await foreach (var row in ReadPagesAsync(server, "model/list", new JsonObject { ["includeHidden"] = false }))
+        {
+            if (Property(row, "hidden").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined))
+                continue;
+            // Older catalogs omit modalities. A terminal prompt requires text input.
+            var inputs = Property(row, "inputModalities");
+            if (inputs.ValueKind != JsonValueKind.Undefined && (inputs.ValueKind != JsonValueKind.Array ||
+                !inputs.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.ValueEquals("text"))))
+                continue;
+            var model = String(row, "model") ?? String(row, "id");
+            if (TerminalLaunchOptions.IsValidModel(model)) models.Add(model!);
+        }
+        return models.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    internal Task<TerminalConversation[]> ListTerminalConversationsAsync(
+        Guid profile, string email, string folder, CancellationToken token) =>
+        WithTerminalServerAsync(profile, email, async server =>
+        {
+            var result = await ReadConversationsAsync(server, ConversationFolder(folder));
+            RequireEmail(await ReadIdentityAsync(server), email);
+            return result;
+        }, token);
+
+    internal Task ArchiveTerminalConversationAsync(Guid profile, string email, string folder,
+        TerminalConversation selected, CancellationToken token) =>
+        WithTerminalServerAsync(profile, email, server => ArchiveConversationAsync(server, folder, selected, async () =>
+        {
+            RequireEmail(await ReadIdentityAsync(server), email);
+            TerminalProtection.RequireIdle(profile);
+        }), token);
+
+#if WINDOWS_PROJECTS
+    internal Task<string[]> ListApiModelsAsync(string home, CancellationToken token) =>
+        WithApiServerAsync(home, ReadModelsAsync, token);
+
+    internal Task<TerminalConversation[]> ListApiConversationsAsync(string home, string folder, CancellationToken token) =>
+        WithApiServerAsync(home, server => ReadConversationsAsync(server, ConversationFolder(folder)), token);
+
+    internal Task ArchiveApiConversationAsync(string home, string folder, TerminalConversation selected,
+        CancellationToken token) =>
+        WithApiServerAsync(home, server => ArchiveConversationAsync(server, folder, selected, () =>
+        {
+            OpenAiTerminal.RequireIdle(home);
+            return Task.CompletedTask;
+        }), token);
+
+    // The caller serializes access to this private API home. Probes never borrow
+    // a signed-in account's server or read its credentials.
+    private static Task<T> WithApiServerAsync<T>(string home, Func<Server, Task<T>> action, CancellationToken token) =>
+        WithTerminalTimeoutAsync(async ct =>
+        {
+            OpenAiTerminal.RequireIdle(home);
+            await using var server = new Server(OpenAiTerminal.StartProbe(home)) { Token = ct };
+            await server.InitializeAsync();
+            var result = await action(server);
+            ct.ThrowIfCancellationRequested();
+            return result;
+        }, token);
+#endif
+
+    private static async Task<bool> ArchiveConversationAsync(Server server, string folder,
+        TerminalConversation selected, Func<Task> verify)
+    {
+        var cwd = ConversationFolder(folder);
+        // A picker selection can outlive its thread or account. Recheck membership
+        // in the active list and the current metadata before moving it to archive.
+        if (selected.Id == Guid.Empty || !(await ReadConversationsAsync(server, cwd)).Contains(selected))
+            throw new CodexCliException("errors.terminal_changed");
+        var id = selected.Id.ToString("D");
+        var response = await server.RequestAsync("thread/read",
+            new JsonObject { ["threadId"] = id, ["includeTurns"] = false });
+        if (Conversation(Property(response, "thread"), cwd) != selected)
+            throw new CodexCliException("errors.terminal_changed");
+        await verify();
+        server.Token.ThrowIfCancellationRequested();
+        await server.RequestAsync("thread/archive", new JsonObject { ["threadId"] = id });
+        return true;
+    }
+
+    private static string ConversationFolder(string folder)
+    {
+        if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder) || new DirectoryInfo(folder).LinkTarget != null)
+            throw new CodexCliException("errors.terminal_folder");
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+    }
+
+    private static async Task<TerminalConversation[]> ReadConversationsAsync(Server server, string cwd)
+    {
+        var filter = new JsonObject
+        {
+            ["cwd"] = cwd, ["sourceKinds"] = new JsonArray("cli"), ["archived"] = false,
+            ["sortKey"] = "updated_at", ["useStateDbOnly"] = true
+        };
+        var results = new List<TerminalConversation>();
+        await foreach (var row in ReadPagesAsync(server, "thread/list", filter))
+            if (Conversation(row, cwd) is { } item) results.Add(item);
+        return results.OrderByDescending(item => item.UpdatedAt).DistinctBy(item => item.Id).ToArray();
+    }
+
+    // Do not project the CLI's preview, title, turns or file location into the UI.
+    private static TerminalConversation? Conversation(JsonElement row, string cwd)
+    {
+        if (String(row, "source") != "cli" ||
+            Property(row, "parentThreadId").ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ||
+            Property(row, "ephemeral").ValueKind != JsonValueKind.False ||
+            Property(row, "archived").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined) ||
+            String(Property(row, "status"), "type") is not ("notLoaded" or "idle") ||
+            !Guid.TryParseExact(String(row, "id"), "D", out var id) || id == Guid.Empty ||
+            String(row, "cwd") is not { Length: > 0 } path ||
+            Property(row, "updatedAt") is not { ValueKind: JsonValueKind.Number } updated ||
+            !updated.TryGetInt64(out long seconds) || seconds is <= 0 or > 253402300799)
+            return null;
+        if (!Path.TrimEndingDirectorySeparator(path).Equals(cwd,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            return null;
+        return new(id, DateTimeOffset.FromUnixTimeSeconds(seconds));
+    }
+
+    private Task<T> WithTerminalServerAsync<T>(Guid profile, string email, Func<Server, Task<T>> action,
+        CancellationToken token) =>
+        WithTerminalTimeoutAsync(ct => WithProfileLockAsync(profile, () =>
+        {
+            var auth = new FileInfo(Path.Combine(LocalAppData.CheckedProfileDirectory(profile), "auth.json"));
+            if (!auth.Exists || auth.LinkTarget != null || auth.Length == 0)
+                throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
+            TerminalProtection.RequireIdle(profile);
+            return WithServerAsync(profile, async server =>
+            {
+                RequireEmail(await ReadIdentityAsync(server), email);
+                return await action(server);
+            }, ct);
+        }, ct), token);
+
+    private static async Task<T> WithTerminalTimeoutAsync<T>(Func<CancellationToken, Task<T>> action,
+        CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
+        try
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            return await action(timeout.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException(LocalizationManager.Text("errors.codex_cli_timeout"));
+        }
+    }
+
+    private static async IAsyncEnumerable<JsonElement> ReadPagesAsync(Server server, string method, JsonObject filter)
+    {
+        const int pageSize = 32;
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
+        for (int page = 0; page < 4; page++)
+        {
+            var parameters = filter.DeepClone().AsObject();
+            parameters["limit"] = pageSize;
+            if (cursor != null) parameters["cursor"] = cursor;
+            var response = await server.RequestAsync(method, parameters);
+            var data = Property(response, "data");
+            if (data.ValueKind != JsonValueKind.Array) throw new CodexCliException("errors.codex_cli_command");
+            foreach (var row in data.EnumerateArray().Take(pageSize)) yield return row;
+            cursor = String(response, "nextCursor");
+            if (cursor is not { Length: > 0 and <= 4096 } || !cursors.Add(cursor)) break;
+        }
+    }
+
     // Verify in a fresh app-server, then release it before handing the profile to the TTY.
     internal async Task<string> VerifyTerminalAsync(Guid profile, string email, CancellationToken token)
     {
@@ -137,7 +317,8 @@ internal sealed class CodexCliService
                 var limits = Property(response, "rateLimits");
                 var credits = Property(limits, "credits");
                 var balance = Property(credits, "balance");
-                string plan = String(limits, "planType") ?? identity.Plan;
+                var plan = String(limits, "planType");
+                if (string.IsNullOrWhiteSpace(plan)) plan = identity.Plan;
                 return new CodexUsageResponse
                 {
                     PlanType = plan,
@@ -169,36 +350,111 @@ internal sealed class CodexCliService
     {
         if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(plan) ||
             plan.Equals("free", StringComparison.OrdinalIgnoreCase)) return null;
+        return (await ReadProfileMetadataAsync(profileId, email, plan, token).ConfigureAwait(false)).Until;
+    }
 
+    // A workspace hint can only restrict the active-terminal read. The server
+    // still needs to confirm the current workspace before quotas are published.
+    internal static async Task<(string? Workspace, DateTimeOffset? Until)> ReadProfileMetadataAsync(
+        Guid profileId, string? email, string? plan, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return default;
         try
         {
-            var file = new FileInfo(Path.Combine(GetProfileDirectory(profileId), "auth.json"));
-            if (!file.Exists || file.LinkTarget != null || file.Length > 256 * 1024) return null;
+            var file = new FileInfo(Path.Combine(LocalAppData.CheckedProfileDirectory(profileId), "auth.json"));
+            if (!file.Exists || file.LinkTarget != null || file.Length > 256 * 1024) return default;
             using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var auth = await JsonDocument.ParseAsync(stream, cancellationToken: token).ConfigureAwait(false);
-            var tokens = Property(auth.RootElement, "tokens");
-            string? id = String(tokens, "account_id");
-            var parts = String(tokens, "id_token")?.Split('.', 3);
-            if (string.IsNullOrEmpty(id) || parts is not { Length: 3 } ||
-                parts[0].Length == 0 || parts[2].Length == 0 || parts[2].Contains('.')) return null;
-
-            using var payload = JsonDocument.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(parts[1]));
-            var claims = Property(payload.RootElement, "https://api.openai.com/auth");
-            if (!email.Equals(String(payload.RootElement, "email"), StringComparison.OrdinalIgnoreCase) ||
-                id != String(claims, "chatgpt_account_id") ||
-                !plan.Equals(String(claims, "chatgpt_plan_type"), StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            var value = Property(claims, "chatgpt_subscription_active_until");
-            return value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out var end) &&
-                end > DateTimeOffset.UtcNow ? end : null;
+            if (ReadProfileHint(Property(auth.RootElement, "tokens"), email) is not { } hint) return default;
+            bool paidMatch = !string.IsNullOrWhiteSpace(plan) && !plan.Equals("free", StringComparison.OrdinalIgnoreCase)
+                && ProviderPlans.SameCodexPlan(plan, hint.Plan);
+            return (hint.Id, paidMatch ? hint.Until : null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException)
         {
             // Missing or partially rewritten credentials must not break usage refresh.
-            return null;
+            return default;
         }
     }
+
+    private static (string Id, string? Plan, DateTimeOffset? Until)? ReadProfileHint(JsonElement tokens, string email)
+    {
+        var id = String(tokens, "account_id");
+        var parts = String(tokens, "id_token")?.Split('.', 3);
+        if (string.IsNullOrWhiteSpace(id) || parts is not { Length: 3 } ||
+            parts[0].Length == 0 || parts[2].Length == 0 || parts[2].Contains('.')) return null;
+
+        using var payload = JsonDocument.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(parts[1]));
+        var claims = Property(payload.RootElement, "https://api.openai.com/auth");
+        if (!email.Equals(String(payload.RootElement, "email"), StringComparison.OrdinalIgnoreCase) ||
+            id != String(claims, "chatgpt_account_id")) return null;
+        var value = Property(claims, "chatgpt_subscription_active_until");
+        return (id, String(claims, "chatgpt_plan_type"),
+            value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out var end) &&
+            end > DateTimeOffset.UtcNow ? end : null);
+    }
+
+#if WINDOWS_PROJECTS
+    // The running terminal alone owns token renewal. Never start an app-server,
+    // copy auth.json, or persist the short-lived bearer on the account.
+    internal static async Task<CodexUsageResponse> ReadActiveUsageAsync(CodexApiService api,
+        Guid profile, string email, string workspace, CancellationToken token)
+    {
+        static bool Valid(WindowSnapshot? window) => window is null or
+            { HasUsedPercent: true, UsedPercent: >= 0 and <= 100, LimitWindowSeconds: > 0,
+              ResetAt: > 0 and <= 253402300799 };
+
+        try
+        {
+            var login = await ReadAsync();
+            var usage = await api.FetchUsageAsync(login.Access, login.Id, token);
+            if (usage?.AccountId != login.Id ||
+                usage.Email != null && !email.Equals(usage.Email, StringComparison.OrdinalIgnoreCase) ||
+                usage.RateLimit is not { } limits ||
+                limits.PrimaryWindow == null && limits.SecondaryWindow == null ||
+                !Valid(limits.PrimaryWindow) || !Valid(limits.SecondaryWindow) ||
+                await ReadAsync() != login)
+                throw new TerminalBusyException();
+
+            // The API confirms the workspace, but must not change login ownership.
+            usage.AccountId = string.Empty;
+            usage.Email = null;
+            if (ProviderPlans.SameCodexPlan(usage.PlanType, login.Plan))
+                usage.SubscriptionUntil = login.Until;
+            return usage;
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested &&
+            (ex is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException ||
+             ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden }))
+        {
+            // A partial write or expired token is temporary. The terminal watcher
+            // requests a normal CLI read after exit, leaving the last good values intact.
+            throw new TerminalBusyException();
+        }
+
+        async Task<(string Id, string Access, string? Plan, DateTimeOffset? Until)> ReadAsync()
+        {
+            token.ThrowIfCancellationRequested();
+            var home = LocalAppData.CheckedProfileDirectory(profile);
+            var file = new FileInfo(Path.Combine(home, "auth.json"));
+            if (string.IsNullOrWhiteSpace(email) || !file.Exists || file.LinkTarget != null ||
+                file.Attributes.HasFlag(FileAttributes.ReparsePoint) || file.Length is <= 0 or > 256 * 1024)
+                throw new TerminalBusyException();
+            using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var auth = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+            var tokens = Property(auth.RootElement, "tokens");
+            var access = String(tokens, "access_token");
+            if (String(auth.RootElement, "auth_mode") is not (null or "chatgpt") ||
+                !string.IsNullOrEmpty(String(auth.RootElement, "OPENAI_API_KEY")) ||
+                ReadProfileHint(tokens, email) is not { } hint ||
+                !string.IsNullOrEmpty(workspace) && workspace != hint.Id ||
+                hint.Id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')) ||
+                string.IsNullOrWhiteSpace(access) || access.Any(c => c is < '!' or > '~'))
+                throw new TerminalBusyException();
+            return (hint.Id, access, hint.Plan, hint.Until);
+        }
+    }
+#endif
 
     internal Task DeleteLocalProfileAsync(Guid profileId) =>
         WithProfileLockAsync(profileId, async () =>
@@ -377,14 +633,7 @@ internal sealed class CodexCliService
             if (server == null)
             {
                 server = new Server(Start(profileId, CodexCommand.AppServer)) { Token = token };
-                await server.RequestAsync("initialize", new JsonObject
-                {
-                    ["clientInfo"] = new JsonObject
-                    {
-                        ["name"] = "ai_usage_monitor", ["title"] = "AIUsageMonitor", ["version"] = AppRelease.Version
-                    }
-                });
-                await server.SendAsync("""{"method":"initialized"}""");
+                await server.InitializeAsync();
             }
             else
                 server.Token = token;
@@ -470,6 +719,18 @@ internal sealed class CodexCliService
 
         private int _requestId;
 
+        internal async Task InitializeAsync()
+        {
+            await RequestAsync("initialize", new JsonObject
+            {
+                ["clientInfo"] = new JsonObject
+                {
+                    ["name"] = "ai_usage_monitor", ["title"] = AppBrand.Name, ["version"] = AppRelease.Version
+                }
+            });
+            await SendAsync("""{"method":"initialized"}""");
+        }
+
         public async Task SendAsync(string line)
         {
             await process.StandardInput.WriteLineAsync(line.AsMemory(), Token);
@@ -509,12 +770,4 @@ internal sealed class CodexCliService
             throw new CodexCliException("errors.codex_cli_command");
         }
     }
-}
-
-internal sealed class CodexCliAuthenticationException(string messageKey) : CodexCliException(messageKey);
-
-internal class CodexCliException(string messageKey)
-    : InvalidOperationException(LocalizationManager.Text(messageKey))
-{
-    internal string MessageKey { get; } = messageKey;
 }

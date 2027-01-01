@@ -7,8 +7,9 @@ internal readonly record struct SubscriptionDisplay(string Badge, string Detail,
 {
     internal static SubscriptionDisplay? For(ProviderAccount? account, DateTimeOffset now)
     {
-        if (account is not { HasError: false, RequiresSubscription: false, SubscriptionUntil: { } end } ||
-            !ProviderPlans.IsPaid(account.Tier) || end <= now) return null;
+        // A quota refill or an old billing period cannot predict the current end date.
+        if (account is not { HasError: false, RequiresSubscription: false, ApiMetrics: null, SubscriptionUntil: { } end } ||
+            end <= now || !ProviderPlans.IsPaid(account.Tier)) return null;
 
         var local = end.ToLocalTime();
         int days = (local.Date - now.LocalDateTime.Date).Days;

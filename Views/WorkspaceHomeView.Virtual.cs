@@ -145,7 +145,7 @@ public partial class WorkspaceHomeView
         WorkspaceGaugeTile? tile = null;
         tile = new WorkspaceGaugeTile(
             () => { if (tile?.Row is { } row) _ = SelectAccountAsync(Key(row.Account)); },
-            e => { if (tile?.Row is { } row) OpenCardMenu(Key(row.Account), e.GetPosition(WorkspaceViewport)); });
+            e => { if (tile?.Row is { } row) OnCardSecondaryTap(Key(row.Account), e); });
         _viewportPlatform.ConfigureTile(tile);
         return tile;
     }

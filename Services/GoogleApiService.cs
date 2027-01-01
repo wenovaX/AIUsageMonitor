@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -107,8 +108,31 @@ public class GoogleApiService
         });
 
         using var response = await _httpClient.PostAsync(TokenUrl, content, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized &&
+            await IsInvalidGrantAsync(response.Content, cancellationToken).ConfigureAwait(false))
+            throw new GoogleSignInRequiredException(response.StatusCode);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse, cancellationToken) ?? throw new Exception("Failed to parse token response");
+        var tokens = await response.Content.ReadFromJsonAsync(GoogleResponseJson.Default.TokenResponse, cancellationToken);
+        if (string.IsNullOrWhiteSpace(tokens?.access_token))
+            throw new HttpRequestException("Missing access token in Google refresh response.");
+        return tokens;
+    }
+
+    private static async Task<bool> IsInvalidGrantAsync(HttpContent content, CancellationToken token)
+    {
+        try
+        {
+            using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            using var json = await JsonDocument.ParseAsync(stream, cancellationToken: token).ConfigureAwait(false);
+            return json.RootElement.ValueKind == JsonValueKind.Object &&
+                json.RootElement.TryGetProperty("error", out var error) &&
+                error.ValueKind == JsonValueKind.String && error.ValueEquals("invalid_grant");
+        }
+        catch (JsonException)
+        {
+            // No OAuth error code. Preserve the original HTTP failure.
+            return false;
+        }
     }
 
     /// <summary>

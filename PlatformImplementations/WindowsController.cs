@@ -25,6 +25,7 @@ public class WindowsController : BasePlatformController
 
 #if WINDOWS
     private TaskbarIcon? _trayIcon;
+    private (bool DarkInk, int Size)? _trayAppearance;
     private WindowsTrayMenu? _trayMenu;
     private Microsoft.UI.Xaml.Window? _platformWindow;
     private AppWindow? _appWindow;
@@ -59,7 +60,7 @@ public class WindowsController : BasePlatformController
         window.Height = DocumentationPreview.Enabled ? 809 : Preferences.Default.Get("WindowHeight", 900.0);
         window.MinimumWidth = 850;
         window.MinimumHeight = 700;
-        window.Title = "AIUsageMonitor";
+        window.Title = AppBrand.Name;
 
         // MAUI draws the title area, while AppWindow draws the caption buttons.
         var titleBar = new Microsoft.Maui.Controls.TitleBar { Title = window.Title, HeightRequest = 32 };
@@ -91,6 +92,7 @@ public class WindowsController : BasePlatformController
         };
 
         window.HandlerChanged += OnWindowHandlerChanged;
+        window.Activated += OnInitialActivation;
 #endif
     }
 
@@ -104,7 +106,6 @@ public class WindowsController : BasePlatformController
         _trayIcon = menu.Icon;
         _trayIcon.DoubleClickCommand = activateCommand;
         _trayIcon.LeftClickCommand = activateCommand;
-        _trayIcon.IconSource ??= ResolveTrayIconSource();
         menu.Attach(showCommand, exitCommand);
         EnsureTrayIconInitialized();
 #endif
@@ -192,6 +193,7 @@ public class WindowsController : BasePlatformController
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_windowHandle);
         var appWindow = AppWindow.GetFromWindowId(windowId);
         _appWindow = appWindow;
+        FitWindowToDisplay();
         ApplyTitleBarTheme();
 
         appWindow.Closing -= OnAppWindowClosing;
@@ -200,6 +202,41 @@ public class WindowsController : BasePlatformController
         SessionLog.Record(SessionEvent.WindowReady);
 
         EnsureTrayIconInitialized();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    private void OnInitialActivation(object? sender, EventArgs e)
+    {
+        if (MainWindow is { } window)
+            window.Activated -= OnInitialActivation;
+        // MAUI can apply stored bounds after the handler is attached.
+        _platformWindow?.DispatcherQueue.TryEnqueue(FitWindowToDisplay);
+    }
+
+    private void FitWindowToDisplay()
+    {
+        if (_isExiting || MainWindow is not { } window || _appWindow is not { } appWindow)
+            return;
+        try
+        {
+            var area = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Nearest)?.WorkArea;
+            var dpi = GetDpiForWindow(_windowHandle);
+            if (area is not { Width: > 0, Height: > 0 } work || dpi == 0)
+                return;
+
+            var pos = appWindow.Position;
+            var size = appWindow.Size;
+            var fit = WindowPlacement.Fit(pos.X, pos.Y, size.Width, size.Height,
+                work.X, work.Y, work.Width, work.Height, dpi / 96d);
+            window.MinimumWidth = fit.MinWidth;
+            window.MinimumHeight = fit.MinHeight;
+            if (appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored }
+                && (pos.X != fit.X || pos.Y != fit.Y || size.Width != fit.Width || size.Height != fit.Height))
+                appWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(fit.X, fit.Y, fit.Width, fit.Height));
+        }
+        catch (Exception ex) { SessionLog.Record(SessionEvent.UiCallbackFailed, ex, operation: UiOperation.WindowMessage); }
     }
 
     private void OnRequestedThemeChanged(object? sender, AppThemeChangedEventArgs e) =>
@@ -320,6 +357,7 @@ public class WindowsController : BasePlatformController
                 _trayIcon.LeftClickCommand = null;
                 _trayIcon.DoubleClickCommand = null;
                 _trayMenu?.Detach();
+                _trayIcon.Icon = null;
             }
             catch (Exception ex)
             {
@@ -335,12 +373,23 @@ public class WindowsController : BasePlatformController
 
     private void EnsureTrayIconInitialized()
     {
-        if (_isExiting || _trayIcon is null || _isTrayIconInitialized)
+        if (_isExiting || _trayIcon is null)
             return;
 
         try
         {
-            _trayIcon.IconSource ??= ResolveTrayIconSource();
+            // The shell and app themes can differ, even when both follow Windows.
+            var appearance = (DarkInk: UsesLightTaskbar(), Size: GetSystemMetrics(49)); // SM_CXSMICON
+            if (_trayAppearance != appearance)
+            {
+                // Load the matching ICO frame directly. TaskbarIcon disposes the previous Icon on change.
+                if (FindTrayAsset(appearance.DarkInk ? "weave-dark.ico" : "weave-light.ico") is { } path)
+                    _trayIcon.Icon = new System.Drawing.Icon(path, appearance.Size, appearance.Size);
+                else if ((FindTrayAsset("weave.scale-100.png") ?? FindTrayAsset("weave.png")) is { } fallback)
+                    _trayIcon.IconSource = ImageSource.FromFile(fallback);
+                _trayAppearance = appearance;
+            }
+            if (_isTrayIconInitialized) return;
             _trayIcon.ForceCreate(false);
             _isTrayIconInitialized = _trayIcon.IsCreated;
 
@@ -351,7 +400,6 @@ public class WindowsController : BasePlatformController
                     if (_isExiting || _trayIcon is null)
                         return;
 
-                    _trayIcon.IconSource ??= ResolveTrayIconSource();
                     _trayIcon.ForceCreate(false);
                     _isTrayIconInitialized = _trayIcon.IsCreated;
                 });
@@ -363,26 +411,36 @@ public class WindowsController : BasePlatformController
         }
     }
 
-    private ImageSource ResolveTrayIconSource()
+    private static bool UsesLightTaskbar()
     {
-        const string trayIconFileName = "trayicon.ico";
+        try
+        {
+            return Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "SystemUsesLightTheme", 0) is 1;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    private static string? FindTrayAsset(string fileName)
+    {
         // The standalone EXE extracts the ICO alongside native runtime files.
         var nativeDirectories = (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? "")
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         foreach (var directory in nativeDirectories.Prepend(AppContext.BaseDirectory))
         {
-            var iconPath = Path.Combine(directory, trayIconFileName);
+            var iconPath = Path.Combine(directory, fileName);
             if (File.Exists(iconPath))
-                return ImageSource.FromFile(iconPath);
+                return iconPath;
         }
 
-        return new GeneratedIconSource
-        {
-            Text = "A",
-            Background = new SolidColorBrush(Color.FromArgb("#10b981")),
-            Foreground = new SolidColorBrush(Colors.White),
-            FontSize = 72
-        };
+        return null;
     }
 
     private void ShowBackgroundNotification()
@@ -393,7 +451,7 @@ public class WindowsController : BasePlatformController
         try
         {
             _trayIcon?.ShowNotification(
-                "AIUsageMonitor",
+                AppBrand.Name,
                 LocalizationManager.Text("tray.background_notification"),
                 NotificationIcon.Info,
                 customIconHandle: null,
@@ -434,6 +492,15 @@ public class WindowsController : BasePlatformController
         {
             case 0x001A when wParam == 0x1043: // WM_SETTINGCHANGE, SPI_SETCLIENTAREAANIMATION
                 ClientAnimationChanged?.Invoke(this, EventArgs.Empty);
+                break;
+            case 0x001A when wParam == 0x002F: // SPI_SETWORKAREA
+            case 0x007E: // WM_DISPLAYCHANGE
+            case 0x02E0: // WM_DPICHANGED
+                _platformWindow?.DispatcherQueue.TryEnqueue(FitWindowToDisplay);
+                goto case 0x031A;
+            case 0x001A when wParam == IntPtr.Zero: // WM_SETTINGCHANGE, including ImmersiveColorSet
+            case 0x031A: // WM_THEMECHANGED
+                _platformWindow?.DispatcherQueue.TryEnqueue(EnsureTrayIconInitialized);
                 break;
             case 0x0016 when wParam != IntPtr.Zero: // WM_ENDSESSION, confirmed logoff or shutdown
                 SessionLog.Record(SessionEvent.SystemSessionEnding);

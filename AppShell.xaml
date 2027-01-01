@@ -4,7 +4,8 @@
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
     xmlns:loc="clr-namespace:AIUsageMonitor.Localization"
-    Title="AIUsageMonitor">
+    xmlns:services="clr-namespace:AIUsageMonitor.Services"
+    Title="{x:Static services:AppBrand.Name}">
 
     <ShellContent
         Title="{loc:Loc Key=common.home}"
