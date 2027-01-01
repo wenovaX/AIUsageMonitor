@@ -712,10 +712,10 @@ public partial class MainPage : ContentPage
         await OpenLinkAsync("https://openai.com/codex/");
 
     internal async void OnOpenGitHubSourceClicked(object? sender, EventArgs e) =>
-        await OpenLinkAsync("https://github.com/wenovaX/AIUsageMonitor");
+        await OpenLinkAsync("https://github.com/wenovaX/AiDeck");
 
     internal async void OnOpenGitHubReleasesClicked(object? sender, EventArgs e) =>
-        await OpenLinkAsync("https://github.com/wenovaX/AIUsageMonitor/releases");
+        await OpenLinkAsync("https://github.com/wenovaX/AiDeck/releases");
 
     internal async void OnSlackTestClicked(object? sender, EventArgs e)
     {

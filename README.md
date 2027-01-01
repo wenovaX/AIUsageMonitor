@@ -11,7 +11,7 @@ Compare reset times, pick an account and open your project.
 
 Already using AIUsageMonitor? [Keep your accounts when updating](USAGE_GUIDE.md#updating-from-aiusagemonitor).
 
-1. **Windows** — Download the ZIP from [Releases](https://github.com/wenovaX/AIUsageMonitor/releases), extract it, and run `AIDeck.exe` (`AIUsageMonitor.exe` in older releases).<br>
+1. **Windows** — Download the ZIP from [Releases](https://github.com/wenovaX/AiDeck/releases), extract it, and run `AIDeck.exe` (`AIUsageMonitor.exe` in older releases).<br>
    **Mac** — Follow the [Mac build guide](MAC_PORT.kr.md) (in Korean).
 2. Open **Manage accounts → Add Account**, choose a service, and sign in.
 3. Select a card to see [exact reset times and available credits](USAGE_GUIDE.md#read-a-card).

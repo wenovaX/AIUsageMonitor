@@ -11,7 +11,7 @@
 
 AIUsageMonitor를 쓰고 계신가요? [기존 로그인 정보를 유지하며 업데이트하세요](USAGE_GUIDE.md#aiusagemonitor에서-업데이트하기).
 
-1. **Windows**에서는 [릴리스](https://github.com/wenovaX/AIUsageMonitor/releases)에서 ZIP을 받아 압축을 풀고 `AIDeck.exe`를 실행하세요. 이전 버전은 `AIUsageMonitor.exe`입니다.<br>
+1. **Windows**에서는 [릴리스](https://github.com/wenovaX/AiDeck/releases)에서 ZIP을 받아 압축을 풀고 `AIDeck.exe`를 실행하세요. 이전 버전은 `AIUsageMonitor.exe`입니다.<br>
    **Mac**에서는 [Mac 빌드 가이드](MAC_PORT.kr.md)를 따라 앱을 실행하세요.
 2. **계정 관리 → 계정 추가**에서 서비스를 선택하고 로그인하세요.
 3. 카드를 누르면 [정확한 초기화 시각과 크레딧 잔액](USAGE_GUIDE.md#카드-읽는-법)을 확인할 수 있습니다.
