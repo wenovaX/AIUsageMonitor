@@ -81,34 +81,38 @@ public partial class MainPage
             expectedTarget: selectedTarget);
     }
 
-    internal async Task ManageProjectAsync(Project? item, string action)
+    internal async Task<bool> ManageProjectAsync(Project? item, string action, string? suggestedFolder = null)
     {
         using var request = _refresh.Operations.TryBegin();
-        if (request == null) return;
-        if (TabContentHost.Content is not ProjectsTabView source) return;
+        if (request == null || TabContentHost.Content is not ProjectsTabView source) return false;
         int visit = ProjectVisit;
         bool anonymous = IsAnonymousMode;
+        if (suggestedFolder != null && (anonymous || item != null || action != "new")) return false;
         bool Current() => IsProjectVisit(source, visit) && anonymous == IsAnonymousMode;
         string T(string key) => LocalizationManager.Text(key);
         var store = new ProjectStore();
+        string? checkDuplicate = null;
         Action<ProjectCatalog> edit;
         if (action == "favorite" && item != null)
             edit = c => c.Favorite(item.Id, !item.IsFavorite);
         else if (action == "delete" && item != null)
         {
-            if (!await DisplayAlertAsync(item.Name, T("projects.confirm"), T("projects.delete"), T("common.cancel"))) return;
+            if (!await DisplayAlertAsync(item.Name, T("projects.confirm"), T("projects.delete"), T("common.cancel"))) return false;
             edit = c => c.Remove(item.Id);
         }
         else
         {
             string[][] rows = item == null ? [] : [[item.Id.ToString("N"), item.Name,
                 .. item.RootPath == null ? Array.Empty<string>() : item.AdditionalFolders.Insert(0, item.RootPath).ToArray()]];
+            if (suggestedFolder != null)
+                rows = [["", Path.GetFileName(suggestedFolder), suggestedFolder]];
             var answer = await ChooseAgentProjectAsync(null, T("projects.nav"), rows, "edit", item);
-            if (!Current() || !request.Ready || answer is not [["edit", _, var name, var description, var badge], var folders, _]) return;
+            if (!Current() || !request.Ready || answer is not [["edit", _, var name, var description, var badge], var folders, _]) return false;
             var root = folders.FirstOrDefault();
+            if (suggestedFolder != null) checkDuplicate = root;
             if (item != null && item.RootPath != root && item.RootPath != null &&
-                !await DisplayAlertAsync(item.Name, T("projects.change"), T("projects.save"), T("common.cancel"))) return;
-            if (!Current() || !request.Ready) return;
+                !await DisplayAlertAsync(item.Name, T("projects.change"), T("projects.save"), T("common.cancel"))) return false;
+            if (!Current() || !request.Ready) return false;
             try
             {
                 if (folders.Length > 0)
@@ -117,7 +121,7 @@ public partial class MainPage
             catch (Exception ex) when (ex is IOException or InvalidDataException or CodexCliException)
             {
                 if (Current() && request.Ready) await ShowProjectErrorAsync("errors.terminal_folder");
-                return;
+                return false;
             }
             var style = int.Parse(badge, System.Globalization.CultureInfo.InvariantCulture);
             edit = c =>
@@ -126,14 +130,27 @@ public partial class MainPage
                 else c.Edit(item.Id, name, root, [.. folders.Skip(1)], item.IsFavorite, description, style);
             };
         }
-        if (!request.Ready || !Current()) return;
+        if (!request.Ready || !Current()) return false;
         var result = await request.RunAsync(async () =>
         {
             var token = request.Token;
-            await WithFeedbackAsync(Task.Run(() => store.UpdateAsync(edit, token), token), "progress.updating");
-            return new();
+            bool duplicate = false;
+            await WithFeedbackAsync(Task.Run(() => store.UpdateIfAsync(catalog =>
+            {
+                // Recheck under the catalog lock in case a parallel launch added the root.
+                if (checkDuplicate != null && catalog.Projects.Any(p => WorkspaceDiscovery.Paths.Equals(
+                        p.RootPath, Path.TrimEndingDirectorySeparator(checkDuplicate))))
+                {
+                    duplicate = true;
+                    return false;
+                }
+                edit(catalog);
+                return true;
+            }, token), token), "progress.updating");
+            return new(ErrorKey: duplicate ? "discovery.duplicate" : null);
         }, "errors.terminal_recent");
         if (Current() && result?.ErrorKey is string error) await ShowProjectErrorAsync(error);
+        return Current() && result is { ErrorKey: null };
     }
 }
 #endif

@@ -13,64 +13,79 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
         {
             if (codex.IsReadOnly) return new(ErrorKey: "account.recovery");
             request.Check(AiProvider.Codex, existing);
-            var previous = existing?.CliProfileId;
-            var retire = previous;
+            var targetProfile = existing?.CliProfileId;
 #if MAC_PERSONAL || WINDOWS_PROJECTS
-            await TerminalProtection.RequireIdleAsync(previous);
+            await TerminalProtection.RequireIdleAsync(targetProfile);
             request.Check(AiProvider.Codex, existing);
-            if (existing?.CliProfileId != previous) throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
 #endif
             CodexAccount? connected = null;
             bool migrated = false;
+            Guid? discard = null;
 
             async Task SaveAsync(Guid profile, CodexCliService.Identity identity)
             {
-                var match = codex.Accounts.FirstOrDefault(a =>
-                    string.Equals(a.email, identity.Email, StringComparison.OrdinalIgnoreCase));
-#if MAC_PERSONAL || WINDOWS_PROJECTS
-                var matchedProfile = match?.CliProfileId;
-                await TerminalProtection.RequireIdleAsync(matchedProfile);
-                request.Check(AiProvider.Codex, match);
-                if (match?.CliProfileId != matchedProfile) throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
-#endif
-                if (match?.CliProfileId != null && match != existing)
-                    throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
+                request.Check(AiProvider.Codex, existing);
+                var matches = codex.Accounts.Where(row =>
+                    string.Equals(row.email, identity.Email, StringComparison.OrdinalIgnoreCase)).ToArray();
+                var match = existing;
+                if (match == null)
+                {
+                    // An email can belong to multiple workspaces. Never choose one by list order.
+                    if (matches.Length > 1)
+                    {
+                        var profiles = matches.Select(row => row.CliProfileId).ToArray();
+                        int index = await Task.Run(() => MatchLogin(profiles, profile, identity.Email), request.Token);
+                        match = matches[index];
+                        if (match.CliProfileId != profiles[index])
+                            throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+                    }
+                    else match = matches.SingleOrDefault();
+                }
+                else if (!matches.Contains(match) || (matches.Length > 1 && targetProfile == null))
+                    throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
 
-                var account = existing ?? match ?? new CodexAccount
+                var previous = existing != null ? targetProfile : match?.CliProfileId;
+                var account = match ?? new CodexAccount
                 {
                     name = identity.Email.Split('@')[0], email = identity.Email, IsAnonymous = anonymous
                 };
+                void CheckIdentity()
+                {
+                    request.Check(AiProvider.Codex, match);
+                    if (account.CliProfileId != previous ||
+                        !string.Equals(account.email, identity.Email, StringComparison.OrdinalIgnoreCase))
+                        throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+                    if (previous.HasValue && codex.Accounts.Any(a => a != account && a.CliProfileId == previous))
+                        throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
+                }
+
                 async Task CommitAsync()
                 {
-                    request.Check(AiProvider.Codex, existing ?? match);
-#if MAC_PERSONAL || WINDOWS_PROJECTS
-                    void CheckIdentity()
-                    {
-                        request.Check(AiProvider.Codex, existing ?? match);
-                        if (account.CliProfileId != previous ||
-                            !string.Equals(account.email, identity.Email, StringComparison.OrdinalIgnoreCase))
-                            throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
-                    }
-                    bool keepHome = previous is Guid id && await Task.Run(() => TerminalSessions.HasHistory(id), request.Token);
                     CheckIdentity();
-                    if (previous is Guid retained && keepHome)
+                    if (previous is Guid retained)
                     {
-                        if (codex.Accounts.Any(a => a != account && a.CliProfileId == retained))
-                            throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
-                        await cli.StopIdleAsync(retained);
-                        CheckIdentity();
-                        await TerminalProtection.ReauthenticateAsync(retained, profile, () =>
+                        // A backup includes the card, not its login. Keep a home
+                        // whose previous owner cannot be verified completely separate.
+                        Task RecoverMissingAsync()
                         {
                             CheckIdentity();
-                            return codex.SaveCliLoginAsync(account, retained, identity.Plan);
-                        });
-                        retire = profile;
+                            if (matches.Length != 1)
+                                throw new CodexCliAuthenticationException("errors.codex_cli_unverified");
+                            return codex.SaveCliLoginAsync(account, profile, identity.Plan, request.Token, () =>
+                            {
+                                CheckIdentity();
+                                TerminalProtection.RequireMissingLogin(retained);
+                            });
+                        }
+
+                        await cli.ReauthenticateAsync(retained, profile, identity.Email, () =>
+                        {
+                            CheckIdentity();
+                            return codex.SaveCliLoginAsync(account, retained, identity.Plan, request.Token);
+                        }, request.Token, existing == null ? null : RecoverMissingAsync);
+                        if (account.CliProfileId == retained) discard = profile;
                     }
-                    else
-#endif
-                    {
-                        await codex.SaveCliLoginAsync(account, profile, identity.Plan);
-                    }
+                    else await codex.SaveCliLoginAsync(account, profile, identity.Plan, request.Token);
                     connected = account;
                     migrated = match != null && previous == null;
                 }
@@ -90,13 +105,30 @@ internal sealed partial class AccountActions(AccountManagerService google, Codex
             catch (CodexCliException ex) { return new(ErrorKey: ex.MessageKey); }
             catch (TimeoutException) { return new(ErrorKey: "errors.codex_cli_timeout"); }
             // Cleanup must never throw inside LoginAndSaveAsync's rollback boundary.
-            if (retire is Guid old && !codex.Accounts.Any(a => a.CliProfileId == old))
-                await cli.DiscardProfileAsync(old);
+            if (discard is Guid staged) await cli.DiscardProfileAsync(staged);
             if (migrated && connected != null && !google.LoadFailed && !google.Accounts.Any(a => a.id == connected.id) &&
                 !codex.Accounts.Any(a => a != connected && (a.id == connected.id || a.account_id == connected.id)))
                 await tokens.RemoveTokensAsync(connected.id);
             return new(connected);
         }, "errors.codex_cli_login_failed");
+
+    private static int MatchLogin(Guid?[] profiles, Guid candidate, string email)
+    {
+        var login = ExternalLogin.TryCodexProfile(candidate, email)
+            ?? throw new CodexCliAuthenticationException("errors.codex_cli_unverified");
+        int match = -1;
+        for (int i = 0; i < profiles.Length; i++)
+        {
+            // An unreadable sibling may be another copy of the same login.
+            // Only the user can select the intended card in that case.
+            if (profiles[i] is not Guid id || ExternalLogin.TryCodexProfile(id, email) is not { } candidateLogin)
+                throw new CodexCliAuthenticationException("errors.codex_cli_unverified");
+            if (candidateLogin != login) continue;
+            if (match >= 0) throw new CodexCliAuthenticationException("errors.codex_cli_duplicate");
+            match = i;
+        }
+        return match >= 0 ? match : throw new CodexCliAuthenticationException("errors.codex_cli_wrong_account");
+    }
 
     internal string Export(AiProvider provider) => files.Export(provider);
 

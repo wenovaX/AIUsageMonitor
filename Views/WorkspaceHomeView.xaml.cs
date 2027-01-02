@@ -246,7 +246,10 @@ public partial class WorkspaceHomeView : MainPageTabView
         if (_cardMenuAccount is { } menuAccount)
         {
             var target = rows.FirstOrDefault(row => Key(row.Account) == menuAccount)?.Account;
-            if (target is null)
+            // Close a changed action list instead of moving Delete under the pointer.
+            if (target is null || target.HasCredentialConflict ||
+                (CardMenuOverlay is { IsVisible: true, InputTransparent: false } && menuAccount.Provider == AiProvider.Codex &&
+                 CardMenuCodex.IsVisible != target.CanReauthenticateCodex))
                 DismissCardMenu(restoreFocus: false);
             else
             {
@@ -773,9 +776,11 @@ public partial class WorkspaceHomeView : MainPageTabView
         CardMenuRefresh.IsVisible = CardMenuDivider.IsVisible = account.CanRefresh;
         CardMenuRefresh.IsEnabled = CanRefreshAccount(account);
         UpdateCardMenuActions(account);
+        // The provider-specific login actions share one row.
+        var login = CardMenuCodex.IsVisible ? CardMenuCodex : CardMenuAgy;
         CardMenu.HeightRequest = (account.CanRefresh ? 77 : 39) +
             (CardMenuTerminal.IsVisible ? CardMenuTerminal.HeightRequest + CardMenuTerminal.Margin.VerticalThickness : 0) +
-            (CardMenuAgy.IsVisible ? CardMenuAgy.HeightRequest + CardMenuAgy.Margin.VerticalThickness : 0);
+            (login.IsVisible ? login.HeightRequest + login.Margin.VerticalThickness : 0);
         Grid.SetRowSpan(CardMenuDelete, account.CanRefresh ? 1 : 3);
         Grid.SetRow(CardMenuDelete, account.CanRefresh ? 2 : 0);
         const double inset = 4;
@@ -792,7 +797,7 @@ public partial class WorkspaceHomeView : MainPageTabView
         CardMenu.Reveal();
         if (CardMenuRefresh.IsVisible && CardMenuRefresh.IsEnabled) CardMenuRefresh.Focus();
         else if (CardMenuTerminal.IsVisible && CardMenuTerminal.IsEnabled) CardMenuTerminal.Focus();
-        else if (CardMenuAgy.IsVisible && CardMenuAgy.IsEnabled) CardMenuAgy.Focus();
+        else if (login.IsVisible && login.IsEnabled) login.Focus();
         else CardMenuDelete.Focus();
     }
 
@@ -847,6 +852,16 @@ public partial class WorkspaceHomeView : MainPageTabView
 
         DismissCardMenu();
         await page.RefreshWorkspaceAccountAsync(key.Provider, key.Id, source);
+    }
+
+    private async void OnCardMenuCodexClicked(object? sender, EventArgs e)
+    {
+        if (DocumentationPreview.Enabled || !CardMenuCodex.IsVisible ||
+            _cardMenuAccount is not { Provider: AiProvider.Codex } key ||
+            BindingContext is not MainPage page) return;
+
+        DismissCardMenu(restoreFocus: false);
+        await page.ReauthenticateWorkspaceCodexAsync(key.Id);
     }
 
     private async void OnCardMenuDeleteClicked(object? sender, EventArgs e)
@@ -1005,6 +1020,7 @@ public partial class WorkspaceHomeView : MainPageTabView
 
     private void UpdateCardMenuActions(ProviderAccount account)
     {
+        CardMenuCodex.IsVisible = account.Provider == AiProvider.Codex && account.CanReauthenticateCodex;
         CardMenuTerminal.IsVisible = CanLaunch(account);
 #if MAC_PERSONAL || WINDOWS_PROJECTS
         if (CardMenuTerminal.IsVisible) SetTerminalLabel(CardMenuTerminal, account, reveal: true);

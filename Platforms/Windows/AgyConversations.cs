@@ -1,5 +1,4 @@
 #if WINDOWS_PROJECTS
-using System.Text.RegularExpressions;
 using AIUsageMonitor.PlatformImplementations;
 
 namespace AIUsageMonitor.Services;
@@ -8,21 +7,7 @@ namespace AIUsageMonitor.Services;
 // never determine which workspace a conversation belongs to.
 internal static class AgyConversations
 {
-    private const string Row = @"^\s*(?<id>[0-9a-fA-F-]{36})\s+[\d.]+\s+[KMGT]?i?B\s+\d{4}-\d\d-\d\d\s+";
-    private static readonly Regex Idle = new(Row + @"\d\d:\d\d\s+idle(?:\s|$)", RegexOptions.NonBacktracking);
-    private static readonly Regex Main = new(Row + @"main(?:\s|$)", RegexOptions.NonBacktracking);
-
-    internal static IEnumerable<Guid> Ids(string output, bool preview)
-    {
-        if (output.Length > 4_194_304) throw new InvalidDataException();
-        using var lines = new StringReader(output);
-        while (lines.ReadLine() is { } line)
-        {
-            var row = (preview ? Main : Idle).Match(line);
-            if (row.Success && Guid.TryParseExact(row.Groups["id"].Value, "D", out var id) && id != Guid.Empty)
-                yield return id;
-        }
-    }
+    internal static IEnumerable<Guid> Ids(string output, bool preview) => AgyConversationStatus.Ids(output, preview);
 
     internal static bool OnlyTarget(string preview, Guid target) =>
         preview.Contains("Matched 1 conversation(s) to delete", StringComparison.Ordinal) &&

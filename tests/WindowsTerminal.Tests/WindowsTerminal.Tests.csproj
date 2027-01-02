@@ -9,11 +9,17 @@
   <Import Project="../AccountSources.props" />
   <Import Project="../CliSources.props" />
   <ItemGroup>
+    <AssemblyMetadata Include="ApplicationDisplayVersion" Value="1.0.0" />
     <Compile Include="../../Platforms/Windows/AgyConversationIndex.cs" />
     <Compile Include="../../Platforms/Windows/AgyConversations.cs" />
     <Compile Include="../../Services/AppBrand.cs" Link="AppBrand.cs" />
     <Compile Include="../../Platforms/Windows/WindowsCliTerminal.cs;../../Platforms/Windows/GeminiTerminal.cs;../../Platforms/Windows/OpenAiTerminal.cs;../../Platforms/Windows/ApiTerminalProfiles.cs;../../Services/DesktopTerminal.cs" />
     <Compile Include="../../Services/Projects/*.cs;../../Services/Terminal*.cs" />
+    <Compile Include="../../Services/ExternalConversation*.cs;../../ViewModels/ExternalConversationList.cs" />
+    <Compile Include="../../Services/CodexProfileIndex.cs;../../ViewModels/CodexMatchPresenter.cs" />
+    <Compile Include="../../Services/CodexCliService.Context.cs;../../Services/CodexContext*.cs;../../Services/CodexTurn*.cs" />
+    <Compile Include="../../ViewModels/CodexContextPresenter.cs" />
+    <Compile Include="../WorkspaceDiscovery.Tests/WorkspaceIndexReaderTests.cs" Link="WorkspaceIndexReaderTests.cs" />
     <Compile Include="../../Services/LocalAppData.cs;../../Services/JsonFileUtility.cs;../../Services/CodexCliService.cs;../../Services/AppRelease.cs" />
     <Compile Include="../../Services/AntigravityProfiles.cs;../../Services/AntigravityCliStatus.cs" />
     <Compile Include="../../Services/GoogleApiService.cs;../../Services/GoogleRadarService.cs;../../Services/GoogleAccountMetadata.cs" />

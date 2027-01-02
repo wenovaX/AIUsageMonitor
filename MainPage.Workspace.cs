@@ -74,6 +74,16 @@ public partial class MainPage
         _refresh.IsOffline ? Task.CompletedTask : _refresh.RefreshAllAsync(RefreshPriority.Manual, AiProvider.Antigravity,
             trace: RefreshTrace.Start(RefreshSource.Settings));
 
+    internal Task ReauthenticateWorkspaceCodexAsync(string id)
+    {
+        if (DocumentationPreview.Enabled || ActiveWorkspace == null ||
+            _directory.Find(AiProvider.Codex, id) is not CodexAccount account ||
+            !ProviderAccountCatalog.CanReauthenticateCodex(account)) return Task.CompletedTask;
+        if (_codexAccountManager.IsReadOnly)
+            return ShowOperationErrorAsync(new(ErrorKey: "account.recovery"), AiProvider.Codex.Label());
+        return LoginViaCodexCliAsync(account);
+    }
+
     internal Task RefreshWorkspaceAccountAsync(AiProvider provider, string accountId, RefreshSource source)
     {
         if (ActiveWorkspace is not { } home ||

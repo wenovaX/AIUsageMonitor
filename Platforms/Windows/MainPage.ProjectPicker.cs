@@ -241,7 +241,10 @@ public partial class MainPage
             bool browse = mode == "recent";
             var forgotten = new HashSet<string>();
             var folders = new List<string>();
-            var name = Input(T("projects.name"), edit?.Name ?? "");
+            // As on Mac, an empty project ID seeds the Save form without launching a session.
+            var draft = mode == "edit" && edit == null && recent.Length > 0;
+            if (draft && (_anonymous || recent is not [["", _, _]])) return null;
+            var name = Input(T("projects.name"), draft ? recent[0][1] : edit?.Name ?? "");
             var description = Input(T("projects.note"), edit?.Description ?? "");
             var badge = new U.ComboBox { Width = 78 };
             foreach (var (mark, tone) in ProjectsTabView.Badges) badge.Items.Add(Text(mark, tone, 17));
@@ -464,7 +467,7 @@ public partial class MainPage
                 Navigate();
             };
 #if DOCUMENTATION_PREVIEW
-            _checkSheet = () => CheckNavigationAsync(mode, () => current, Navigate, Confirm,
+            _checkSheet = () => CheckNavigationAsync(mode, draft, () => current, Navigate, Confirm,
                 AddFolders, folders, name, description, badge, hint, viewport, () => Show("launch", recent[0]));
 #endif
             var result = await WindowsDialogs.TryShowAsync(_dialog);

@@ -39,16 +39,19 @@ public static class JsonFileUtility
     }
 
     public static async Task WriteAsync<T>(string path, T value, JsonSerializerOptions? options = null,
-        Action<string, string>? verify = null)
+        Action<string, string>? verify = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         StorageLocation.RequireActiveStore();
         var json = Serialize(value, options);
         var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            await File.WriteAllTextAsync(temporaryPath, json, Utf8);
+            await File.WriteAllTextAsync(temporaryPath, json, Utf8, cancellationToken);
             verify?.Invoke(temporaryPath, json);
             StorageLocation.RequireActiveStore();
+            // The move commits the write. Never report cancellation after it succeeds.
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, path, overwrite: true);
         }
         finally

@@ -19,6 +19,7 @@
     <Compile Include="../../Services/AppBrand.cs" Link="AppBrand.cs" />
     <Compile Include="../../Services/AccountFileData.cs;../../Services/AccountFileReader.cs" />
     <Compile Include="../../Services/Projects/*.cs" />
+    <Compile Include="../../Services/ExternalConversationLogin.cs" />
     <Compile Include="../../Services/TerminalProtection.cs;../../Services/TerminalSessions.cs;../../Services/TerminalProjects.cs;../../Services/AntigravityProfiles.cs;../../Services/AntigravityCliStatus.cs" />
     <Compile Include="../../ViewModels/WorkspaceHomeViewModel.cs;../../Services/WorkspaceAliases.cs;../../Services/WorkspaceViewOptions.cs;../../Services/DocumentationPreview.cs" />
     <Compile Include="../../Services/AccountOperations.cs;../../Services/AccountActions.cs;../../Services/AccountCleanup.cs;../../Services/AccountFileService.cs;../../Services/AccountManagerService.cs;../../Services/ApiProjectUsageService.cs" />
@@ -28,5 +29,6 @@
     <Compile Include="../AccountCleanup.Tests/TestSecureStorage.cs" Link="TestSecureStorage.cs" />
     <AssemblyMetadata Include="ApplicationDisplayVersion" Value="1.0.0" />
     <Compile Include="../../Services/LocalAppData.cs;../../Services/CodexCliService.cs;../../Services/AppRelease.cs" />
+    <Compile Include="../../Services/CodexCliService.Context.cs;../../Services/CodexContext.cs" />
   </ItemGroup>
 </Project>

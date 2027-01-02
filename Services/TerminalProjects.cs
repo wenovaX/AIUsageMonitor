@@ -59,6 +59,7 @@ internal sealed record TerminalModel(string Id, string[] Efforts)
 
 internal sealed record TerminalLaunchOptions(string? Model = null, Guid? Conversation = null, string? CodexEffort = null)
 {
+    internal bool WithContext { get; init; }
     internal static readonly string[] CodexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
     internal static readonly string[] AgyEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
 

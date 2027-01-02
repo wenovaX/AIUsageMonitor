@@ -1,39 +1,29 @@
 # Release Notes
 
-## Unreleased
+## v1.5.0
 
 ### English
 
 **AIUsageMonitor is now AI Deck.** [Keep your accounts when updating](USAGE_GUIDE.md#updating-from-aiusagemonitor).
 
-- See which account to use when the browser asks you to sign in again.
-- On Windows, [choose a model and reasoning effort](USAGE_GUIDE.md#launch-options-on-windows) separately. Start a new chat or return to one from the same account and folder.
-- Refresh limits on Windows without closing your terminal. Antigravity can now update the weekly balance when Google confirms the same reset time.
-- Run Codex with a standard OpenAI API key or agy with a Gemini API key on Windows. API charges are separate from subscriptions.
+- Save a project with up to eight folders, or choose **Quick start** for a fresh workspace.
+- Import a recent project folder and [resume a Codex or agy chat](USAGE_GUIDE.md#resume-a-chat-from-another-app-or-cli) on Windows desktop or Mac Personal.
+- Switching Codex accounts? When **Continue with context** is available, start a new chat with recent messages. Your original chat and CLI sign-in stay intact.
+- Check five-hour and weekly limits when available. Sign in again from a Codex card without deleting it.
+- On Windows, [choose a model and reasoning effort](USAGE_GUIDE.md#launch-options-on-windows) separately and refresh limits while the terminal stays open.
+- On Windows, run Codex or agy with an OpenAI or Gemini API key. API usage is billed separately.
+- On Mac Personal, you can now keep your data beside the app or in a folder you choose.
 
 ### 한국어
 
 **AIUsageMonitor의 새 이름은 AI Deck입니다.** [기존 로그인 정보를 유지하며 업데이트하세요](USAGE_GUIDE.md#aiusagemonitor에서-업데이트하기).
 
-- 다시 로그인할 때 대기 창에서 연결할 계정을 확인할 수 있습니다.
-- Windows에서 [모델과 추론 수준을 따로 고를 수 있습니다](USAGE_GUIDE.md#windows-실행-옵션). 새 대화를 시작하거나 같은 계정과 폴더의 이전 대화를 이어가세요.
-- Windows에서 터미널을 닫지 않고 한도를 새로고침할 수 있습니다. Google이 알려 준 초기화 시각이 기존 주간 한도와 일치하면 Antigravity의 주간 잔량도 갱신됩니다.
-- Windows에서 일반 OpenAI API 키로 Codex를, Gemini API 키로 agy를 실행할 수 있습니다. API 사용료는 구독료와 별도입니다.
-
-## v1.5.0
-
-### English
-
-- Start Codex or Antigravity from an account card on Windows desktop or Mac Personal. Each account keeps its own sign-in.
-- Save a project with up to eight folders, or choose **Quick start** for a fresh workspace.
-- See separate five-hour and weekly limits when Antigravity reports them. If a refresh fails, labels tell you which limits or credits came from an earlier check.
-- On Mac Personal, you can now keep your data beside the app or in a folder you choose.
-
-### 한국어
-
-- Windows 데스크톱과 Mac 개인용 앱에서 계정 카드를 눌러 Codex나 Antigravity를 실행할 수 있습니다. 로그인은 계정마다 따로 유지됩니다.
 - 프로젝트에 폴더를 최대 8개까지 저장할 수 있습니다. 새 작업 공간에서 시작하려면 **바로 실행**을 누르세요.
-- Antigravity가 제공하는 5시간 한도와 주간 한도를 구분해 보여줍니다. 새로고침에 실패하면 이전 한도나 잔액에 표시가 붙습니다.
+- Windows 데스크톱과 Mac 개인용 앱에서 최근 작업 폴더를 가져오고 Codex나 agy의 이전 대화를 이어갈 수 있습니다.
+- Codex 계정이 달라도 **맥락 이어가기**가 보이면 최근 대화 내용을 새 채팅으로 가져올 수 있습니다. 원래 대화와 CLI 로그인은 그대로 유지됩니다.
+- 서비스에서 제공하는 5시간 한도와 주간 한도를 따로 보여줍니다. Codex 카드를 삭제하지 않고 다시 로그인할 수 있습니다.
+- Windows에서 [모델과 추론 수준을 따로 고르고](USAGE_GUIDE.md#windows-실행-옵션), 터미널을 열어 둔 채 한도를 새로고침할 수 있습니다.
+- Windows에서 일반 OpenAI API 키로 Codex를, Gemini API 키로 agy를 실행할 수 있습니다. API 사용료는 구독료와 별도입니다.
 - Mac 개인용 앱에서는 데이터를 앱 옆이나 원하는 폴더에 저장할 수 있습니다.
 
 ## v1.4.0

@@ -47,6 +47,12 @@ Store builds omit interactive terminals.
 - `DesktopTerminal` delegates to `WindowsCliTerminal` or `MacCliTerminal`. An active session blocks another launch, sign-in changes and deletion for that account.
 - After the CLI exits, refresh the account when online. Deleting a project leaves its files in place.
 
+### Recent folders and past chats
+
+- `WorkspaceDiscovery` reads local folder history. Saving a project leaves the original sign-ins and chats in place.
+- **Past chats** uses the first folder only. Anonymous mode blocks folder discovery and past chats.
+- **Resume** uses the current CLI sign-in. **Continue with context** starts a new Codex chat with up to 12 recent exchanges and a 24 KiB text limit. Files and tool output stay behind.
+
 ### Windows launch options
 
 - `MainPage.TerminalOptions.cs` reads the model list and conversation history one at a time. History belongs to the selected profile and first folder.
@@ -58,7 +64,8 @@ Store builds omit interactive terminals.
 ## Sign-in and refresh
 
 - `BeginLoginWait` shows the selected account. Anonymous mode hides the name and email immediately. Clear the selection when the dialog closes.
-- Codex verifies the account in a fresh profile. For profiles with terminal history, replace only the credentials and roll back if saving fails.
+- Codex verifies the account in a fresh profile. Update credentials only after matching the user and workspace. Roll back if saving fails or the user cancels before commit.
+- If the original sign-in file is missing, use **Sign in again** on the card. The new profile leaves old conversations in their original folder.
 - Save the account before queuing its first refresh. Users can manage accounts while the queue is offline.
 - Check Google and Codex IDs together at startup. Leave conflicting logins untouched and pause their refresh.
 - Recover a legacy Codex workspace login only when the account's own stored login matches.

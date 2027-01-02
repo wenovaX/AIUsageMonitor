@@ -45,11 +45,13 @@ internal static class TerminalSessions
     // for a running terminal. Never hold this lock across a filesystem open.
     private static readonly object ProbeLock = new();
 
-    internal static bool IsHomeBusy(string home)
+    internal static bool IsHomeBusy(string home) => IsMarkerBusy(Path.Combine(home, Marker));
+
+    internal static bool IsMarkerBusy(string path)
     {
         const int readNoFollow = 0x01000104; // Darwin O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_RDONLY
         const int exclusiveNonBlocking = 2 | 4;
-        int fd = Open(Path.Combine(home, Marker), readNoFollow);
+        int fd = Open(path, readNoFollow);
         if (fd < 0) return Marshal.GetLastPInvokeError() != 2; // only ENOENT is unambiguously idle
         lock (ProbeLock)
         {

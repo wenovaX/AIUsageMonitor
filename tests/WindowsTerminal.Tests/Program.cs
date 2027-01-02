@@ -21,6 +21,10 @@ static async Task Reject<T>(Func<Task> run) where T : Exception
 }
 
 static string? Env(string key) => Environment.GetEnvironmentVariable(key);
+if (Env(ContextChannelTests.ProfileVariable) is { } contextProfile)
+    return await ContextChannelTests.ChildAsync(args, contextProfile);
+if (Env("AIDECK_TEST_EXTERNAL_HOME") != null && args.Length != 0)
+    return await ExternalResumeTests.ChildAsync(args);
 if (args.Contains("model_provider='aideck_openai'"))
 {
     string cwd = Directory.GetCurrentDirectory();
@@ -266,6 +270,7 @@ try
     var auth = Path.Combine(codex, "auth.json");
     File.WriteAllText(auth, "dummy");
     Directory.CreateDirectory(agy);
+    await ExternalResumeTests.RunAsync(executable, fixture, project);
     File.WriteAllText(Path.Combine(Path.GetDirectoryName(agy)!, "current"), Path.GetFileName(agy));
     var google = AntigravityProfiles.TerminalLogin(agy);
     Directory.CreateDirectory(google.DirectoryName!);

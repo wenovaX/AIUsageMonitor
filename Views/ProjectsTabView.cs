@@ -5,7 +5,7 @@ using Microsoft.Maui.Controls.Shapes;
 
 namespace AIUsageMonitor.Views;
 
-internal sealed class ProjectsTabView : MainPageTabView
+internal sealed partial class ProjectsTabView : MainPageTabView
 {
     internal static readonly (string Mark, string Tone)[] Badges =
         [("✦", "AntigravityAccent"), ("◆", "CodexAccent"), ("●", "AntigravitySecondary"),
@@ -21,6 +21,7 @@ internal sealed class ProjectsTabView : MainPageTabView
     }
 
     private readonly MainPage _page;
+    private readonly Grid _projectsLayout;
     private readonly View _headerActions;
     private readonly View _emptyState;
     private readonly ScrollView _projectScroll;
@@ -55,9 +56,9 @@ internal sealed class ProjectsTabView : MainPageTabView
         layout.Add(_projectScroll, 0, 1);
         layout.Add(_emptyState, 0, 1);
         layout.Add(files, 0, 2);
-        Content = layout;
+        Content = _projectsLayout = layout;
         TabShown += (_, _) => Reload();
-        TabHidden += (_, _) => _generation++;
+        TabHidden += (_, _) => { _generation++; CloseDiscovery(); CloseConversations(); };
     }
 
 #if WINDOWS_PROJECTS
@@ -79,14 +80,16 @@ internal sealed class ProjectsTabView : MainPageTabView
             () => _page.ManageProjectAsync(null, "new"), true);
         var quick = ActionButton(LocalizationManager.Text("projects.quick"),
             () => _page.RunProjectAsync(this, null));
+        var discover = ActionButton(LocalizationManager.Text("discovery.title"), OpenDiscoveryAsync);
         var actions = new HorizontalStackLayout { Spacing = Points(10), HorizontalOptions = LayoutOptions.Center };
         if (centered)
         {
-            create.MinimumHeightRequest = quick.MinimumHeightRequest = Points(44);
-            create.Padding = quick.Padding = new Thickness(Points(20), Points(8));
+            create.MinimumHeightRequest = discover.MinimumHeightRequest = quick.MinimumHeightRequest = Points(44);
+            create.Padding = discover.Padding = quick.Padding = new Thickness(Points(20), Points(8));
             actions.Margin = new Thickness(0, Points(12), 0, 0);
         }
         actions.Add(centered ? create : quick);
+        actions.Add(discover);
         actions.Add(centered ? quick : create);
         return actions;
     }
@@ -174,6 +177,8 @@ internal sealed class ProjectsTabView : MainPageTabView
     internal void InvalidateCards()
     {
         ++_generation;
+        CloseDiscovery();
+        CloseConversations();
         _renderedRevision = -1;
         // Remove path tooltips immediately, even while the tab is hidden.
         _cards.Clear();
@@ -183,6 +188,7 @@ internal sealed class ProjectsTabView : MainPageTabView
 
     internal async void Reload()
     {
+        if (_discovery != null || _conversations != null) return;
         if (DocumentationPreview.Enabled) { ApplyRows([]); return; }
         long revision = ProjectStore.Revision;
         if (revision == _renderedRevision && Environment.TickCount64 < _validUntil) return;
@@ -278,7 +284,7 @@ internal sealed class ProjectsTabView : MainPageTabView
     internal async Task CheckLayoutAsync(Microsoft.UI.Xaml.FrameworkElement root)
     {
         var catalog = new ProjectCatalog();
-        var first = catalog.Add("Atlas", null, [], description: "Workspace", badge: 1);
+        var first = catalog.Add("Atlas", @"C:\Example\Atlas", [], description: "Workspace", badge: 1);
         var next = catalog.Add("Studio", null, [], badge: 3);
         catalog.Favorite(first.Id, true);
         ApplyRows([]);
@@ -293,10 +299,12 @@ internal sealed class ProjectsTabView : MainPageTabView
         void Check(bool empty)
         {
             var visible = empty ? center : (HorizontalStackLayout)_headerActions;
-            var create = (Button)visible[empty ? 0 : 1];
-            var quick = (Button)visible[empty ? 1 : 0];
+            var create = (Button)visible[empty ? 0 : 2];
+            var quick = (Button)visible[empty ? 2 : 0];
+            var discover = (Button)visible[1];
             if (_headerActions.IsVisible == empty || _emptyState.IsVisible != empty ||
-                _projectScroll.IsVisible == empty || !visible.IsVisible || visible.Count != 2 ||
+                _projectScroll.IsVisible == empty || !visible.IsVisible || visible.Count != 3 ||
+                !discover.IsEnabled || discover.Text != LocalizationManager.Text("discovery.title") ||
                 !create.IsEnabled || !quick.IsEnabled || create.Text != "＋ " + LocalizationManager.Text("agent.add") ||
                 quick.Text != LocalizationManager.Text("projects.quick") || visible.Width <= 0 ||
                 visible.X < -1 || visible.Bounds.Right > ((View)visible.Parent!).Width + 1 ||
@@ -307,6 +315,7 @@ internal sealed class ProjectsTabView : MainPageTabView
         }
         Check(true);
         await DocumentationPreview.CaptureAsync(root, "Projects-Empty");
+        await CheckDiscoveryLayoutAsync(root);
         ApplyRows(catalog.OrderedRows().Take(1).ToArray());
         await Task.Delay(300);
         Check(false);
@@ -314,6 +323,7 @@ internal sealed class ProjectsTabView : MainPageTabView
         var card = _cards[first.Id].Card;
         if (card.Width <= 0 || card.Bounds.Right > Width)
             throw new InvalidOperationException("Project card clipped.");
+        await CheckConversationLayoutAsync(root, first);
         for (int i = 0; i < 12; i++) catalog.Add($"Sample {i}", null, [], badge: i % Badges.Length);
         catalog.RecordLaunch(next.Id, new(AiProvider.Codex, Guid.NewGuid()), null);
         ApplyRows(catalog.OrderedRows());
@@ -379,6 +389,8 @@ internal sealed class ProjectsTabView : MainPageTabView
         });
         SemanticProperties.SetDescription(more, LocalizationManager.Text("projects.options"));
         actions.Add(favorite); actions.Add(more);
+        if (item.RootPath != null)
+            actions.Add(ActionButton(LocalizationManager.Text("external_chats.title"), () => OpenConversationsAsync(item)));
         actions.Add(ActionButton("▶  " + LocalizationManager.Text("projects.run"), () => _page.RunProjectAsync(this, item.Id), true));
         grid.Add(actions, 2);
         var card = new Border { Content = grid, Padding = new Thickness(Points(16), Points(15)), StrokeThickness = 1,

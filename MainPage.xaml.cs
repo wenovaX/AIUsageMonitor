@@ -408,6 +408,9 @@ public partial class MainPage : ContentPage
             LocalizationManager.Format(detailKey, provider), LocalizationManager.Text("login.open_browser"),
             LocalizationManager.Text("common.cancel"));
 
+    private static string LoginPromptKey(object? account) => account is CodexAccount { CliProfileId: not null }
+        ? "login.codex_relogin_detail" : "login.browser_confirm_detail";
+
     private Task ShowOperationErrorAsync(AccountResult result, string title) =>
         result.ErrorKey is string key && !_refresh.Stopping
             ? DisplayAlertAsync(title, LocalizationManager.Text(key), LocalizationManager.Text("common.ok"))
@@ -428,7 +431,7 @@ public partial class MainPage : ContentPage
     {
         int visit = TabContentHost.Visit;
         using var request = _refresh.Operations.TryBegin();
-        if (request == null || (!browserConfirmed && !await ConfirmBrowserLoginAsync(provider.Label())) ||
+        if (request == null || (!browserConfirmed && !await ConfirmBrowserLoginAsync(provider.Label(), LoginPromptKey(target))) ||
             !request.Ready) return;
 
         BeginLoginWait(target);
@@ -491,7 +494,7 @@ public partial class MainPage : ContentPage
     internal Task RefreshWorkspaceAsync(RefreshTrace trace) => _refresh.RefreshAllAsync(RefreshPriority.Manual, trace: trace);
 
     private WorkspaceHomeView? ActiveWorkspace =>
-        CurrentTab == "Workspace" && !IsLoginWaiting && _refresh.Loaded && !_refresh.Stopping
+        CurrentTab == "Workspace" && !IsLoginWaiting && (_refresh.Loaded || DocumentationPreview.Enabled) && !_refresh.Stopping
             ? TabContentHost.Content as WorkspaceHomeView : null;
 
     private async Task ShowAccountErrorAsync(object? account)
@@ -514,7 +517,7 @@ public partial class MainPage : ContentPage
 
         using var promptReservation = _refresh.Operations.TryBegin();
         if (promptReservation == null) return;
-        var prompt = LocalizationManager.Format("login.browser_confirm_detail", provider);
+        var prompt = LocalizationManager.Format(LoginPromptKey(account), provider);
         var confirmed = await DisplayAlertAsync(title, $"{description}\n\n{prompt}",
             LocalizationManager.Text("common.reauthenticate"), LocalizationManager.Text("common.close"));
         if (confirmed && promptReservation.Ready && account != null)

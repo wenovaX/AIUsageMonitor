@@ -82,27 +82,28 @@ public class CodexAccountManagerService
         }
     }
 
-    internal async Task SaveCliLoginAsync(CodexAccount account, Guid profile, string plan)
+    internal async Task SaveCliLoginAsync(CodexAccount account, Guid profile, string plan,
+        CancellationToken token = default, Action? verifyCommit = null)
     {
         EnsureWritable();
         if (account.HasCredentialConflict) throw new InvalidDataException();
-        await _saveSemaphore.WaitAsync();
+        await _saveSemaphore.WaitAsync(token);
         try
         {
 #if MAC_PERSONAL || WINDOWS_PROJECTS
             var expected = account.CliProfileId;
             await TerminalProtection.RequireIdleAsync(expected);
+            token.ThrowIfCancellationRequested();
             if (expected != account.CliProfileId) throw new InvalidOperationException("Codex profile changed.");
 #endif
             // Do not attach an uncommitted CLI profile to a live account.
             var staged = JsonFileUtility.Deserialize<List<CodexAccount>>(
                 JsonFileUtility.Serialize(new List<CodexAccount> { account }))!.Single();
-            // A relink can switch workspaces. Publish the new profile's optional
-            // display date only after we have committed that profile successfully.
+            // Publish the new login's optional display date only after persistence.
 #if WINDOWS_PROJECTS
-            var (workspace, until) = await CodexCliService.ReadProfileMetadataAsync(profile, account.email, plan);
+            var (workspace, until) = await CodexCliService.ReadProfileMetadataAsync(profile, account.email, plan, token);
 #else
-            var until = await CodexCliService.ReadSubscriptionUntilAsync(profile, account.email, plan);
+            var until = await CodexCliService.ReadSubscriptionUntilAsync(profile, account.email, plan, token);
 #endif
             void Attach(CodexAccount row)
             {
@@ -116,7 +117,12 @@ public class CodexAccountManagerService
                 row.access_token = row.refresh_token = string.Empty;
             }
             Attach(staged);
-            await JsonFileUtility.WriteAsync(_filePath, Accounts.Where(a => a != account).Append(staged).ToList());
+            var rows = Accounts.ToList();
+            int index = rows.IndexOf(account);
+            if (index < 0) rows.Add(staged);
+            else rows[index] = staged;
+            await JsonFileUtility.WriteAsync(_filePath, rows,
+                verify: verifyCommit == null ? null : (_, _) => verifyCommit(), cancellationToken: token);
             Attach(account);
             if (!Accounts.Contains(account)) Accounts.Add(account);
         }

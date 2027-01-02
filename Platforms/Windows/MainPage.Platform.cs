@@ -17,6 +17,7 @@ public partial class MainPage
     {
         private WindowsTrayMenu? _trayMenu;
         private UIElement? _inputRoot;
+        private readonly KeyEventHandler _workspaceKeyDown = page.OnWorkspacePreviewKeyDown;
 
         public void PrepareLayout()
         {
@@ -52,6 +53,7 @@ public partial class MainPage
 
         public void SetWindowHidden(bool hidden)
         {
+            if (!hidden) AttachWindowInputHandlers();
             if (page._tabContentCache.GetValueOrDefault("Workspace") is WorkspaceHomeView home)
                 home.SetWindowHidden(hidden);
         }
@@ -83,7 +85,8 @@ public partial class MainPage
             DetachWindowInput();
             page._platformWindow = window;
             _inputRoot = root;
-            root.PreviewKeyDown += page.OnWorkspacePreviewKeyDown;
+            // Observe handled F5 on one route only, before text controls consume it.
+            root.AddHandler(UIElement.PreviewKeyDownEvent, _workspaceKeyDown, true);
             root.KeyDown += OnWindowKeyDown;
             root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed), true);
             window.Activated += OnWindowActivationChanged;
@@ -92,7 +95,7 @@ public partial class MainPage
         private void DetachWindowInput()
         {
             if (_inputRoot is not { } root || page._platformWindow is not { } window) return;
-            root.PreviewKeyDown -= page.OnWorkspacePreviewKeyDown;
+            root.RemoveHandler(UIElement.PreviewKeyDownEvent, _workspaceKeyDown);
             root.KeyDown -= OnWindowKeyDown;
             root.RemoveHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnWindowPointerPressed));
             window.Activated -= OnWindowActivationChanged;
@@ -120,7 +123,10 @@ public partial class MainPage
         private void OnWindowActivationChanged(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs e)
         {
             if (e.WindowActivationState != Microsoft.UI.Xaml.WindowActivationState.Deactivated)
+            {
+                AttachWindowInputHandlers();
                 return;
+            }
 
             page.DismissAccountMenu(restoreFocus: false);
             if (page.TabContentHost.Content is WorkspaceHomeView workspace)
@@ -199,7 +205,7 @@ public partial class MainPage
             return;
         }
         if (options.Contains("--check-tray"))
-            CheckWindowsTrayAndShortcuts();
+            await CheckWindowsTrayAndShortcutsAsync();
         if (options.Contains("--check-activation"))
             await SingleInstance.CheckActivationAsync((Microsoft.UI.Xaml.Window)Window!.Handler!.PlatformView!, workspace.CheckPreviewVisibility);
         if (options.Contains("--guide") && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root.XamlRoot) is UIElement focus)
@@ -210,6 +216,7 @@ public partial class MainPage
         await DocumentationPreview.CaptureAsync(root, "Workspace");
         if (options.Contains("--check-login"))
         {
+            await workspace.CheckCodexMenuAsync(root);
             var original = IsAnonymousMode;
             IsAnonymousMode = false;
             BeginLoginWait(new Models.CloudAccount { id = "atlas" });

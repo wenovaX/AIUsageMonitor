@@ -9,7 +9,7 @@ using static AIUsageMonitor.Services.CodexApiService;
 
 namespace AIUsageMonitor.Services;
 
-internal sealed class CodexCliService
+internal sealed partial class CodexCliService
 {
     internal sealed record Identity(string Email, string Plan);
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _profileLocks = new();
@@ -20,10 +20,26 @@ internal sealed class CodexCliService
 
     internal CodexCliService(string executablePath) : this(CliPlatform.Current) => _executablePath = executablePath;
 
-#if MAC_PERSONAL || WINDOWS_PROJECTS
-    internal Task StopIdleAsync(Guid profile) =>
-        WithProfileLockAsync(profile, () => Task.FromResult(true), CancellationToken.None);
+    // Stop a reusable server and keep new reads out until commit or rollback.
+    internal Task ReauthenticateAsync(Guid home, Guid candidate, string email, Func<Task> save,
+        CancellationToken token, Func<Task>? recoverMissing = null) =>
+        WithProfileLockAsync(home, async () =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (await Task.Run(() => TerminalProtection.LoginMissing(home), token))
+            {
+                // Without the previous claims we cannot safely share that home's conversations.
+                if (recoverMissing == null)
+                    throw new CodexCliAuthenticationException("errors.codex_cli_select_card");
+                if (await Task.Run(() => ExternalLogin.TryCodexProfile(candidate, email), token) == null)
+                    throw new CodexCliAuthenticationException("errors.codex_cli_unverified");
+                await recoverMissing();
+            }
+            else await TerminalProtection.ReauthenticateAsync(home, candidate, save, email);
+            return true;
+        }, token);
 
+#if MAC_PERSONAL || WINDOWS_PROJECTS
     internal Task<TerminalModel[]> ListTerminalModelsAsync(Guid profile, string email, CancellationToken token) =>
         WithTerminalServerAsync(profile, email, async server =>
         {
@@ -176,10 +192,10 @@ internal sealed class CodexCliService
         }, ct), token);
 
     private static async Task<T> WithTerminalTimeoutAsync<T>(Func<CancellationToken, Task<T>> action,
-        CancellationToken token)
+        CancellationToken token, int seconds = 6)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(6));
+        timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         try
         {
             timeout.Token.ThrowIfCancellationRequested();
@@ -239,6 +255,7 @@ internal sealed class CodexCliService
             if (expectedEmail is not null) RequireEmail(identity, expectedEmail);
             await save(profile, identity);
         }
+        catch (CodexLoginRecoveryException) { throw; }
         catch
         {
             await DiscardProfileAsync(profile);
@@ -685,11 +702,20 @@ internal sealed class CodexCliService
         }
     }
 
-    private Process Start(Guid profileId, CodexCommand command)
+    private Process Start(Guid profileId, CodexCommand command, bool privateServer = false)
     {
         if (!File.Exists(_executablePath))
             _executablePath = _platform.FindExecutable(CliTool.Codex) ?? throw new CodexCliException(_platform.CodexMissingKey);
         var start = CliProcess.Codex(_platform, _executablePath, GetProfileDirectory(profileId), command);
+        if (privateServer)
+        {
+            start.ArgumentList.Insert(0, "--no-daemon");
+            // This process starts inside the managed home. A configured
+            // sqlite_home otherwise takes precedence over CODEX_SQLITE_HOME.
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("sqlite_home='.'");
+            CliProcess.IsolateContext(start);
+        }
         var process = Process.Start(start) ?? throw new CodexCliException("errors.codex_cli_command");
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         return process;
@@ -712,7 +738,7 @@ internal sealed class CodexCliService
         await process.WaitForExitAsync();
     }
 
-    private sealed class Server(Process process) : IAsyncDisposable
+    private sealed partial class Server(Process process) : IAsyncDisposable
     {
         internal CancellationToken Token { get; set; }
         internal bool HasExited => process.HasExited;
@@ -725,15 +751,17 @@ internal sealed class CodexCliService
 
         private int _requestId;
 
-        internal async Task InitializeAsync()
+        internal async Task InitializeAsync(bool experimental = false)
         {
-            await RequestAsync("initialize", new JsonObject
+            var parameters = new JsonObject
             {
                 ["clientInfo"] = new JsonObject
                 {
                     ["name"] = "ai_usage_monitor", ["title"] = AppBrand.Name, ["version"] = AppRelease.Version
                 }
-            });
+            };
+            if (experimental) parameters["capabilities"] = new JsonObject { ["experimentalApi"] = true };
+            await RequestAsync("initialize", parameters);
             await SendAsync("""{"method":"initialized"}""");
         }
 
@@ -751,6 +779,11 @@ internal sealed class CodexCliService
                 ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject()
             };
             await SendAsync(request.ToJsonString());
+            return await ReadResultAsync(id);
+        }
+
+        private async Task<JsonElement> ReadResultAsync(int id)
+        {
             while (await process.StandardOutput.ReadLineAsync(Token) is { } line)
             {
                 using var document = JsonDocument.Parse(line);
@@ -768,7 +801,9 @@ internal sealed class CodexCliService
                     throw new CodexCliAuthenticationException("errors.codex_cli_signed_out");
 
                 var result = Property(message, "result");
-                if (result.ValueKind == JsonValueKind.Object)
+                if (result.ValueKind == JsonValueKind.Object &&
+                    Property(message, "error").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null &&
+                    Property(message, "method").ValueKind == JsonValueKind.Undefined)
                     return result.Clone();
                 break;
             }

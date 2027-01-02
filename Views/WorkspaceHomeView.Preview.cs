@@ -15,6 +15,74 @@ public partial class WorkspaceHomeView
             ? (AiProvider.Codex, id) : (AiProvider.Antigravity, "atlas"));
     }
 #if WINDOWS
+    internal async Task CheckCodexMenuAsync(Microsoft.UI.Xaml.FrameworkElement root)
+    {
+        if (!AllowsWorkspaceShortcut(RefreshSource.F5) || AliasInput.IsFocused)
+            throw new InvalidOperationException("Workspace shortcut fixture is not ready.");
+        _editingAlias = true;
+        try
+        {
+            if (AllowsWorkspaceShortcut(RefreshSource.F5) || AllowsWorkspaceShortcut(RefreshSource.Shortcut))
+                throw new InvalidOperationException("An alias edit accepted a shortcut before focus.");
+        }
+        finally { _editingAlias = false; }
+
+        var layout = (Header.Bounds, ToolbarButtons.Bounds, AccountScroll.Bounds);
+        var corner = new Point(WorkspaceViewport.Width - 1, WorkspaceViewport.Height - 1);
+        var codex = DocumentationPreview.Accounts.First(row => row.Provider == AiProvider.Codex);
+        OpenCardMenu(Key(codex), corner);
+        await Task.Delay(300);
+        if (!CardMenuOverlay.IsVisible || CardMenuOverlay.InputTransparent || _cardMenuAccount != Key(codex) ||
+            !CardMenuCodex.IsVisible || CardMenuAgy.IsVisible || CardMenuCodex.Height < 28 ||
+            CardMenuCodex.Text != LocalizationManager.Text("workspace.codex_relogin") ||
+            CardMenuRefresh.Height < 28 || CardMenuDelete.Height < 28 ||
+            CardMenu.Bounds.Right > WorkspaceViewport.Width || CardMenu.Bounds.Bottom > WorkspaceViewport.Height ||
+            layout != (Header.Bounds, ToolbarButtons.Bounds, AccountScroll.Bounds))
+            throw new InvalidOperationException("Codex sign-in menu clipped or displaced controls.");
+        await DocumentationPreview.CaptureAsync(root, "Codex-Menu");
+        var originalHeight = CardMenu.HeightRequest;
+        bool originalPrivacy = _viewModel.IsAnonymous;
+        var source = new Models.CodexAccount { id = codex.Id, name = "Example", email = "fixture@example.invalid" };
+        void ShowSource(bool anonymous)
+        {
+            var card = ProviderAccountCatalog.Project(source, 0, anonymous);
+            UpdateOverview(DocumentationPreview.Accounts.Select(row => Key(row) == Key(codex) ? card : row).ToArray(), anonymous);
+        }
+        ShowSource(true);
+        if (_viewModel.Find(codex.Provider, codex.Id) is not { Email: null, CanReauthenticateCodex: true } ||
+            _cardMenuAccount != Key(codex) || !CardMenuCodex.IsVisible || CardMenu.HeightRequest != originalHeight)
+            throw new InvalidOperationException("Anonymous mode exposed an email or hid a valid login action.");
+
+        source.email = " ";
+        ShowSource(true);
+        if (_cardMenuAccount != null)
+            throw new InvalidOperationException("An invalidated login action stayed open.");
+        await Task.Delay(250);
+        OpenCardMenu(Key(codex), corner);
+        await Task.Delay(250);
+        if (_cardMenuAccount != Key(codex) || CardMenuCodex.IsVisible || !CardMenuOverlay.IsVisible ||
+            CardMenu.HeightRequest != originalHeight - CardMenuCodex.HeightRequest - CardMenuCodex.Margin.VerticalThickness ||
+            CardMenuRefresh.Height < 28 || CardMenuDelete.Height < 28 ||
+            layout != (Header.Bounds, ToolbarButtons.Bounds, AccountScroll.Bounds))
+            throw new InvalidOperationException("A blank email left a login action or reserved its menu row.");
+        source.email = "fixture@example.invalid";
+        source.HasCredentialConflict = true;
+        ShowSource(false);
+        OpenCardMenu(Key(codex), corner);
+        if (_cardMenuAccount != null) throw new InvalidOperationException("Credential conflict allowed a card menu.");
+        UpdateOverview(DocumentationPreview.Accounts, originalPrivacy);
+
+        foreach (var row in DocumentationPreview.Accounts.DistinctBy(row => row.Provider))
+        {
+            if (row.Provider == AiProvider.Codex) continue;
+            OpenCardMenu(Key(row), corner);
+            if (_cardMenuAccount != Key(row) || CardMenuCodex.IsVisible)
+                throw new InvalidOperationException("Codex sign-in menu leaked to another provider.");
+            DismissCardMenu(restoreFocus: false);
+        }
+        await Task.Delay(250);
+    }
+
     internal void CheckPreviewVisibility(bool hidden)
     {
         if (_windowHidden != hidden || _resetCueTimer.IsRunning == hidden)

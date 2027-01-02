@@ -18,6 +18,7 @@ internal sealed record ProviderAccount(
     internal ProviderDescriptor Descriptor => Registration?.Id == Provider ? Registration : ProviderRegistry.BuiltIn(Provider)
         ?? throw new ArgumentException("Unregistered account provider.");
     internal bool HasCredentialConflict { get; init; }
+    internal bool CanReauthenticateCodex { get; init; }
     internal bool CanRefresh => !HasCredentialConflict && Descriptor.CanRefresh;
 }
 
@@ -126,6 +127,10 @@ internal static class ProviderAccountCatalog
         };
     }
 
+    // Anonymous cards hide Email. Eligibility still comes from the original account.
+    internal static bool CanReauthenticateCodex(CodexAccount account) =>
+        !account.HasCredentialConflict && !string.IsNullOrWhiteSpace(account.email);
+
     internal static ProviderAccount Project(CodexAccount account, int index, bool anonymous)
     {
         var quotas = new List<ProviderQuota>();
@@ -150,6 +155,7 @@ internal static class ProviderAccountCatalog
             RequiresSubscription: account.IsTrialExpired, Notice: account.PromoMessage,
             Tier: plan.Tier, SubscriptionUntil: account.SubscriptionUntil)
         {
+            CanReauthenticateCodex = CanReauthenticateCodex(account),
             HasCredentialConflict = account.HasCredentialConflict
         };
     }

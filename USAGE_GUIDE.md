@@ -30,7 +30,9 @@ If Mac shows a temporary Google connection, it lasts until you quit. Your agy si
 
 - **Find** — Search by name or service. **View** remembers filters, sorting, and grouping. Search text clears when you quit.
 - **Refresh** — In the workspace, press **F5** on either platform, **Ctrl+R** on Windows, or **⌘R** on Mac. Right-click a card for its menu, or right-click it three times quickly to refresh just that account.
-- **Reconnect** — On Windows, right-click an Antigravity card to link agy. If **Relink agy** appears, sign in again with the same account. On a Codex card, select **!** to sign in again.
+- **Codex** — Right-click the card and choose **Sign in again**. Use the same account and workspace. The countdown appears when Codex provides a future subscription end date.
+- **Imported Codex cards** — If the previous sign-in file is missing, sign in again from the card to link a new profile. Any existing conversations stay in their original folder and won't appear in the new profile.
+- **Antigravity** — On Windows, right-click a card to link agy. If **Relink agy** appears, sign in again with the same account.
 - **Remove** — Right-click the card, choose removal, and confirm.
 - **Export on Windows** — The file includes names and emails even in anonymous mode. It does not back up sign-in credentials.
 
@@ -44,8 +46,25 @@ Use the Windows desktop ZIP or Mac Personal build. Install the CLI you want to r
 
 With account details open, press **Ctrl+Shift+T** on Windows or **⇧⌘T** on Mac to choose a project.
 
+- **Projects → Import folders** — Search or filter recent local folders from the Codex and Antigravity apps and CLIs. Pick one, review its name and path, then select **Save**.
+- **Import limits** — AI Deck saves the folder without copying sign-ins or chats. **Anonymous** mode blocks imports and **Past chats**. Use **New project** to add a folder manually.
 - **Files** — **Open workspaces** takes you to `AIUsageMonitor Workspaces` when you work without a folder. Removing a project keeps your files.
 - **Privacy** — **Anonymous** hides account names and emails, including in the waiting window. Project names, descriptions and folder names stay visible.
+
+### Resume a chat from another app or CLI
+
+1. On a project card, select **Past chats**. The list covers the project's main folder only.
+2. Search by title, service or account nickname, then select a chat.
+3. **Resume** opens the original chat with your current CLI sign-in.
+
+If your Codex sign-in differs, **Continue with context** may be available. Check the account nickname before confirming.<br>
+AI Deck saves up to 12 recent question and answer pairs (24 KiB of text) in a new chat. The original chat and sign-in stay unchanged.<br>
+The new chat uses that context when you send your next message. Earlier messages won’t appear in the window. Files and tool output stay behind.
+
+Supported sources include the Codex app, IDE extension, Codex CLI and Antigravity CLI (`agy`). Chats from the Antigravity desktop app are unavailable.<br>
+AI Deck shows a nickname when exactly one registered Codex profile matches the chat's author. It never switches your login.<br>
+If the chat is **Locked**, its title and time stay hidden. Sign in to the CLI with the original account and workspace, then choose **Scan again**. Older chats without author information stay hidden.<br>
+If a chat shows **In use**, close it in the other window and select **Scan again**. You can't archive or delete chats from this list.
 
 ### Launch options on Windows
 
@@ -80,6 +99,8 @@ Pending refreshes resume once your connection stabilizes.
 Close terminals launched from the app before moving the data. The app restarts after the move. Keep this folder private and reconnect any external drive before opening the app.
 
 ## Updating from AIUsageMonitor
+
+Already using `AIDeck.exe`? Quit the app from the tray and replace only that file. Keep `userdata` in place.
 
 **Windows**
 
@@ -120,7 +141,9 @@ Mac에서 Google 임시 연결 안내가 나오면 앱을 종료할 때까지만
 
 - **찾기** — 이름이나 서비스로 검색하세요. **보기 옵션**에서 정한 필터, 정렬, 그룹은 저장됩니다. 앱을 종료하면 검색어는 지워집니다.
 - **새로고침** — 작업실에서 **F5**를 누르세요. Windows는 **Ctrl+R**, Mac은 **⌘R**도 쓸 수 있습니다. 카드를 한 번 우클릭하면 메뉴가 열리고, 같은 자리를 빠르게 세 번 우클릭하면 해당 계정만 갱신합니다.
-- **다시 연결** — Windows에서는 Antigravity 카드를 우클릭해 agy를 연결할 수 있습니다. **agy 재연결**이 보이면 같은 계정으로 로그인하세요. Codex는 카드 상세에서 **!**를 누르세요.
+- **Codex** — 카드를 우클릭하고 **다시 로그인**을 선택하세요. 같은 계정과 워크스페이스로 로그인하면 플랜을 갱신합니다. 남은 구독 일수는 Codex에서 종료일을 확인할 수 있을 때만 표시합니다.
+- **가져온 Codex 카드** — 기존 로그인 파일이 없으면 카드에서 다시 로그인해 새 프로필을 연결하세요. 이전 대화는 기존 폴더에 남고 새 프로필에는 표시되지 않습니다.
+- **Antigravity** — Windows에서는 카드를 우클릭해 agy를 연결할 수 있습니다. **agy 재연결**이 보이면 같은 계정으로 로그인하세요.
 - **삭제** — 카드를 우클릭하고 삭제를 선택한 뒤 확인하세요.
 - **Windows 내보내기** — 익명 표시를 켜도 파일에 이름과 이메일이 저장됩니다. 로그인 정보는 백업되지 않습니다.
 
@@ -134,8 +157,25 @@ Windows 데스크톱 ZIP 또는 Mac 개인용 앱에서 쓸 수 있습니다. �
 
 계정 상세에서 Windows는 **Ctrl+Shift+T**, Mac은 **⇧⌘T**를 누르면 프로젝트 선택 창이 열립니다.
 
+- **프로젝트 → 기존 작업 가져오기** — 검색과 필터로 이 기기의 Codex·Antigravity 앱이나 CLI에서 최근에 쓴 폴더를 찾으세요. 하나를 고른 뒤 이름과 경로를 확인하고 **저장**을 누르세요.
+- **가져오기 범위** — 로그인 정보와 대화는 가져오지 않습니다. **익명 표시**를 켜면 가져오기와 **이전 대화**를 쓸 수 없습니다. 폴더는 **프로젝트 만들기**에서 직접 추가할 수 있습니다.
 - **작업 파일** — 폴더를 지정하지 않았다면 **작업 공간 열기**를 누르세요. `AIUsageMonitor Workspaces` 폴더에서 파일을 찾을 수 있습니다. 프로젝트를 삭제해도 파일은 남습니다.
 - **익명 표시** — 로그인 대기 창을 포함해 계정 이름과 이메일을 가립니다. 프로젝트 이름, 설명, 폴더 이름은 화면에 남습니다.
+
+#### 다른 앱이나 CLI에서 나눈 대화 이어가기
+
+1. 프로젝트 카드에서 **이전 대화**를 누르세요. 프로젝트의 기본 폴더에서 나눈 대화만 표시됩니다.
+2. 제목, 서비스, 계정 닉네임으로 검색한 뒤 대화를 고르세요.
+3. **이어가기**를 누르면 현재 CLI에 로그인한 계정으로 원래 대화를 엽니다.
+
+Codex에 다른 계정으로 로그인한 경우 **맥락 이어가기**가 보일 수 있습니다. 계정 닉네임을 확인하고 진행하세요.<br>
+최근 질문과 답변을 최대 12쌍까지 새 대화에 저장합니다. 텍스트는 합쳐서 24 KiB까지이며 원본 대화와 로그인은 그대로입니다.<br>
+이전 말풍선은 보이지 않지만 다음 질문을 보낼 때 앞선 내용을 참고합니다. 파일과 도구 실행 결과는 옮기지 않습니다.
+
+Codex 앱·IDE 확장 프로그램·CLI와 Antigravity CLI(`agy`)를 지원합니다. Antigravity 데스크톱 앱의 대화는 지원하지 않습니다.<br>
+대화를 시작한 계정이 AI Deck에 등록된 Codex 계정 하나와 일치하면 닉네임이 표시됩니다. 로그인은 자동으로 바뀌지 않습니다.<br>
+**잠김**으로 표시되면 제목과 시간을 가립니다. CLI에서 원래 계정과 워크스페이스로 전환한 뒤 **다시 찾기**를 누르세요. 작성자 정보가 없는 예전 대화는 표시하지 않습니다.<br>
+**사용 중**으로 표시되면 다른 창에서 대화를 닫고 **다시 찾기**를 누르세요. 이 목록에서는 대화를 보관하거나 삭제할 수 없습니다.
 
 #### Windows 실행 옵션
 
@@ -171,6 +211,8 @@ API 사용료가 별도로 발생할 수 있습니다. CLI가 실행한 도구�
 앱에서 연 터미널을 모두 닫고 이전을 확정하세요. 데이터 이동 후 앱이 다시 열립니다. 로그인 정보가 있는 폴더이므로 공유하지 마세요. 외장 드라이브를 사용한다면 앱을 열기 전에 연결하세요.
 
 ### AIUsageMonitor에서 업데이트하기
+
+이미 `AIDeck.exe`를 사용한다면 트레이에서 앱을 종료한 뒤 실행 파일만 교체하세요. `userdata` 폴더는 그대로 두세요.
 
 **Windows**
 

@@ -18,13 +18,13 @@ internal static class DesktopTerminal
 #if WINDOWS_PROJECTS
         return await NativeTerminal.StartAsync(provider, executable, home, folders, managed, check, token, options);
 #else
-        var run = await NativeTerminal.StartAsync(provider, executable, home, folders, managed, check, token);
+        var run = await NativeTerminal.StartAsync(provider, executable, home, folders, managed, check, token, options);
         return new(WaitAsync(run));
 #endif
     }
 
 #if MAC_PERSONAL
-    private static async Task<bool> WaitAsync(Stream stream)
+    internal static async Task<bool> WaitAsync(Stream stream)
     {
         using (stream)
         {

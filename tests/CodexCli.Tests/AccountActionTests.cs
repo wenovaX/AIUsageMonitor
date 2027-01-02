@@ -1,8 +1,128 @@
 using AIUsageMonitor.Models;
 using AIUsageMonitor.Services;
+using System.Text.Json;
 
 internal static class AccountActionTests
 {
+    private static readonly DateTimeOffset Until = new(2099, 4, 3, 0, 0, 0, TimeSpan.Zero);
+
+    internal static string Login(string email, string workspace = "personal", string? user = "owner", string plan = "plus")
+    {
+        var claims = new Dictionary<string, object>
+        {
+            ["email"] = email,
+            ["https://api.openai.com/auth"] = new
+            {
+                chatgpt_account_id = workspace, chatgpt_user_id = user, chatgpt_plan_type = plan,
+                chatgpt_subscription_active_until = Until
+            }
+        };
+        string payload = System.Buffers.Text.Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(claims));
+        return JsonSerializer.Serialize(new { tokens = new { account_id = workspace, id_token = $"x.{payload}.x" } });
+    }
+
+    private static async Task CheckReloginAsync(CodexCliService cli, AccountActions actions, AccountOperations ops,
+        CodexAccountManagerService codex, CodexAccount account, Guid profile, string path)
+    {
+        string home = LocalAppData.ProfileDirectory(profile);
+        string auth = Path.Combine(home, "auth.json");
+        string config = Path.Combine(home, "config.toml");
+        string history = Path.Combine(home, "history.jsonl");
+        var accountId = account.id;
+        var neighbor = new CodexAccount { email = "neighbor@example.invalid" };
+        codex.Accounts.Add(neighbor);
+        account.name = "Existing alias";
+        account.plan_type = "free";
+        account.SubscriptionUntil = null;
+        File.WriteAllText(auth, Login(account.email, plan: "free"));
+        File.WriteAllText(config, "original");
+        File.WriteAllText(history, "previous-session");
+        var result = await actions.ConnectCodexAsync(ops.TryBegin()!, null, true);
+        var reopened = new CodexAccountManagerService(new TokenStorageService());
+        await reopened.LoadAccountsAsync();
+        if (result?.Account != account || account.id != accountId || account.CliProfileId != profile ||
+            account.SubscriptionUntil != Until || account.plan_type != "plus" || account.IsAnonymous ||
+            !reopened.Accounts.Select(a => a.id).SequenceEqual([accountId, neighbor.id]) ||
+            reopened.Accounts[0].SubscriptionUntil != Until || reopened.Accounts[0].name != "Existing alias" ||
+            reopened.Accounts[0].CliProfileId != profile || File.ReadAllText(auth) != Login(account.email))
+            throw new Exception("Repeated Add failed to update plan and subscription in place");
+
+        async Task RejectAsync(string prior, string error, bool targeted)
+        {
+            File.WriteAllText(auth, prior);
+            var rows = File.ReadAllBytes(path);
+            var rejected = await actions.ConnectCodexAsync(ops.TryBegin()!, targeted ? account : null, false);
+            if (rejected?.ErrorKey != error || File.ReadAllText(auth) != prior ||
+                !rows.SequenceEqual(File.ReadAllBytes(path)) || account.CliProfileId != profile)
+                throw new Exception("Mismatched or ambiguous login changed the existing account");
+        }
+        await RejectAsync(Login(account.email, "other"), "errors.codex_cli_wrong_account", false);
+        await RejectAsync(Login(account.email, user: "other"), "errors.codex_cli_wrong_account", true);
+        await RejectAsync(Login(account.email, user: null), "errors.codex_cli_unverified", false);
+        await RejectAsync("{}", "errors.codex_cli_unverified", true);
+        neighbor.email = account.email;
+        await RejectAsync(Login(account.email, plan: "free"), "errors.codex_cli_unverified", false);
+        neighbor.CliProfileId = profile;
+        await RejectAsync(Login(account.email), "errors.codex_cli_duplicate", false);
+        // The first match has the same email but a different workspace.
+        var other = Guid.NewGuid();
+        var otherAuth = Path.Combine(Directory.CreateDirectory(LocalAppData.ProfileDirectory(other)).FullName, "auth.json");
+        var team = Login(account.email, workspace: "team");
+        neighbor.CliProfileId = other;
+        await RejectAsync(Login(account.email, plan: "free"), "errors.codex_cli_unverified", false);
+        File.WriteAllText(otherAuth, "{}");
+        await RejectAsync(Login(account.email, plan: "free"), "errors.codex_cli_unverified", false);
+        File.WriteAllText(otherAuth, team);
+        if ((await actions.ConnectCodexAsync(ops.TryBegin()!, neighbor, false))?.ErrorKey != "errors.codex_cli_wrong_account" ||
+            File.ReadAllText(otherAuth) != team)
+            throw new Exception("Explicit login into a different workspace changed the selected profile");
+        codex.Accounts.Move(1, 0);
+        var matched = await actions.ConnectCodexAsync(ops.TryBegin()!, null, false);
+        if (matched?.Account != account || File.ReadAllText(otherAuth) != team || account.CliProfileId != profile)
+            throw new Exception("Email collision replaced the wrong workspace");
+        codex.Accounts.Remove(neighbor);
+        await codex.SaveAccountsAsync();
+        await cli.DeleteLocalProfileAsync(other);
+        if (File.ReadAllText(history) != "previous-session" || File.ReadAllText(config) != "original" ||
+            Directory.GetDirectories(Path.GetDirectoryName(home)!).Length != 1)
+            throw new Exception("Login touched history or configuration, or left a candidate behind");
+        Console.WriteLine("PASS Codex re-login, subscription reload, stable order, home and identity guards");
+    }
+
+#if WINDOWS_PROJECTS
+    private static async Task CheckRecoveryAsync(CodexCliService cli, Guid home, string email)
+    {
+        var auth = Path.Combine(LocalAppData.ProfileDirectory(home), "auth.json");
+        var prior = Login(email, plan: "free");
+        File.WriteAllText(auth, prior);
+        Microsoft.Win32.SafeHandles.SafeFileHandle? held = null;
+        Guid staged = default;
+        try
+        {
+            await cli.LoginAndSaveAsync(email, (profile, identity) =>
+            {
+                staged = profile;
+                return cli.ReauthenticateAsync(home, profile, identity.Email, () =>
+                {
+                    // Simulate both account save failure and a sharing violation on rollback.
+                    held = File.OpenHandle(Path.Combine(LocalAppData.ProfileDirectory(profile), "auth.json"),
+                        FileMode.Open, FileAccess.Read, FileShare.None);
+                    throw new IOException();
+                }, default);
+            }, default);
+            throw new Exception("Failed restoration reported success");
+        }
+        catch (CodexLoginRecoveryException) { }
+        finally { held?.Dispose(); }
+        var backup = Path.Combine(LocalAppData.ProfileDirectory(staged), "auth.json");
+        if (File.ReadAllText(backup) != prior || File.ReadAllText(auth) != Login(email))
+            throw new Exception("Failed restoration discarded the only previous credential");
+        TerminalProtection.Exchange(auth, backup);
+        await cli.DeleteLocalProfileAsync(staged);
+        Console.WriteLine("PASS unavailable rollback preserves the staged recovery copy");
+    }
+#endif
+
     internal sealed class TestProviders : IRefreshProviders, IRefreshNetwork
     {
         internal int Requests;
@@ -38,21 +158,27 @@ internal static class AccountActionTests
         if (account?.CliProfileId is not Guid old || codex.Accounts.Single() != account)
             throw new Exception("Missing committed profile");
         var path = AppDataPaths.GetDataFilePath("codex_accounts.json");
+        await CheckReloginAsync(cli, actions, ops, codex, account, old, path);
+#if WINDOWS_PROJECTS
+        await CheckRecoveryAsync(cli, old, account.email);
+#endif
         var original = File.ReadAllBytes(path);
-        if ((await actions.ConnectCodexAsync(ops.TryBegin()!, null, false))?.ErrorKey != "errors.codex_cli_duplicate")
-            throw new Exception("Duplicate login accepted");
+        var home = LocalAppData.ProfileDirectory(old);
+        var auth = Path.Combine(home, "auth.json");
+        var previous = Login(account.email, plan: "free");
+        File.WriteAllText(auth, previous);
         File.Delete(path);
         Directory.CreateDirectory(path);
         var failed = await actions.ConnectCodexAsync(ops.TryBegin()!, account, false);
-        if (failed?.ErrorKey == null || account.CliProfileId != old || !Directory.Exists(LocalAppData.ProfileDirectory(old)))
+        if (failed?.ErrorKey == null || account.CliProfileId != old || File.ReadAllText(auth) != previous)
             throw new Exception("Failed write lost the live profile");
         Directory.Delete(path);
         File.WriteAllBytes(path, original);
         var retry = await actions.ConnectCodexAsync(ops.TryBegin()!, account, false);
         var persisted = JsonFileUtility.Read<List<CodexAccount>>(path)!.Single();
-        if (retry?.Account != account || account.CliProfileId == old || persisted.CliProfileId != account.CliProfileId ||
-            Directory.Exists(LocalAppData.ProfileDirectory(old)))
-            throw new Exception("Did not commit and retire the old profile");
+        if (retry?.Account != account || account.CliProfileId != old || persisted.CliProfileId != old ||
+            File.ReadAllText(auth) != Login(account.email))
+            throw new Exception("Card login did not update the original home");
 #if MAC_PERSONAL
         await TerminalProtectionTests.RunAsync(actions, session, codex, account, providers, path);
 #elif WINDOWS_PROJECTS
@@ -60,9 +186,11 @@ internal static class AccountActionTests
         {
             await CheckActiveRefreshAsync(AiProvider.Codex, account);
             var relink = await actions.ConnectCodexAsync(ops.TryBegin()!, account, false);
+            var duplicate = await actions.ConnectCodexAsync(ops.TryBegin()!, null, false);
             var delete = await actions.RemoveAsync(ops.TryBegin()!, AiProvider.Codex, account,
                 (_, _) => throw new Exception("Removed the active Codex account alias"));
-            if (relink?.ErrorKey != TerminalBusyException.MessageKey || delete?.ErrorKey != TerminalBusyException.MessageKey)
+            if (relink?.ErrorKey != TerminalBusyException.MessageKey || duplicate?.ErrorKey != TerminalBusyException.MessageKey ||
+                delete?.ErrorKey != TerminalBusyException.MessageKey || File.ReadAllText(auth) != Login(account.email))
                 throw new Exception("Active Codex refresh allowed a login change or removal");
         }
 #endif
@@ -127,7 +255,7 @@ internal static class AccountActionTests
             throw new Exception("Accepted confirmation after shutdown");
         await ObservedProviderTests.RunAsync(actions);
         Console.WriteLine("PASS Google mismatch, stale prompts, import, API order and alias rollback");
-        Console.WriteLine("PASS account operations, duplicate login, save rollback and profile replacement");
+        Console.WriteLine("PASS account operations, repeated login, save rollback and profile retention");
     }
 #if WINDOWS_PROJECTS
     private static async Task CheckTerminalExitDuringOutageAsync()

@@ -1,4 +1,4 @@
-# AIUsageMonitor agent instructions
+# AI Deck agent instructions
 
 ## Build and temporary files
 

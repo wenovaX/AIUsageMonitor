@@ -274,7 +274,22 @@ public partial class WorkspaceHomeView
 
     private async void OnRefreshAllClicked(object? sender, EventArgs e) => await RefreshAllAsync(RefreshSource.Toolbar);
 
-    internal bool AllowsWorkspaceShortcut => !AccountSearch.IsFocused && !AliasInput.IsFocused &&
+#if WINDOWS
+    internal NativeView? ShortcutSearchView => AccountSearch.Handler?.PlatformView as NativeView;
+#endif
+
+    // A rename remains active before focus arrives and while its buttons have focus.
+    internal static bool ShortcutFocusAllowed(RefreshSource source, bool searchFocused, bool aliasFocused, bool editingAlias)
+    {
+        if (editingAlias || aliasFocused) return false;
+#if WINDOWS
+        if (source == RefreshSource.F5) return true;
+#endif
+        return !searchFocused;
+    }
+
+    internal bool AllowsWorkspaceShortcut(RefreshSource source) =>
+        ShortcutFocusAllowed(source, AccountSearch.IsFocused, AliasInput.IsFocused, _editingAlias) &&
         _cardMenuAccount == null && !CardMenuOverlay.IsVisible && !ViewOptionsOverlay.IsVisible;
     internal bool CanRefreshAll => RefreshAllButton.IsEnabled;
 

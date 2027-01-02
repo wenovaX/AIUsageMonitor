@@ -64,6 +64,16 @@ internal static class StorageTransfer
         return info;
     }
 
+    // A stale terminal reservation is reusable only as an empty, private
+    // regular file. Never adopt a link to someone else's data.
+    internal static (int Device, ulong Inode) InspectPrivateMarker(SafeFileHandle file)
+    {
+        var info = Inspect(file);
+        if (info.Type != Regular || info.Links != 1 || info.Size != 0 ||
+            (info.Mode & 0xfff) != PrivateFile) throw Invalid();
+        return (info.Device, info.Inode);
+    }
+
     internal static SafeFileHandle OpenDirectory(string path)
     {
         if (path.Contains('\0')) throw Invalid();

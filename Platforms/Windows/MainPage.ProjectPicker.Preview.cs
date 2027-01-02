@@ -55,6 +55,13 @@ public partial class MainPage
         var item = new ProjectCatalog().Add("Studio", null, [], description: "Design study", badge: 2);
         string[][] folders = [[item.Id.ToString("N"), item.Name, @"C:\Example\Studio", @"C:\Example\Artwork"]];
         await edit.PreviewAsync("Picker-Edit", () => edit.ChooseAsync(default, null, folders, "edit", item, 0));
+        var draft = new WindowsProjectSheet(root, false, T("agent.add"), T("projects.nav"));
+        await draft.PreviewAsync("Picker-Import", async () =>
+        {
+            string[][] seed = [["", "Orchid", @"C:\Example\Orchid"]];
+            if (await draft.ChooseAsync(default, null, seed, "edit", null, 0) != null)
+                throw new InvalidOperationException("Dismissing a discovered project returned a selection.");
+        });
         foreach (var empty in new[] { false, true })
         {
             var provider = empty ? AiProvider.Antigravity : AiProvider.Codex;
@@ -143,10 +150,21 @@ public partial class MainPage
             if (_anonymous && _count.Text != $"0 / {total}") throw new InvalidOperationException("Hidden email matched.");
         }
 
-        private async Task CheckNavigationAsync(string mode, Func<string> state, Action navigate, Func<bool> confirm,
+        private async Task CheckNavigationAsync(string mode, bool draft, Func<string> state, Action navigate, Func<bool> confirm,
             Action<string[]> add, List<string> folders, U.TextBox name, U.TextBox note, U.ComboBox badge,
             U.TextBlock hint, U.ScrollViewer viewport, Action launch)
         {
+            if (draft)
+            {
+                if (name.Text != "Orchid" || note.Text.Length != 0 || badge.SelectedIndex != 0 ||
+                    folders is not [@"C:\Example\Orchid"] || _dialog.PrimaryButtonText != T("projects.save") || !confirm())
+                    throw new InvalidOperationException("Discovery lost the folder or suggested name.");
+                name.Text = "";
+                if (confirm()) throw new InvalidOperationException("Discovered projects still require a name.");
+                name.Text = "My Orchid";
+                if (!confirm()) throw new InvalidOperationException("The suggested name could not be edited.");
+                return;
+            }
             if (mode == "edit")
             {
                 if (name.Text != "Studio" || note.Text != "Design study" || badge.SelectedIndex != 2 ||

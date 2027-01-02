@@ -202,7 +202,8 @@ internal static class TerminalProtectionTests
         string history = Path.Combine(home, "history.jsonl");
         string marker = Path.Combine(home, ".aiusage-terminal");
         File.WriteAllText(history, "private-work");
-        File.WriteAllText(auth, "old-login");
+        var previous = AccountActionTests.Login(account.email, plan: "free");
+        File.WriteAllText(auth, previous);
         byte[] original = File.ReadAllBytes(file);
         var ops = session.Operations;
         const string busy = TerminalBusyException.MessageKey;
@@ -257,14 +258,14 @@ internal static class TerminalProtectionTests
         File.Delete(file);
         Directory.CreateDirectory(file);
         var failed = await actions.ConnectCodexAsync(ops.TryBegin()!, account, false);
-        if (failed?.ErrorKey == null || account.CliProfileId != profile || File.ReadAllText(auth) != "old-login")
+        if (failed?.ErrorKey == null || account.CliProfileId != profile || File.ReadAllText(auth) != previous)
             throw new Exception("Failed reauthentication lost the previous login");
         Directory.Delete(file);
         File.WriteAllBytes(file, original);
         var result = await actions.ConnectCodexAsync(ops.TryBegin()!, account, false);
         if (result?.Account != account || account.CliProfileId != profile ||
             JsonFileUtility.Read<List<CodexAccount>>(file)!.Single().CliProfileId != profile ||
-            File.ReadAllText(auth) != "verified-fixture" || File.ReadAllText(history) != "private-work" ||
+            File.ReadAllText(auth) != AccountActionTests.Login(account.email) || File.ReadAllText(history) != "private-work" ||
             Directory.GetDirectories(Path.GetDirectoryName(home)!).Length != 1)
             throw new Exception("Login did not preserve the original history and discard the staged home");
         var redirectedId = Guid.NewGuid();

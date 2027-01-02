@@ -26,32 +26,38 @@ public partial class MainPage
         };
     }
 
-    private static bool IsEditing(DependencyObject? element)
+    private static bool IsEditing(DependencyObject? element, DependencyObject? allowedSearch = null)
     {
         for (var current = element; current != null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (ReferenceEquals(current, allowedSearch)) return false;
             if (current is U.TextBox or U.PasswordBox or U.RichEditBox or U.AutoSuggestBox) return true;
+        }
         return false;
     }
 
     private void OnWorkspacePreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Handled || e.Key is not (VirtualKey.R or VirtualKey.T or VirtualKey.F5) ||
-            _platformWindow?.Content?.XamlRoot is not { } root ||
+        if (e.Key is not (VirtualKey.R or VirtualKey.T or VirtualKey.F5) ||
+            (e.Handled && e.Key != VirtualKey.F5) ||
+            _platformWindow?.Content is not { XamlRoot: { } root } inputRoot || !ReferenceEquals(sender, inputRoot) ||
             MatchWorkspaceShortcut(e.Key, ModifierDown(VirtualKey.Control), ModifierDown(VirtualKey.Shift),
                 ModifierDown(VirtualKey.Menu) || ModifierDown(VirtualKey.LeftWindows) || ModifierDown(VirtualKey.RightWindows),
                 e.KeyStatus.WasKeyDown) is not { } command)
             return;
 
-        if (IsEditing(e.OriginalSource as DependencyObject) ||
-            IsEditing(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) as DependencyObject) ||
+        var search = e.Key == VirtualKey.F5 ? ActiveWorkspace?.ShortcutSearchView : null;
+        if (IsEditing(e.OriginalSource as DependencyObject, search) ||
+            IsEditing(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) as DependencyObject, search) ||
             WindowsDialogs.BlocksShortcut(root))
             return;
 
-        e.Handled = TryWorkspaceShortcut(command, e.Key switch
+        if (TryWorkspaceShortcut(command, e.Key switch
         {
             VirtualKey.F5 => RefreshSource.F5,
             VirtualKey.R => RefreshSource.CtrlR,
             _ => RefreshSource.Shortcut
-        });
+        }))
+            e.Handled = true;
     }
 }

@@ -57,7 +57,8 @@ internal static class DocumentationPreview
                 Email: $"{id}@example.com", CreditsDisplay: "$0.00", PlanDisplay: ProviderPlans.Resolve(AiProvider.Codex, plan).Display,
                 Tier: ProviderPlans.Classify(AiProvider.Codex, plan),
                 SubscriptionUntil: id switch { "orbit" => now.AddDays(3), "cedar" => now.AddDays(18), "rio" => checkPlans ? now.AddDays(365) : now.AddDays(6),
-                    "scroll14" when checkPlans => now.AddMinutes(1), _ => null });
+                    "scroll14" when checkPlans => now.AddMinutes(1), _ => null })
+                { CanReauthenticateCodex = true };
 
         // Mixed single, double and disabled windows for desktop layout comparisons.
         if (Environment.GetCommandLineArgs().Contains("--reference"))

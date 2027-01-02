@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Foundation;
 
@@ -49,15 +50,32 @@ internal static class MacCliTerminal
     }
 
     internal static async Task<NetworkStream> StartAsync(AiProvider provider, string executable, string home, string[] project, bool managed,
-        Func<Task> checkAsync, CancellationToken cancel)
+        Func<Task> checkAsync, CancellationToken cancel, TerminalLaunchOptions? options = null)
     {
-        var helper = Path.Combine(NSBundle.MainBundle.BundlePath, "Contents", "Helpers", "AIUsageTerminal");
         bool agy = provider switch
         {
             AiProvider.Codex => false,
             AiProvider.Antigravity => true,
             _ => throw new ArgumentOutOfRangeException(nameof(provider))
         };
+        // R resumes one newly created thread in the registered Codex profile.
+        // The managed flag describes the project folder, not the credential store.
+        string? thread = null;
+        string? image = null;
+        if (options != null)
+        {
+            cancel.ThrowIfCancellationRequested();
+            StorageLocation.RequireActiveStore();
+            if (agy || options is not { Conversation: Guid id, Model: null, CodexEffort: null } ||
+                id == Guid.Empty || project.Length != 1 ||
+                !Guid.TryParseExact(Path.GetFileName(home), "N", out var profile) || profile == Guid.Empty ||
+                home != LocalAppData.CheckedProfileDirectory(profile) ||
+                !Path.IsPathFullyQualified(executable) || executable.Any(char.IsControl))
+                throw new InvalidDataException();
+            TerminalProjects.Resolve(project, folder => Project(folder, managed));
+            image = Resolve(executable);
+            thread = id.ToString("D");
+        }
         FileInfo Login() => agy ? AntigravityProfiles.TerminalLogin(home) : new(Path.Combine(home, "auth.json"));
         var auth = Login();
         if (!auth.Exists || auth.LinkTarget != null || auth.Length == 0)
@@ -65,6 +83,70 @@ internal static class MacCliTerminal
         var stamp = auth.LastWriteTimeUtc;
         var tmp = new DirectoryInfo(Path.Combine(home, "tmp"));
         if (!tmp.Exists || tmp.LinkTarget != null) throw new IOException();
+        // Uppercase tool codes are exclusively for AI Deck's isolated profiles.
+        string[] paths = [executable, home, tmp.FullName, project[0], AppDataPaths.UserDataDirectory, .. project.Skip(1), ""];
+        var plan = (thread != null ? "R" : agy ? "A" : "C") + (char)(project.Length - 1) + string.Join('\0', paths);
+        if (thread != null) plan += thread + '\0';
+        return await HandoffAsync(agy, plan, checkAsync, () =>
+        {
+            auth = Login();
+            tmp.Refresh();
+            if (image != null && Resolve(executable) != image ||
+                !TerminalSessions.IsHomeBusy(home) || !auth.Exists || auth.LinkTarget != null ||
+                auth.LastWriteTimeUtc != stamp || !tmp.Exists || tmp.LinkTarget != null ||
+                project.Any(folder => Project(folder, managed) != folder)) throw new CodexCliException("errors.terminal_changed");
+        }, cancel);
+    }
+
+    internal static string ExternalMarker(Guid conversation)
+    {
+        // Match lock_external in Terminal.c. Keep provider identifiers out of filenames.
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(conversation.ToString("D"))));
+        return Path.Combine(AppDataPaths.UserDataDirectory, ".aideck-resume-" + hash);
+    }
+
+    internal static bool IsExternalBusy(Guid conversation) =>
+        conversation == Guid.Empty || TerminalSessions.IsMarkerBusy(ExternalMarker(conversation));
+
+    internal static async Task<NetworkStream> StartExternalAsync(bool agy, string executable,
+        string originalHome, string databaseHome, string folder, Guid conversation, Func<Task> check, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        StorageLocation.RequireActiveStore();
+        if (conversation == Guid.Empty || new[] { executable, originalHome, databaseHome, folder }
+            .Any(p => !Path.IsPathFullyQualified(p) || p.Any(char.IsControl)))
+            throw new InvalidDataException();
+        originalHome = Path.TrimEndingDirectorySeparator(originalHome);
+        databaseHome = Path.TrimEndingDirectorySeparator(databaseHome);
+        string data = AppDataPaths.UserDataDirectory;
+        string image = Resolve(executable);
+        void Validate()
+        {
+            if (Resolve(executable) != image || !Directory.Exists(originalHome) || !Directory.Exists(databaseHome) ||
+                Resolve(originalHome) != originalHome || Resolve(databaseHome) != databaseHome ||
+                Project(folder) != folder || !ProjectFolderPolicy.Outside(databaseHome, data, folder) ||
+                (agy ? originalHome != Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) ||
+                    databaseHome != Path.Combine(originalHome, ".gemini", "antigravity-cli")
+                    : !ProjectFolderPolicy.Outside(originalHome, data, folder)))
+                throw new CodexCliException("errors.terminal_changed");
+        }
+        Validate();
+        if (IsExternalBusy(conversation)) throw new TerminalBusyException();
+        // A lowercase request carries only one project and one explicit thread ID.
+        // Leave the original CLI's keychain and files under the CLI's control.
+        string plan = (agy ? "a\0" : "c\0") + string.Join('\0', executable, originalHome,
+            databaseHome, folder, data, conversation.ToString("D"), "");
+        return await HandoffAsync(agy, plan, check, () =>
+        {
+            Validate();
+            if (!IsExternalBusy(conversation)) throw new CodexCliException("errors.terminal_changed");
+        }, token);
+    }
+
+    private static async Task<NetworkStream> HandoffAsync(bool agy, string plan, Func<Task> checkAsync,
+        Action validateReady, CancellationToken cancel)
+    {
+        var helper = Path.Combine(NSBundle.MainBundle.BundlePath, "Contents", "Helpers", "AIUsageTerminal");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
@@ -93,20 +175,14 @@ internal static class MacCliTerminal
             {
                 if (!IsHelper(peer, helper)) throw new IOException();
                 await checkAsync();
-                // Tool byte, extra folder count byte, then NUL-terminated absolute paths.
-                string[] paths = [executable, home, tmp.FullName, project[0], AppDataPaths.UserDataDirectory, .. project.Skip(1), ""];
-                var plan = (agy ? "A" : "C") + (char)(project.Length - 1) + string.Join('\0', paths);
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(plan), token);
                 var response = new byte[1];
                 await stream.ReadExactlyAsync(response, token);
+                if (response[0] != 'R') throw new IOException();
                 await checkAsync();
-                auth = Login();
-                tmp.Refresh();
                 StorageLocation.RequireActiveStore();
-                if (response[0] != 'R' || !TerminalSessions.IsHomeBusy(home) ||
-                    !auth.Exists || auth.LinkTarget != null || auth.LastWriteTimeUtc != stamp ||
-                    !tmp.Exists || tmp.LinkTarget != null ||
-                    project.Any(folder => Project(folder, managed) != folder)) throw new CodexCliException("errors.terminal_changed");
+                validateReady();
+                token.ThrowIfCancellationRequested();
                 await stream.WriteAsync(new byte[] { (byte)'G' }, token);
                 await stream.ReadExactlyAsync(response, token);
                 if (response[0] != 'S') throw new IOException();

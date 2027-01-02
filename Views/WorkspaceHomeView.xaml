@@ -193,6 +193,10 @@
                                                    IsVisible="False" Text="{loc:Loc Key=workspace.agy_relink}"
                                                    Style="{StaticResource QuietButtonStyle}" HeightRequest="32" Margin="0,0,0,2"
                                                    FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" />
+                        <views:WorkspaceMenuButton x:Name="CardMenuCodex" AutomationId="CardMenuCodex" Grid.Row="1"
+                                                   IsVisible="False" Text="{loc:Loc Key=workspace.codex_relogin}" Clicked="OnCardMenuCodexClicked"
+                                                   Style="{StaticResource QuietButtonStyle}" HeightRequest="32" Margin="0,0,0,2"
+                                                   FontSize="{StaticResource SupportingTextSize}" Padding="8,0" CornerRadius="5" />
                         <Grid Grid.Row="2" RowDefinitions="*,1,*" RowSpacing="2">
                             <views:WorkspaceMenuButton x:Name="CardMenuRefresh" Text="{loc:Loc Key=workspace.refresh_account}"
                                                        Clicked="OnCardMenuRefreshClicked" Style="{StaticResource QuietButtonStyle}"

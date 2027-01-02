@@ -315,7 +315,7 @@ namespace AIUsageMonitor.Services
     internal static class FileSystem { internal static string AppDataDirectory => AppContext.BaseDirectory; }
     internal static class CodexCliService
     {
-        internal static Task<DateTimeOffset?> ReadSubscriptionUntilAsync(Guid profile, string? email, string? plan) =>
+        internal static Task<DateTimeOffset?> ReadSubscriptionUntilAsync(Guid profile, string? email, string? plan, CancellationToken token = default) =>
             Task.FromResult<DateTimeOffset?>(null);
     }
     internal static class AppDataPaths

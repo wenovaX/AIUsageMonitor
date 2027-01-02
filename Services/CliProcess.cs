@@ -69,6 +69,16 @@ internal static class CliProcess
         start.Environment.Remove("CODEX_ACCESS_TOKEN");
     }
 
+    internal static void IsolateContext(ProcessStartInfo start)
+    {
+        foreach (var name in new[]
+        {
+            "CODEX_THREAD_ID", "CODEX_SHELL", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_REMOTE",
+            "CODEX_REMOTE_TOKEN", "CODEX_AUTH_TOKEN", "AIDECK_OPENAI_API_KEY", "OPENAI_BASE_URL",
+            "OPENAI_API_BASE", "NODE_OPTIONS"
+        }) start.Environment.Remove(name);
+    }
+
     internal static ProcessStartInfo Antigravity(ICliPlatform platform, string executable, string? home, AgyCommand command)
     {
         // A missing profile must never implicitly select the user's personal agy login.
@@ -153,6 +163,7 @@ internal static class CliProcess
             case AiProvider.Codex:
                 start.ArgumentList.Add("--no-daemon");
                 ConfigureCodex(CliPlatform.Current, start, home);
+                if (options?.WithContext == true) IsolateContext(start);
                 break;
             case AiProvider.Antigravity:
                 start.ArgumentList.Add("--no-server");

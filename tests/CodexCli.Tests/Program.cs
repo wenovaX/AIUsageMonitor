@@ -48,10 +48,9 @@ if (args.Length > 0)
         }
         if (args[0] == "login")
         {
-            File.WriteAllText("identity", Env("TEST_CODEX_EMAIL") ?? "test@example.invalid");
-#if MAC_PERSONAL
-            File.WriteAllText("auth.json", "verified-fixture");
-#endif
+            string email = Env("TEST_CODEX_EMAIL") ?? "test@example.invalid";
+            File.WriteAllText("identity", email);
+            File.WriteAllText("auth.json", AccountActionTests.Login(email));
         }
         File.WriteAllText("state", args[0]);
         return;
@@ -294,6 +293,8 @@ try
     await ResetTestDataAsync();
     if (Directory.Exists(root)) throw new Exception("Reset left data behind");
     await AccountActionTests.RunAsync(cli);
+    await ResetTestDataAsync();
+    await CodexReloginTests.RunAsync(cli);
     await ResetTestDataAsync();
     await AccountFileTests.RunAsync();
     await ResetTestDataAsync();

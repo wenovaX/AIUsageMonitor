@@ -10,7 +10,7 @@ public partial class MainPage
     // use these guards: a project picker may already own an account operation.
     private bool TryWorkspaceShortcut(WorkspaceShortcut command, RefreshSource source = RefreshSource.Shortcut)
     {
-        if (ActiveWorkspace is not { AllowsWorkspaceShortcut: true } home ||
+        if (ActiveWorkspace is not { } home || !home.AllowsWorkspaceShortcut(source) ||
             _refresh.Operations.Busy || AccountMenuOverlay.IsVisible ||
             Navigation.ModalStack.Count != 0)
             return false;

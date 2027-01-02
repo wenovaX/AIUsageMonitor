@@ -2,6 +2,7 @@
 using AIUsageMonitor.Localization;
 using AIUsageMonitor.PlatformImplementations;
 using AIUsageMonitor.Services;
+using AIUsageMonitor.Views;
 using H.NotifyIcon.Core;
 using VirtualKey = Windows.System.VirtualKey;
 
@@ -9,7 +10,7 @@ namespace AIUsageMonitor;
 
 public partial class MainPage
 {
-    private void CheckWindowsTrayAndShortcuts()
+    private async Task CheckWindowsTrayAndShortcutsAsync()
     {
         if (WindowsTrayMenu.MenuPosition(new(65535, 65436), IconVersion.Vista) != new System.Drawing.Point(-1, -100))
             throw new InvalidOperationException("Tray opened outside the secondary display.");
@@ -45,6 +46,18 @@ public partial class MainPage
                 row.Text.Contains("private") || !row.Text.Contains("88% / 77%")))
             throw new InvalidOperationException("Tray pagination lost an account.");
 
+        if (TabContentHost.Content is not WorkspaceHomeView home || home.ShortcutSearchView is not { } search ||
+            !IsEditing(search) || IsEditing(search, search) ||
+            !IsEditing(new Microsoft.UI.Xaml.Controls.TextBox(), search) ||
+            !IsEditing(new Microsoft.UI.Xaml.Controls.PasswordBox(), search) ||
+            !WorkspaceHomeView.ShortcutFocusAllowed(RefreshSource.F5, true, false, false) ||
+            WorkspaceHomeView.ShortcutFocusAllowed(RefreshSource.F5, false, true, false) ||
+            WorkspaceHomeView.ShortcutFocusAllowed(RefreshSource.F5, true, false, true) ||
+            WorkspaceHomeView.ShortcutFocusAllowed(RefreshSource.CtrlR, false, false, true) ||
+            WorkspaceHomeView.ShortcutFocusAllowed(RefreshSource.CtrlR, true, false, false) ||
+            WorkspaceHomeView.ShortcutFocusAllowed(RefreshSource.Shortcut, true, false, false))
+            throw new InvalidOperationException("Workspace shortcut text focus guard changed.");
+
         if (MatchWorkspaceShortcut(VirtualKey.R, true, false, false, false) != WorkspaceShortcut.Refresh ||
             MatchWorkspaceShortcut(VirtualKey.R, true, true, false, false) != null ||
             MatchWorkspaceShortcut(VirtualKey.R, true, false, false, true) != null ||
@@ -63,6 +76,18 @@ public partial class MainPage
 #endif
             !IsEditing(new Microsoft.UI.Xaml.Controls.TextBox()))
             throw new InvalidOperationException("Workspace shortcut routing changed.");
+
+        // Preview has a real workspace but no running account services. Exercise
+        // the command through the first frame, including the synchronous busy guard.
+        if (!search.Focus(Microsoft.UI.Xaml.FocusState.Programmatic))
+            throw new InvalidOperationException("Could not focus the search field.");
+        await Task.Delay(100);
+        if (home.AllowsWorkspaceShortcut(RefreshSource.CtrlR) ||
+            !TryWorkspaceShortcut(WorkspaceShortcut.Refresh, RefreshSource.F5) ||
+            home.CanRefreshAll || TryWorkspaceShortcut(WorkspaceShortcut.Refresh, RefreshSource.F5))
+            throw new InvalidOperationException("Search focus dropped or duplicated a refresh.");
+        for (int i = 0; !home.CanRefreshAll && i < 50; i++) await Task.Delay(20);
+        if (!home.CanRefreshAll) throw new InvalidOperationException("Refresh button stayed disabled.");
     }
 }
 #endif

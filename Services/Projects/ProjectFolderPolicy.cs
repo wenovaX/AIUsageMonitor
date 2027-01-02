@@ -11,6 +11,13 @@ internal static class ProjectFolderPolicy
         path = Canonical(path);
         workspaceRoot = Canonical(workspaceRoot);
         if (Contains(path, workspaceRoot) || managed != Contains(workspaceRoot, path)) return false;
+        return Outside(path, protectedRoots);
+    }
+
+    internal static bool Outside(string path, params string[] protectedRoots)
+    {
+        if (!Path.IsPathFullyQualified(path) || protectedRoots.Length == 0) return false;
+        path = Canonical(path);
         foreach (var root in protectedRoots)
         {
             if (!Path.IsPathFullyQualified(root)) return false;
